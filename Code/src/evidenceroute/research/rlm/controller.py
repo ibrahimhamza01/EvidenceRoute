@@ -89,6 +89,16 @@ class _ReferenceFinishAction(StrictInput):
     synthesis: _ReferenceSynthesis
 
 
+class _SettledSynthesis(StrictInput):
+    cite_refs: list[FindingReference] = Field(default_factory=list, max_length=MAX_FINDINGS)
+    analysis_status: AnalysisStatus | None = None
+
+
+class _SettledFinishAction(StrictInput):
+    type: Literal["synthesis"]
+    synthesis: _SettledSynthesis
+
+
 class _GenericSynthesis(_ReferenceSynthesis):
     conclusions: list[ConclusionDraft] = Field(default_factory=list, max_length=3)
 
@@ -126,16 +136,18 @@ def action_schema() -> dict:
 
 def finish_input_schema(
     *, recursive: bool = False, comparative: bool = False, reference_based: bool = False,
-    compact: bool = False, generic_root: bool = False,
+    compact: bool = False, generic_root: bool = False, settled: bool = False,
 ) -> dict:
     """Describe a finish payload whose action type is supplied by the adapter."""
-    model = _CapturedFinishAction if compact else _ReferenceFinishAction if reference_based else _FinishAction
-    if generic_root and reference_based and not comparative and not compact:
+    model = _SettledFinishAction if settled else (
+        _CapturedFinishAction if compact else _ReferenceFinishAction if reference_based else _FinishAction
+    )
+    if generic_root and reference_based and not comparative and not (compact or settled):
         model = _GenericFinish
     schema = model.model_json_schema()
     del schema["properties"]["type"]
     schema["required"].remove("type")
-    if compact:
+    if compact or settled:
         return schema
     if reference_based:
         if not comparative:
@@ -269,6 +281,7 @@ class StepTrace(ToolTrace):
     envelope_bytes: int | None = None
     offered_tool_names: tuple[str, ...] = ()
     evidence_recovery: RecoveryRead | None = None
+    reference_handoff: bool = False
 
     @property
     def operations(self) -> tuple[ToolTrace, ...]:
@@ -352,6 +365,10 @@ class RootController:
         if self._comparative and scope.required_sections:
             tools = [tool for tool in tools if tool["name"] not in {"list_companies", "list_filings", "get_filing", "list_sections"}]
         if _recursive is not None:
+            if _recursive.focused_investigation:
+                tools = [tool for tool in tools if tool["name"] not in {
+                    "list_companies", "list_filings", "get_filing", "list_sections",
+                }]
             if _recursive.invocation.depth < _recursive.budget.limits.max_depth:
                 tools.append(_recursive.tool_schema())
             candidate_tool = _recursive.candidate_schema()
@@ -380,6 +397,7 @@ class RootController:
             capture_turn = False
             capture_candidates = {}
             evidence_recovery = None
+            settled_context = None
             turn_tool_limit = tool_limit
             if _recursive is not None:
                 budget = _recursive.budget
@@ -476,14 +494,14 @@ class RootController:
                 force = getattr(self._model, "set_required_tool", None)
                 if callable(force):
                     force(None)
+                handoff = getattr(self._model, "set_reference_handoff", None)
+                evidence_step = steps[-1] if pending is not None else replayed_observation
+                pending_operations = evidence_step.operations if evidence_step else ()
                 if _recursive.capture_reserved and not finalization_reason:
                     decision_slots = min(allocation.investigation_left,
                                          self._limits.max_iterations - iteration + 1 - allocation.finalization_left)
                     read_slots = min(tool_slots, corpus_slots)
-                    pending_operations = ()
                     if read_slots:
-                        evidence_step = steps[-1] if pending is not None else replayed_observation
-                        pending_operations = evidence_step.operations if evidence_step else ()
                         capture_candidates = _recursive.capture_candidates(pending_operations)
                     unread = len(_recursive.untried_sources - capture_candidates.keys())
                     # Give an unread source one turn to join this capture when both can fit.
@@ -517,7 +535,9 @@ class RootController:
                         if callable(force):
                             force(evidence_recovery.tool)
                         notice = "Read the selected source using the supplied tool arguments. This is a bounded evidence recovery turn."
-                    elif decision_slots > 1 and read_slots > 1 and _recursive.can_capture_more():
+                    elif decision_slots > 1 and read_slots > 1 and (
+                        _recursive.can_capture_more() or _recursive.recovery_available
+                    ):
                         allocation.capture_held = True
                         reserve = 1
                         if (_recursive.recovery_available and decision_slots >= 4
@@ -532,6 +552,19 @@ class RootController:
                                 "get_spans", "get_chunk", "read_chunks",
                             }]
                             notice += " " + _recursive.source_read_notice()
+                if (callable(handoff) and _recursive.focused_investigation and not evidence_recovery and not capture_turn
+                        and not _recursive.capture_candidates(pending_operations)
+                        and _recursive.topical_evidence_ready()
+                        and not _recursive.recovery_read(pending_operations, urgent=False)):
+                    settled_context = _recursive.reference_handoff(pending_operations)
+                    if settled_context is not None:
+                        finalization_reason = finalization_reason or "topical_evidence_ready"
+                        allocation.finalizing = True
+                        allocation.capture_held = False
+                        offered_tools = []
+                        notice = "Select the accepted finding references for this assignment using finish_research."
+                if callable(handoff):
+                    handoff(settled_context)
                 finish_allowed = assignment_stage != "assignment" and not (capture_candidates or evidence_recovery)
                 if finish_allowed and allocation is not None and not finalization_reason:
                     notice += " Finish once the evidence is sufficient."
@@ -554,6 +587,7 @@ class RootController:
                 finalization_reason=finalization_reason, assignment_stage=assignment_stage, recovery=replay_reason,
                 offered_tool_names=tuple(tool["name"] for tool in offered_tools),
                 evidence_recovery=evidence_recovery,
+                reference_handoff=settled_context is not None,
             )
             steps.append(step)
             capture_turn_used |= capture_turn
@@ -631,7 +665,12 @@ class RootController:
                 if self._clock() >= deadline:
                     stop = "deadline"
                     break
-                if _recursive is not None and _recursive.compact_comparative and isinstance(candidate, dict) and candidate.get("type") == "synthesis":
+                if settled_context is not None and isinstance(candidate, dict) and candidate.get("type") in ("finish", "synthesis"):
+                    settled = _SettledFinishAction.model_validate(candidate)
+                    action = _ReferenceFinishAction(type="synthesis", synthesis=_ReferenceSynthesis(
+                        cite_refs=settled.synthesis.cite_refs, analysis_status=settled.synthesis.analysis_status,
+                    ))
+                elif _recursive is not None and _recursive.compact_comparative and isinstance(candidate, dict) and candidate.get("type") == "synthesis":
                     action = _CapturedFinishEnvelope.model_validate(candidate)
                 elif (_recursive is not None and _recursive.generic_root and isinstance(candidate, dict)
                       and candidate.get("type") == "synthesis" and isinstance(candidate.get("synthesis"), dict)):
@@ -859,6 +898,8 @@ class RootController:
                                                    if recursive and (recursive.compact_comparative or recursive.compact_generic_reads) else None,
                                                    delivered_search_pages=recursive.delivered_search_pages
                                                    if recursive and recursive.compact_generic_reads else None,
+                                                   delivered_span_ids=recursive.direct_spans
+                                                   if recursive and recursive.focused_investigation else None,
                                                    compact_response_bytes=(batch_share if batch_share is not None
                                                                            else self._limits.max_response_bytes)
                                                    if recursive and recursive.compact_generic_reads else None,

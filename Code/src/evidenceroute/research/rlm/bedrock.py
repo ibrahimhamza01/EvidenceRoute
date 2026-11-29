@@ -148,7 +148,7 @@ class BedrockRootClient(ClaudeRootClient):
         elif not self._finish_allowed and len(tools) == 1:
             choice = {"tool": {"name": tools[0]["name"]}}
         return self._converse_payload(
-            tools, choice, self._system_prompt(), self._messages,
+            tools, choice, self._system_prompt(), self._request_messages(),
             policy.finalization_max_output_tokens if policy else self.config.max_output_tokens,
         )
 

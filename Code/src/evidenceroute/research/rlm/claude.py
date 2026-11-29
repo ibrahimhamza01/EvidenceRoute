@@ -220,6 +220,7 @@ class ClaudeRootClient:
         self._reference_finish = False
         self._generic_root = False
         self._finish_allowed = True
+        self._reference_handoff: str | None = None
 
     def enable_comparative_finish(self) -> None:
         self._comparative = True
@@ -235,6 +236,24 @@ class ClaudeRootClient:
 
     def set_finish_allowed(self, allowed: bool) -> None:
         self._finish_allowed = allowed
+
+    def set_reference_handoff(self, context: str | None) -> None:
+        self._reference_handoff = context
+
+    def _request_messages(self) -> list[dict]:
+        if self._reference_handoff is None or len(self._messages) < 3:
+            return self._messages
+        # Signed reasoning blocks can bind the preceding conversation.
+        if any(
+            "reasoningContent" in block or block.get("type") in {"thinking", "redacted_thinking"}
+            for message in self._messages if isinstance(message.get("content"), list)
+            for block in message["content"] if isinstance(block, dict)
+        ):
+            return self._messages
+        compact = [self._question_message(self._reference_handoff), *self._messages[-2:]]
+        options = dict(ensure_ascii=False, separators=(",", ":"), default=_encode_request_blob)
+        original_size = len(json.dumps(self._messages, **options).encode("utf-8"))
+        return compact if len(json.dumps(compact, **options).encode("utf-8")) < original_size else self._messages
 
     def _system_prompt(self) -> str:
         if self._required_tool == SUBMIT_FINDINGS:
@@ -330,7 +349,8 @@ class ClaudeRootClient:
                 "description": description,
                 "input_schema": finish_input_schema(recursive=self._budget is not None, comparative=self._comparative,
                                                     reference_based=self._reference_finish,
-                                                    compact=self._compact_comparative_finish, generic_root=self._generic_root),
+                                                    compact=self._compact_comparative_finish, generic_root=self._generic_root,
+                                                    settled=self._reference_handoff is not None),
             }]
         response = self._request(self._payload(tools), deadline)
         reason = self._record_stop_reason(response)
@@ -370,7 +390,7 @@ class ClaudeRootClient:
         payload = {
             "model": self.config.model,
             "max_tokens": policy.finalization_max_output_tokens if policy else self.config.max_output_tokens,
-            "system": self._system_prompt(), "messages": self._messages, "tools": tools,
+            "system": self._system_prompt(), "messages": self._request_messages(), "tools": tools,
             "tool_choice": tool_choice,
         }
         for name in ("temperature", "top_p"):

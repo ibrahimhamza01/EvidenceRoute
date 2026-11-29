@@ -2467,6 +2467,132 @@ def test_empty_capture_with_no_lexical_candidates_recovers_an_unread_chunk_in_th
     assert result.answer_citations[0].chunk_id == second.chunk_id
 
 
+@pytest.mark.parametrize("snapshot", [{
+    ("NVDA", 2024, BUSINESS): "We use external manufacturers when our capacity is limited.",
+    ("NVDA", 2024, RISK): (
+        "We use external manufacturers and the additional costs can reduce margins. "
+        "These margins fluctuate with overall demand and changing product prices.\n"
+        "We rely on River Works for manufacturing custom boards."
+    ),
+}], indirect=True)
+def test_represented_optional_section_still_recovers_an_uncovered_cue(snapshot):
+    from evidenceroute.research.rlm.coverage import SectionTarget
+    from evidenceroute.research.rlm.discovery import Candidate
+    from evidenceroute.research.rlm.evidence_recovery import choose_recovery
+    from evidenceroute.research.rlm.findings import Finding, FindingEvidence
+    from evidenceroute.research.rlm.spans import passage_spans
+    from evidenceroute.research.rlm.synthesis import SourceOperand
+    from evidenceroute.research.rlm.tools import EvidenceRef
+
+    corpus, (_, new, _) = snapshot
+    chunks = corpus.read_chunks(new, RISK).items
+    optional = SectionTarget(new, RISK)
+    primary = SectionTarget(new, BUSINESS)
+    margin, relationship = chunks
+    observed, = (span for span, (start, end) in passage_spans(margin.text).items()
+                 if "reduce margins" in margin.text[start:end])
+    start, end = passage_spans(margin.text)[observed]
+    quote = margin.text[start:end]
+    finding = Finding("f1", "Issuer", quote, (FindingEvidence(EvidenceRef.from_chunk(margin), quote, observed),),
+                      "analyzed", "partial", None, None)
+    options = {optional: tuple(Candidate(chunk.chunk_id, (), tuple(passage_spans(chunk.text))) for chunk in chunks)}
+    source = SourceOperand(ticker="NVDA", filing_year=2024, section_id=None)
+    focus = {optional: ("river works",)}
+    read = choose_recovery(
+        corpus, ((source, (primary, optional)),), options, {optional}, (finding,),
+        {margin.chunk_id: {observed}}, set(), urgent=True, phrases=("external manufacturers", "River Works"),
+        attempted_chunks=set(), focus=focus,
+    )
+    assert read.reason == "complementary_evidence" and read.chunk_id == relationship.chunk_id
+    assert any("River Works" in relationship.text[slice(*passage_spans(relationship.text)[span])] for span in read.spans)
+
+
+@pytest.mark.parametrize("reasoning_history", [False, True])
+def test_topical_finish_uses_compact_refs_with_intact_native_feedback(snapshot, monkeypatch, reasoning_history):
+    from evidenceroute.research.rlm.bedrock import BedrockRootClient
+    from evidenceroute.research.rlm.corpus_research import CorpusLimits, execute_corpus_research
+    from evidenceroute.research.rlm.discovery import DiscoverySpec
+    from evidenceroute.research.rlm.planning import ResearchIntent
+
+    corpus, (_, new, _) = snapshot
+    pair = SectionTarget(new, RISK)
+    chunk = corpus.read_chunks(new, RISK).items[0]
+    draft = _span_draft(chunk)
+    intent = ResearchIntent(
+        question="How do supply interruptions affect operations?", topic="Supply interruptions",
+        company_selection="explicit", companies=("NVDA",), fiscal_years=(2024,), section_ids=(RISK,),
+        objective="review", comprehensive=False, inferred_fields=(),
+    )
+    read = converse_reply(tool("get_spans", chunk_id=chunk.chunk_id, span_ids=[draft["evidence"][0]["span_id"]]), "read")
+    if reasoning_history:
+        read["output"]["message"]["content"].insert(0, {"reasoningContent": {
+            "reasoningText": {"text": "Prior reasoning", "signature": "signed"},
+        }})
+    sessions = stub_bedrock(monkeypatch, [
+        [converse_reply(delegate(pair), "assign"), converse_reply(_synthesize("d1"), "root-finish")],
+        [read, converse_reply(tool("submit_findings", findings=[draft]), "capture"),
+         converse_reply(_synthesize("s8"), "bad-finish"), converse_reply(_synthesize("s1"), "child-finish")],
+    ])
+    runner = RecursiveResearch(
+        corpus, lambda _: BedrockRootClient.from_env(disable_retries=True),
+        shared_limits=SharedLimits(max_depth=1, max_delegations=1, max_partitions=1, max_provider_attempts=10),
+        finalization=FinalizationPolicy(child_provider_attempts=6, finalization_attempts=2),
+    )
+    result = execute_corpus_research(
+        resolve_research_plan(intent, corpus), runner, _recover_evidence=True,
+        discovery=DiscoverySpec.from_intent(intent, ("supply interruptions", "operations")),
+        limits=CorpusLimits(max_batches=1, max_provider_attempts=10, max_reported_tokens=60_000,
+                            max_corpus_attempts=32, max_delegations=1, max_partitions=1, deadline_seconds=90.0),
+    )
+    child = result.diagnostics[1]["decisions"]
+    assert [step["phase"] for step in child] == ["investigation", "capture", "finalization", "finalization"]
+    assert child[2]["finalization_reason"] == "topical_evidence_ready"
+    assert child[2]["finding_validation"][0]["code"] == "unacknowledged_finding_reference"
+    for request, previous in zip(sessions[1].requests[-2:], ("capture", "bad-finish")):
+        if reasoning_history:
+            assert request["messages"][1] == read["output"]["message"]
+        else:
+            assert len(request["messages"]) == 3 and QUOTE in request["messages"][0]["content"][0]["text"]
+        assert request["messages"][-2]["content"][0]["toolUse"]["toolUseId"] == previous
+        assert request["messages"][-1]["content"][0]["toolResult"]["toolUseId"] == previous
+        schema = request["toolConfig"]["tools"][0]["toolSpec"]["inputSchema"]["json"]
+        assert "new_findings" not in json.dumps(schema)
+    assert result.answer_citations[0].chunk_id == chunk.chunk_id
+    assert result.usage.corpus_attempts == 2
+
+
+def test_repeated_span_receipt_skips_text_read_and_grants_no_evidence(snapshot, monkeypatch):
+    from evidenceroute.research.rlm.scoped import ScopedCorpus
+    from evidenceroute.research.rlm.tools import CorpusToolDispatcher
+
+    corpus, (_, new, _) = snapshot
+    chunk = corpus.read_chunks(new, RISK).items[0]
+    draft = _span_draft(chunk)
+    span = draft["evidence"][0]["span_id"]
+    view = ScopedCorpus(corpus, (SectionTarget(new, RISK),))
+    dispatcher = CorpusToolDispatcher(view, max_response_bytes=6_000, include_spans=True)
+    arguments = {"chunk_id": chunk.chunk_id, "span_ids": [span]}
+    original = dispatcher.dispatch("get_spans", arguments)
+    assert original.evidence
+
+    calls = []
+    get_chunk = view.get_chunk
+
+    def counted(chunk_id):
+        calls.append(chunk_id)
+        return get_chunk(chunk_id)
+
+    monkeypatch.setattr(view, "get_chunk", counted)
+    seen = {chunk.chunk_id: {span}}
+    repeat = dispatcher.dispatch("get_spans", arguments, delivered_span_ids=seen)
+    assert not calls and not repeat.evidence
+    assert json.loads(repeat.content)["result"]["already_delivered"] is True
+    assert len(repeat.content) < len(original.content)
+    malformed = dispatcher.dispatch("get_spans", {**arguments, "span_ids": [span, "0:1"]}, delivered_span_ids=seen)
+    assert calls == [chunk.chunk_id] and not malformed.evidence
+    assert json.loads(malformed.content)["error"]["code"] == "unknown_span"
+
+
 def test_incremental_submission_retains_valid_items_independently_and_deduplicates(snapshot):
     corpus, (old, new, _) = snapshot
     pair = SectionTarget(new, RISK)

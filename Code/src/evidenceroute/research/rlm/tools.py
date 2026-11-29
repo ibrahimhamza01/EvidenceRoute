@@ -251,6 +251,7 @@ class CorpusToolDispatcher:
     def dispatch(self, name: str, arguments: dict, *, delivered_chunks: set[str] | None = None,
                  delivered_spans: dict[tuple[str, str, str], tuple[str, str]] | None = None,
                  adjacent_bytes: int | None = None, delivered_search_pages: set[tuple] | None = None,
+                 delivered_span_ids: dict[str, set[str]] | None = None,
                  compact_response_bytes: int | None = None) -> DispatchResult:
         if not isinstance(name, str):
             return self._error("unknown_tool", "Tool is outside the SEC corpus allowlist.")
@@ -274,6 +275,10 @@ class CorpusToolDispatcher:
         try:
             # Only names in the fixed registry reach attribute lookup.
             if name == "get_spans":
+                if delivered_span_ids and set(validated["span_ids"]).issubset(delivered_span_ids.get(validated["chunk_id"], ())):
+                    return DispatchResult(validated, observation_json({"ok": True, "result": {
+                        "chunk_id": validated["chunk_id"], "already_delivered": True,
+                    }}))
                 return self._get_spans(validated, delivered_spans, adjacent_bytes, compact_response_bytes)
             if name == "get_chunk" and self._include_spans and validated["chunk_id"] in (delivered_chunks or ()):
                 return DispatchResult(validated, observation_json({"ok": True, "result": {

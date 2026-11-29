@@ -174,6 +174,9 @@ def _diagnostics(node: ExecutionTrace, detailed: bool) -> dict:
                          "error": (op.error or {}).get("code"), "delivery_error": op.delivery_error}
             if detailed:
                 operation.update(tool_use_id=op.tool_use_id, chunk_ids=[ref.chunk_id for ref in op.evidence])
+            result = (op.observation or {}).get("result")
+            if not op.evidence and isinstance(result, dict) and result.get("already_delivered"):
+                operation["repeat_receipt"] = True
             if op.tool_name == "submit_findings" and op.outcome in {"executed", "rejected"}:
                 operation["capture_rejected_records"] = len(op.finding_validation)
             if op.finding_validation:
@@ -218,6 +221,8 @@ def _diagnostics(node: ExecutionTrace, detailed: bool) -> dict:
                             offered_tool_names=step.offered_tool_names)
         if step.evidence_recovery is not None:
             decision["evidence_recovery"] = asdict(step.evidence_recovery)
+        if step.reference_handoff:
+            decision["reference_handoff"] = True
         if step.finding_validation and not step.operations:
             decision["finding_validation"] = [asdict(issue) for issue in step.finding_validation]
         decisions.append(decision)
@@ -335,6 +340,9 @@ def execute_corpus_research(
             runner = copy(runner)
         runner._evidence_plan = plan
         runner._scope_seeds = scope_seeds
+        runner._scope_focus = {
+            row.pair: row.complementary_phrases for row in scope_probe.sections if row.decision == "selected"
+        } if scope_probe else {}
 
     if comparative and runner.comparative_capture and scan is not None:
         rank: dict[str, list[int]] = {}
