@@ -36,3 +36,8 @@ class AgentState(TypedDict, total=False):
     answer: str
     status: str
     budget: dict
+    task_attempts: dict[int, int]
+    task_evidence: dict[int, list[str]]
+    missing_tasks: list[int]
+    response: dict
+    tool_calls: int
