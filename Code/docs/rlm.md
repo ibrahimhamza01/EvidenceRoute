@@ -7,7 +7,7 @@
 3. `CorpusToolDispatcher` validates the name and arguments against the same models that publish the schemas. It calls only allowlisted local operations and returns a bounded JSON success or error. Invalid arguments become feedback the model can correct.
 4. The controller accepts a structured finish only when its cited chunk IDs were delivered to the model. It records requested decisions, validated arguments, observations, original evidence IDs, provider attempts, timing, and stop reason.
 
-`CorpusEnvironment` provides validated, read-only access to the canonical SEC corpus of **25 companies, 75 filings, 416 sections, and 24,766 chunks**. It loads `data/filings_manifest.csv` and the section and chunk Parquet files under `data/processed/full-v1/`. The tools list companies, filings, and sections, fetch filing metadata or original chunks, page through section text, and search with BM25. The corpus stays local. The provider receives the question and the observations accumulated during the run.
+`CorpusEnvironment` provides validated, read-only access to the canonical SEC corpus of **25 companies, 75 filings, 416 sections, and 24,766 chunks**. It loads `data/filings_manifest.csv` and the section and chunk Parquet files under `data/processed/full-v1/`. The tools list companies, filings, and sections, fetch filing metadata or original chunks, page through section text, and search the retriever configured for that execution. The default is corpus-wide BM25. Hybrid mode reuses the shared dense index described in [Hybrid retrieval in RLM](#hybrid-retrieval-in-rlm). The corpus stays local. The provider receives the question and the observations accumulated during the run.
 
 The caller can supply required filing and section IDs through `ResearchScope`. An unspecified requirement remains unknown.
 
@@ -1678,6 +1678,97 @@ Scripted interpretation now accepts an inferred topic with `scope_notes` null an
 ### Trade-offs and limitations
 
 Lexical ranking can still miss a paraphrase that shares no quantity and no requested term, so retrieval can leave a supported passage unread. `semantic_match_unresolved` means the host found text in the right location and could not confirm the period or quantity. It is not an entailment judgment. A conclusion can be published as answered when the combined citations cover every required source and every information row is clear, while `semantic_status` stays unverified. Live answer quality, whether Cisco now surfaces the total-revenue contribution, and whether META and NVDA FY2023 are captured inside the existing tool ceiling were not measured. The saved reports are the baseline. A new live acceptance run is required before treating those outcomes as fixed.
+
+## Hybrid retrieval in RLM
+
+Recursive execution is unchanged. Hybrid retrieval replaces the BM25-only search dependency inside one shared `CorpusEnvironment` and feeds the same discovery, scope, recovery, and investigator tools.
+
+### Architecture
+
+`RetrievalConfiguration` selects `lexical` or `hybrid` for one research execution. Every investigator uses that environment. `prepare_retrieval` builds the retriever once. Later searches reuse it.
+
+Lexical mode scores the existing `BM25Retriever`. When the caller has authorized document-section pairs, each filing is scored with only its own sections. Independent document and section lists do not authorize their Cartesian product. A filter that names filing A with section 1 and filing B with section 2 does not also admit A/section 2 or B/section 1. BM25 IDF remains corpus-wide. Pagination, chunk IDs, and provenance stay on the canonical chunks. Lexical pages return every positive BM25 hit in score order, then `chunk_id`.
+
+Hybrid mode calls `build_hybrid_retriever`. That is the shared `SentenceTransformerEmbedder`, Qdrant cosine search, BM25, and reciprocal rank fusion with `k = 60`. The embedding model is `BAAI/bge-small-en-v1.5`. Its recorded model id includes the BGE query prefix: `sentence-transformers:BAAI/bge-small-en-v1.5#prefix=fb3d45af17fb`. The default index is `data/indexes/full-v1`, beside `data/processed/full-v1`. `prepare_retrieval` reuses that index only when the Qdrant manifest matches the corpus fingerprint, embedding model, dimension, and cosine distance. A mismatch rebuilds through the same factory. There is no second embedding pipeline and no second vector database. Device and batch size are not part of the model id.
+
+Hybrid search runs inside each authorized filing, or inside each filing in an unscoped query. Component ranks stay with the hit. Fused rank is the position after merge. When more than one filing is searched, results are interleaved by best fused score so one company or fiscal year cannot fill the page. Accession number does not decide which filing appears first. A single authorized filing keeps score order.
+
+Natural-language queries are preserved for dense retrieval. Discovery uses the original question, the interpreted topic when it differs, discovery phrases joined as phrases, and up to three information-requirement sentences. Those queries are not reduced to keyword bags. Identical query and filter pairs are cached. Query embeddings are cached across filings. Hybrid operations count toward `max_operations` (512). Crossing that ceiling raises `RetrievalOperationLimit`. Lexical searches are counted and are not capped by that ceiling. Semantic discovery pages come out of the existing `max_scan_pages` budget, up to one third of it. Provider, token, time, and packet ceilings are unchanged.
+
+Candidates from lexical scanning and hybrid search merge on canonical chunk ID. A lexical hit keeps its terms and spans and gains ranks. A hybrid hit with no exact query phrase stays eligible, marked semantic, with a bounded evidence window of at most three passage spans and 700 characters. Adjacent spans are included when the gap is at most eight characters. Token overlap only chooses which sentences to show. With no overlap, the window is the leading text of the chunk. Similarity is a retrieval signal. It is not proof that the passage supports a claim. `get_spans` and direct section reads still return canonical text.
+
+If an information requirement is still unresolved after the ordinary read, hybrid mode issues one focused semantic query per unresolved slot, against that slot's authorized locations. Attempt tracking, source obligations, capture reservations, and stopping rules stay in place. Investigator prompts in hybrid mode say that a passage can be relevant without the question's exact words and that similarity is not proof. Lexical prompts are unchanged.
+
+This branch has no cross-encoder reranker. `rerank=True` or `EVIDENCEROUTE_RERANK=1` raises `RetrievalConfigurationError` and does not fall back to lexical search. Recorded `reranking_mode` is `none`. A missing model, a corrupt index, or an invalid hybrid configuration fails the same way.
+
+Checkpoints gain an optional `retrieval` object. The checkpoint version is unchanged, so older files still load. Continuation with hybrid retrieval requires a recorded hybrid configuration and the same mode, embedding model, and index identity. A checkpoint with no retrieval object can continue only in lexical mode. `save_checkpoint` omits `retrieval` when it is absent.
+
+### Configuration
+
+| Setting | Default | Effect |
+| --- | --- | --- |
+| `RetrievalConfiguration.mode` / `--retrieval` | `lexical` | `lexical` or `hybrid` for the whole execution |
+| `embedding_model` / `EVIDENCEROUTE_EMBEDDING_MODEL` | `BAAI/bge-small-en-v1.5` | Shared SentenceTransformer model |
+| `index_path` / `EVIDENCEROUTE_INDEX_PATH` | `data/indexes/<processed-dir name>` | Persisted Qdrant index |
+| `embedder` / `EVIDENCEROUTE_EMBEDDER` | `sentence-transformer` | `hashing` is a deterministic fixture, not a quality measurement |
+| `candidate_k` | 50 | BM25 and dense depth inside each filing before fusion |
+| `max_operations` | 512 | Hybrid retrieval operations for one execution |
+| `rerank` / `EVIDENCEROUTE_RERANK` | off | Requesting reranking fails closed on this branch |
+
+The runner passes the mode into child corpus demos with `EVIDENCEROUTE_RETRIEVAL_MODE`. Index initialization is timed before the research timer and stored as `index_initialization_seconds`. Research time does not include that initialization. A hybrid failure is reported. The runner does not switch the execution to lexical search.
+
+Build or reuse the canonical index with the existing factory. The first hybrid open reuses `data/indexes/full-v1` when the manifest matches and otherwise builds it:
+
+```bash
+PYTHONPATH=Code/src python - <<'PY'
+from evidenceroute.retrieval import load_chunks
+from evidenceroute.retrieval.dense import SentenceTransformerEmbedder
+from evidenceroute.retrieval.factory import build_hybrid_retriever
+chunks = load_chunks("data/processed/full-v1/chunks.parquet")
+retriever = build_hybrid_retriever(chunks, SentenceTransformerEmbedder(), index_path="data/indexes/full-v1")
+print(retriever.retrievers["dense"].manifest())
+retriever.retrievers["dense"].close()
+PY
+```
+
+### Reproduction
+
+These commands make no Bedrock calls. `--retrieval hybrid` loads the local SentenceTransformer weights and opens the persisted Qdrant index. `compare-retrieval` ranks the catalog questions whose keys do not end in `-v2` (`q024`, `q029`, `q042`, `q045`) with the same limits and does not execute research. Pass `--gold path/to/gold_evidence.csv` only when a development gold file is actually present. Rows for other question ids are ignored. This checkout has no gold file.
+
+```bash
+export PYTHONPATH=Code/src:Code/examples
+python Code/examples/run_rlm_experiment.py run q045-v2
+python Code/examples/run_rlm_experiment.py run q045-v2 --retrieval hybrid
+python Code/examples/run_rlm_experiment.py compare-retrieval --top-k 8
+PYTHONPATH=Code/src python -m pytest Code/tests/test_rlm_hybrid_retrieval.py Code/tests/test_rlm_environment.py Code/tests/test_rlm_discovery.py -q
+```
+
+The recorded local run used `/home/ubuntu/dl-venv/bin/python` because that environment has `sentence-transformers`, `qdrant-client`, and PyTorch. System Python on this machine does not.
+
+### Findings
+
+Verification used the canonical 24,766-chunk corpus. No provider budget was increased and no Bedrock call was made.
+
+- `pytest Code/tests/test_rlm*.py`: 523 passed. That run included the real SentenceTransformer and Qdrant reuse test on `data/indexes/full-v1` for Cisco fiscal 2024 Item 7, with dense, BM25, and fused ranks. A later fair-ordering change was covered by the hybrid unit tests (8 passed, live-index test deselected) and by the comparison below.
+- Hybrid preflight of `q045-v2`: `provider_attempts` 0, mode `hybrid`, `reranking_mode` `none`, `index_reused` true, `index_initialization_seconds` 14.95, model `sentence-transformers:BAAI/bge-small-en-v1.5#prefix=fb3d45af17fb`. Lexical preflight of the same preset stayed on BM25 with the same zero provider attempts.
+- `compare-retrieval --top-k 8`: `provider_attempts` 0. Lexical initialization 3.06 seconds. Index initialization 15.38 seconds, separate from the searches. Index identity `sentence-transformers:BAAI/bge-small-en-v1.5#prefix=fb3d45af17fb|86667380f1e341e89781cd7f92251cd3afc95b4c6d71356543e2d6a5d31caeb6|24766|cosine`, `index_reused` true. The corpus snapshot identity in the experiment catalog remains `sha256:86478c32613c870a510d70cd60966ed2635166a2bf9c64afbfa246be48a855a7`. Those two hashes measure different objects. Hybrid search used 303 operations and 1 cache hit. Each unscoped question searched every filing, about 24 seconds per question. Lexical search of the same questions took 0.06 to 0.54 seconds.
+- Top-8 chunk overlap between lexical and hybrid was 1, 1, 0, and 1 for `q024`, `q029`, `q042`, and `q045`. Lexical pages concentrated on the named issuer: Apple for `q024`, AMD for `q029`, Intel for `q042`, and Cisco for `q045`. Hybrid pages took the best chunk from each of the eight highest-scoring filings. A company with several fiscal years can still occupy several slots, one per filing. One filing cannot fill the page. The shared chunk for `q024` is Apple fiscal 2024 Item 7 `3ebecef640968910ef5ed83c`, which mentions iPhone 16. Its per-filing ranks were BM25 2, dense 1, fused 1. The shared chunk for `q029` is AMD fiscal 2024 Item 7 `57aa606c8bd45c12183c644d`. The shared chunk for `q045` is Cisco fiscal 2024 Item 7 `417d9471d77c1e51edaac777`. `q042` shared no top-8 chunk. This comparison is not a recall score.
+- No development gold file was in the checkout, so recall was not computed and nothing was tuned on held-out questions.
+- The evidence-pipeline probe scoped the first hybrid hit, Apple fiscal 2024 Item 7, and discovered with a phrase that does not occur in the passage. Semantic candidate `3ebecef640968910ef5ed83c` still received span ids `300:492`, `493:599`, and `920:1024`. `focused_semantic_read` returned that same chunk and window. The window is the fiscal-calendar and net-sales table text. It shows that a phrase-free candidate reaches investigator delivery. It does not show that the passage answers the question. A scripted unit test does the same with a chunk whose text is only "The acquired analytics platform expanded subscription sales" and a query about supply interruptions. `get_spans` then returns that text. Hashing embeddings are used only in the Qdrant cache fixture.
+
+### Limitations
+
+Unscoped hybrid search fans out to every filing and then interleaves them. On a question that names one company, most of the top page is other issuers' best chunks. Scoped discovery and recovery search one authorized document-section pair at a time, which is the path investigators use. The catalog comparison does not measure that scoped path's recall.
+
+Hybrid pagination is the fused pool, bounded by `candidate_k` inside each filing. It is not the full BM25 hit list. Semantic discovery can consume up to one third of `max_scan_pages`, so a large lexical scan can stop earlier under the same page ceiling.
+
+Qdrant embedded mode warns above 20,000 points. This corpus has 24,766. One local client holds the index directory. Close it before another process opens `data/indexes/full-v1`.
+
+There is no cross-encoder reranker on this branch. Similarity and fusion ranks are not entailment. A bounded window lets an investigator read a phrase-free hit. It does not establish support. Hashing embeddings exercise index reuse only.
+
+Child corpus demos called by the runner construct their own environment from the environment variables. The parent's `index_initialization_seconds` is the parent's prepare step. A child process loads the model again, and that load remains inside the child's wall time.
+
+Answer generation and validation were not changed. No live Bedrock research run was executed with hybrid retrieval, so answer completeness was not measured.
 
 ## Ongoing engineering record
 

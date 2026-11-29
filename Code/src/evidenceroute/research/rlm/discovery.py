@@ -168,6 +168,8 @@ class Candidate:
     chunk_id: str
     terms: tuple[str, ...]
     matching_span_ids: tuple[str, ...]
+    semantic: bool = False
+    ranks: tuple[tuple[str, int], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -217,6 +219,9 @@ class CorpusScan:
                     ):
                         entry["infrastructure_mechanism_hint"] = self._span_hints((hit,))
                         break
+            semantic_ids = [item.chunk_id for item in candidates if item.semantic]
+            if semantic_ids:
+                entry["semantic_chunk_ids"] = semantic_ids
             shortlist.append(entry)
         return shortlist
 
@@ -324,6 +329,12 @@ def _scan(
         meta = corpus.get_section(pair.document_id, pair.section_id, limit=1).metadata
         sections.append(_SectionScan(pair, meta))
 
+    semantic_reserve = 0
+    if getattr(corpus, "retrieval_mode", "lexical") == "hybrid" and max_pages:
+        from evidenceroute.research.rlm.retrieval_runtime import retrieval_queries
+
+        semantic_reserve = min(len(targets) * max(1, len(retrieval_queries(plan, spec, terms))), max_pages // 3)
+    lexical_page_limit = max_pages - semantic_reserve
     expanded = bool(spec and spec.expand_context)
     # The interpreted topic gates domain expansion. Unrelated questions keep
     # their own phrases and inflections, without AI infrastructure candidates.
@@ -353,8 +364,8 @@ def _scan(
                 stop = "deadline"
             elif scanned >= max_chunks:
                 stop = "chunk_limit"
-            elif pages >= max_pages:
-                stop = "page_limit"
+            elif pages >= lexical_page_limit:
+                stop = "page_limit" if lexical_page_limit == max_pages else "retrieval_reserve"
             if stop is not None:
                 break
             sections_left = len(active) - index
@@ -381,18 +392,90 @@ def _scan(
 
     if spec is not None and not use_context:
         _rank_question_passages(sections, plan.intent.question, plan.intent.companies)
+    if getattr(corpus, "retrieval_mode", "lexical") == "hybrid" and stop != "deadline":
+        added, semantic_stop = _attach_semantic_candidates(
+            corpus, plan, spec, sections, terms, pages=pages, max_pages=max_pages, deadline=deadline, clock=clock,
+        )
+        pages += added
+        if stop == "retrieval_reserve":
+            stop = None
+        if semantic_stop and stop is None:
+            stop = semantic_stop
+        if stop is None and any(section.scanned < section.metadata.chunk_count for section in sections):
+            stop = "page_limit"
 
     rows = []
     for section in sections:
         meta = section.metadata
+        lexical = [hit for hit in section.candidates if not hit.semantic]
+        semantic = [hit for hit in section.candidates if hit.semantic]
         if spec is None:
-            candidates = sorted(section.candidates, key=lambda hit: -len(hit.terms))
+            lexical.sort(key=lambda hit: -len(hit.terms))
+            candidates = [*lexical, *semantic[:8]]
         else:
-            candidates = sorted(section.candidates, key=lambda hit: (
+            lexical.sort(key=lambda hit: (
                 tuple(-value for value in section.question_rank.get(hit.chunk_id, (0, 0, 0, 0.0))),
-                tuple(-value for value in section.ranks[hit.chunk_id]), hit.chunk_id,
-            ))[:spec.max_candidates_per_section]
+                tuple(-value for value in section.ranks.get(hit.chunk_id, ())), hit.chunk_id,
+            ))
+            kept = semantic[:spec.max_candidates_per_section]
+            room = spec.max_candidates_per_section - len(kept)
+            semantic_ids = {hit.chunk_id for hit in kept}
+            candidates = [*([hit for hit in lexical if hit.chunk_id not in semantic_ids][:room]), *kept]
         rows.append(ScannedSection(section.pair, meta.ticker, meta.fiscal_year, meta.chunk_count, section.scanned,
-                                   tuple(candidates), len(section.candidates)))
+                                   tuple(candidates), sum(1 for hit in section.candidates if hit.terms)))
     return CorpusScan(terms, tuple(sorted(set(plan.intent.fiscal_years))), tuple(rows), pages, chars, clock() - started,
                       stop, len(sections), targets[len(sections):], spec)
+
+
+def _attach_semantic_candidates(
+    corpus, plan, spec, sections, terms, *, pages: int, max_pages: int, deadline: float,
+    clock: Callable[[], float],
+) -> tuple[int, str | None]:
+    """Add per-section hybrid hits. Exact-phrase misses stay in the candidate list."""
+    from dataclasses import replace
+
+    from evidenceroute.research.rlm.retrieval_runtime import bounded_evidence_window, retrieval_queries
+    from evidenceroute.retrieval import ChunkFilter
+    from evidenceroute.research.rlm.environment import MAX_CHUNK_ROWS
+
+    queries = retrieval_queries(plan, spec, terms)
+    if not queries:
+        return 0, None
+    primary = queries[0]
+    schedule = [(section, primary) for section in sections if section.metadata.chunk_count]
+    schedule += [(section, query) for query in queries[1:] for section in sections if section.metadata.chunk_count]
+    limit = min(MAX_CHUNK_ROWS, spec.max_candidates_per_section if spec is not None else 8)
+    added = 0
+    stop = None
+    for section, query in schedule:
+        if clock() >= deadline:
+            return added, "deadline"
+        if pages + added >= max_pages:
+            return added, "page_limit"
+        try:
+            page = corpus.search_chunks(
+                query, filters=ChunkFilter(
+                    document_ids=(section.pair.document_id,), section_ids=(section.pair.section_id,),
+                ), limit=limit,
+            )
+        except Exception as exc:
+            if type(exc).__name__ in {"RetrievalConfigurationError", "RetrievalOperationLimit"}:
+                raise
+            raise
+        added += 1
+        by_id = {hit.chunk_id: index for index, hit in enumerate(section.candidates)}
+        for result in page.items:
+            chunk = result.chunk
+            if (chunk.document_id, chunk.section_id) != (section.pair.document_id, section.pair.section_id):
+                continue
+            ranks = tuple(corpus.retrieval_ranks_for(query, chunk.chunk_id))
+            index = by_id.get(chunk.chunk_id)
+            if index is not None:
+                current = section.candidates[index]
+                if ranks and not current.ranks:
+                    section.candidates[index] = replace(current, ranks=ranks)
+                continue
+            window = bounded_evidence_window(chunk.text, query=query)
+            section.candidates.append(Candidate(chunk.chunk_id, (), window, semantic=True, ranks=ranks))
+            by_id[chunk.chunk_id] = len(section.candidates) - 1
+    return added, stop

@@ -4,14 +4,20 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cached_property
 from hashlib import sha256
 from pathlib import Path
+from time import perf_counter
 from typing import Generic, TypeVar
 
 from evidenceroute.ingestion.downloader import DATA_DIR, load_canonical_manifest, load_manifest
 from evidenceroute.retrieval import BM25Retriever, ChunkFilter, CorpusError, load_chunks
+from evidenceroute.research.rlm.retrieval_runtime import (
+    RetrievalConfiguration, RetrievalConfigurationError, RetrievalIdentity, RetrievalLogEntry,
+    RetrievalOperationLimit, RetrievedHit, configuration_from_environment, document_filters,
+    fair_order, filters_for_pairs,
+)
 from evidenceroute.schemas import Chunk, Filing, RetrievalResult, Section
 
 MAX_METADATA_ROWS = 25
@@ -80,6 +86,8 @@ class CorpusEnvironment:
         *,
         manifest_path: Path | str | None = None,
         processed_dir: Path | str = DATA_DIR / "processed" / "full-v1",
+        retrieval: RetrievalConfiguration | None = None,
+        retriever=None,
     ) -> None:
         import pyarrow.parquet as pq
 
@@ -95,6 +103,18 @@ class CorpusEnvironment:
             document_id: {} for document_id in self._filings
         }
         directory = Path(processed_dir)
+        self._processed_dir = directory
+        self.retrieval = retrieval if retrieval is not None else (
+            configuration_from_environment() or RetrievalConfiguration()
+        )
+        self._injected_retriever = retriever
+        self._prepared_retriever = None
+        self.retrieval_identity: RetrievalIdentity | None = None
+        self.retrieval_log: list[RetrievalLogEntry] = []
+        self.retrieval_operations = 0
+        self.retrieval_cache_hits = 0
+        self._search_cache: dict[tuple, tuple[RetrievedHit, ...]] = {}
+        self._rank_index: dict[tuple[str, str], tuple[tuple[str, int], ...]] = {}
         for row in pq.read_table(directory / "sections.parquet").to_pylist():
             section = Section.model_validate(row)
             filing = self._filings.get(section.document_id)
@@ -153,6 +173,76 @@ class CorpusEnvironment:
     @cached_property
     def _searcher(self) -> BM25Retriever:
         return BM25Retriever(self._chunks)
+
+    @property
+    def retrieval_mode(self) -> str:
+        return self.retrieval.mode
+
+    def prepare_retrieval(self) -> RetrievalIdentity:
+        """Construct the shared retriever once. Hybrid failure is reported and not replaced."""
+        if self.retrieval_identity is not None:
+            return self.retrieval_identity
+        if self.retrieval.rerank:
+            raise RetrievalConfigurationError(
+                "Reranking was requested, but this branch has no shared cross-encoder reranker. "
+                "Retrieval stayed on the requested mode and did not fall back."
+            )
+        started = perf_counter()
+        try:
+            if self.retrieval.mode == "lexical":
+                retriever = self._injected_retriever or self._searcher
+                identity = RetrievalIdentity(
+                    mode="lexical", embedding_model=None, index_path=None, index_identity=None,
+                    index_reused=None, reranking_mode="none", candidate_k=self.retrieval.candidate_k,
+                    initialization_seconds=0.0,
+                )
+            elif self._injected_retriever is not None:
+                retriever = self._injected_retriever
+                identity = RetrievalIdentity(
+                    mode="hybrid", embedding_model=self.retrieval.embedding_model, index_path=None,
+                    index_identity="injected", index_reused=None, reranking_mode="none",
+                    candidate_k=self.retrieval.candidate_k, initialization_seconds=0.0,
+                )
+            else:
+                from evidenceroute.research.rlm.retrieval_runtime import build_shared_hybrid
+
+                retriever, identity = build_shared_hybrid(self._chunks, self.retrieval, self._processed_dir)
+        except RetrievalConfigurationError:
+            raise
+        except Exception as exc:
+            raise RetrievalConfigurationError(
+                "Hybrid retrieval failed and was not replaced with lexical search: "
+                f"{type(exc).__name__}: {exc}"
+            ) from exc
+        self._prepared_retriever = retriever
+        self.retrieval_identity = replace(identity, initialization_seconds=perf_counter() - started)
+        return self.retrieval_identity
+
+    def retrieval_ranks_for(self, query: str, chunk_id: str) -> tuple[tuple[str, int], ...]:
+        return self._rank_index.get((query, chunk_id), ())
+
+    def _source_filters(
+        self, filters: ChunkFilter | None, allowed: frozenset[tuple[str, str]] | None,
+    ) -> list[ChunkFilter]:
+        grouped = filters_for_pairs(filters, allowed)
+        if grouped is not None:
+            return grouped
+        if self.retrieval.mode != "hybrid":
+            return [filters or ChunkFilter()]
+        document_ids = self._filtered_document_ids(filters)
+        return document_filters(filters, document_ids)
+
+    def _filtered_document_ids(self, filters: ChunkFilter | None) -> tuple[str, ...]:
+        if filters is not None and filters.document_ids is not None:
+            return filters.document_ids
+        selected = []
+        for filing in self._filings.values():
+            if filters is not None and filters.tickers is not None and filing.ticker.upper() not in filters.tickers:
+                continue
+            if filters is not None and filters.fiscal_years is not None and filing.fiscal_year not in filters.fiscal_years:
+                continue
+            selected.append(filing.document_id)
+        return tuple(selected)
 
     def list_companies(self, *, offset: int = 0, limit: int = 25) -> Page[CompanyCoverage]:
         """List tickers, latest recorded company names, and available fiscal years."""
@@ -248,21 +338,94 @@ class CorpusEnvironment:
         offset: int = 0, limit: int = MAX_CHUNK_ROWS,
         _allowed_sections: frozenset[tuple[str, str]] | None = None,
     ) -> Page[RetrievalResult]:
-        """Rank keyword matches by BM25 score, breaking ties by chunk ID."""
+        """Page a ranked chunk list. Lexical mode scores BM25. Hybrid mode fuses BM25 and dense search."""
         _validate_page(offset, limit, MAX_CHUNK_ROWS)
         if not isinstance(query, str) or len(query) > MAX_QUERY_CHARS:
             raise ValueError(f"query must be a string of at most {MAX_QUERY_CHARS} characters")
         if not query.strip():
             return Page((), 0, None)
-        scores = self._searcher.scores(query, filters)
-        ranked = sorted(
-            (index for index in scores if _allowed_sections is None or
-             (self._chunks[index].document_id, self._chunks[index].section_id) in _allowed_sections),
-            key=lambda index: (-scores[index], self._chunks[index].chunk_id),
-        )
+        ranked = self._ranked_hits(query, filters, _allowed_sections)
         page = _page(ranked, offset, limit)
-        hits = tuple(
-            RetrievalResult(chunk=self._chunks[index].model_copy(), score=scores[index])
-            for index in page.items
-        )
+        delivered = tuple(hit.chunk.chunk_id for hit in page.items)
+        if self.retrieval_log:
+            last = self.retrieval_log[-1]
+            if last.query == query and last.candidate_ids == tuple(hit.chunk.chunk_id for hit in ranked):
+                last.delivered_ids = delivered
+        hits = tuple(RetrievalResult(chunk=hit.chunk.model_copy(), score=hit.score) for hit in page.items)
         return Page(hits, page.total, page.next_offset)
+
+    def _ranked_hits(
+        self, query: str, filters: ChunkFilter | None,
+        allowed: frozenset[tuple[str, str]] | None,
+    ) -> tuple[RetrievedHit, ...]:
+        identity = self.prepare_retrieval()
+        groups = self._source_filters(filters, allowed)
+        started = perf_counter()
+        cached = True
+        collected: list[RetrievedHit] = []
+        for group in groups:
+            hits, group_cached = self._cached_group(query, group, identity.mode)
+            cached = cached and group_cached
+            collected.extend(hits)
+        if identity.mode == "hybrid" and len(groups) > 1:
+            ordered = fair_order(collected)
+        else:
+            ordered = sorted(collected, key=lambda hit: (
+                -hit.score, min((rank for _, rank in hit.ranks), default=10**9), hit.chunk.chunk_id,
+            ))
+        deduped: list[RetrievedHit] = []
+        seen: set[str] = set()
+        for hit in ordered:
+            if hit.chunk.chunk_id in seen:
+                continue
+            seen.add(hit.chunk.chunk_id)
+            ranks = dict(hit.ranks)
+            if identity.mode == "lexical":
+                ranks = {"bm25": len(deduped) + 1}
+            else:
+                ranks.setdefault("fused", len(deduped) + 1)
+            ranked_hit = RetrievedHit(hit.chunk, hit.score, tuple(sorted(ranks.items())))
+            deduped.append(ranked_hit)
+            self._rank_index[(query, ranked_hit.chunk.chunk_id)] = ranked_hit.ranks
+        pool = tuple(deduped)
+        self.retrieval_log.append(RetrievalLogEntry(
+            query=query, mode=identity.mode, cached=cached, latency_seconds=perf_counter() - started,
+            filters={} if filters is None else filters.model_dump(mode="json", exclude_none=True),
+            candidate_ids=tuple(hit.chunk.chunk_id for hit in pool),
+            ranks={hit.chunk.chunk_id: hit.rank_map() for hit in pool},
+        ))
+        return pool
+
+    def _cached_group(self, query: str, filters: ChunkFilter, mode: str) -> tuple[tuple[RetrievedHit, ...], bool]:
+        key = (mode, query, filters.model_dump_json())
+        cached = self._search_cache.get(key)
+        if cached is not None:
+            self.retrieval_cache_hits += 1
+            return cached, True
+        if mode == "hybrid" and self.retrieval_operations >= self.retrieval.max_operations:
+            raise RetrievalOperationLimit(
+                "The retrieval operation ceiling was reached. Hybrid retrieval was not replaced with lexical search."
+            )
+        hits = self._search_group(query, filters, mode)
+        self._search_cache[key] = hits
+        self.retrieval_operations += 1
+        return hits, False
+
+    def _search_group(self, query: str, filters: ChunkFilter, mode: str) -> tuple[RetrievedHit, ...]:
+        active = filters if not filters.is_empty() else None
+        retriever = self._prepared_retriever
+        if mode == "lexical" or not hasattr(retriever, "search_with_details"):
+            searcher = retriever if hasattr(retriever, "scores") else self._searcher
+            scores = searcher.scores(query, active)
+            return tuple(
+                RetrievedHit(self._chunks[index], score)
+                for index, score in scores.items()
+            )
+        fused = retriever.search_with_details(query, self.retrieval.candidate_k, active)
+        return tuple(
+            RetrievedHit(
+                hit.chunk, hit.score,
+                ranks=tuple(sorted((name, rank) for name, rank in hit.ranks.items())),
+            )
+            for hit in fused
+        )

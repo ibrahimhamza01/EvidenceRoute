@@ -24,7 +24,9 @@ from evidenceroute.research.rlm.controller import (
 )
 from evidenceroute.research.rlm.coverage import CoverageReport, ResearchScope, SectionTarget
 from evidenceroute.research.rlm.environment import CorpusEnvironment
-from evidenceroute.research.rlm.evidence_recovery import RecoveryRead, choose_recovery, evidence_ready, information_read
+from evidenceroute.research.rlm.evidence_recovery import (
+    RecoveryRead, choose_recovery, evidence_ready, focused_semantic_read, information_read,
+)
 from evidenceroute.research.rlm.obligations import slot_id
 from evidenceroute.research.rlm.findings import (
     MAX_FINDINGS, MAX_FINDINGS_PER_SUBMISSION, AnalysisStatus, EvidenceDraft, Finding, FindingDraft, FindingEvidence,
@@ -274,6 +276,9 @@ class RecursiveResearch:
                 "One get_spans call can take four span IDs from one chunk. "
                 "Use search only for unresolved parts or alternative wording. Reuse delivered spans and findings. "
                 "If a filing section has no useful candidates, try another authorized section. No lexical miss proves absence."
+                + (" A retrieved passage can be relevant without the question's exact words. "
+                   "Similarity is a retrieval signal, not proof that the passage supports a claim."
+                   if getattr(self.corpus, "retrieval_mode", "lexical") == "hybrid" else "")
             )
         if self.comparison_scan is not None and not session.delegation_first:
             shortlist = self.comparison_scan.shortlist(partitions or (), mechanism_hint=session.compact_comparative)
@@ -283,6 +288,9 @@ class RecursiveResearch:
                 "Use scoped search_chunks for gaps or different wording, including sections with no candidates. "
                 "Accelerator demand alone does not establish an infrastructure risk. "
                 "Investigate counterevidence and report gaps. No lexical miss proves absence."
+                + (" Search gaps in natural language. A retrieved passage can omit the exact query phrase. "
+                   "Similarity is not proof of support."
+                   if getattr(self.corpus, "retrieval_mode", "lexical") == "hybrid" else "")
             )
             if session.compact_comparative:
                 prompt += (" Start with an exact span from each year when available. Prefer the infrastructure mechanism "
@@ -600,6 +608,10 @@ class RecursiveSession:
                 direct = information_read(
                     self.runner.corpus, (slot,), pairs, candidates, {}, attempted=selected_spans,
                 )
+                if direct is None:
+                    direct = focused_semantic_read(
+                        self.runner.corpus, (slot,), pairs, {}, attempted=selected_spans,
+                    )
                 if direct and direct.chunk_id:
                     slot_reads.append(direct)
                     selected_spans.update((direct.chunk_id, span) for span in direct.spans)
@@ -658,6 +670,11 @@ class RecursiveSession:
             missing = self.information_gaps()
             read = information_read(self.runner.corpus, missing, partitions, candidates, seen,
                                     delivered_text=set(self.delivered_span_text), attempted=self.attempted_spans)
+            if read is None:
+                read = focused_semantic_read(
+                    self.runner.corpus, missing, partitions, seen,
+                    delivered_text=set(self.delivered_span_text), attempted=self.attempted_spans,
+                )
             if read is not None:
                 self._remember_attempt(read)
                 return read

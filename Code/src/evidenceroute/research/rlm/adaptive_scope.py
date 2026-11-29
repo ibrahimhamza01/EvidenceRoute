@@ -121,8 +121,15 @@ def adapt_inferred_scope(
     question_terms = _section_query_terms(intent.question, "", "", intent.companies)
     focus = QuestionFocus.from_question(intent.question, spec.phrases, intent.companies)
     phrase_tokens = tokenize(" ".join(spec.phrases))
-    query = " ".join(dict.fromkeys((*phrase_tokens, *question_terms)))[:MAX_QUERY_CHARS]
-    indexed_query = " ".join(dict.fromkeys(phrase_tokens))[:MAX_QUERY_CHARS] or query
+    if getattr(corpus, "retrieval_mode", "lexical") == "hybrid":
+        from evidenceroute.research.rlm.retrieval_runtime import retrieval_queries
+
+        queries = retrieval_queries(plan, spec) or (intent.question[:MAX_QUERY_CHARS],)
+        query = queries[0]
+        indexed_query = queries[1] if len(queries) > 1 else query
+    else:
+        query = " ".join(dict.fromkeys((*phrase_tokens, *question_terms)))[:MAX_QUERY_CHARS]
+        indexed_query = " ".join(dict.fromkeys(phrase_tokens))[:MAX_QUERY_CHARS] or query
     if not query:
         return selected, ScopeProbe(stop_reason="no_query_terms"), {}
     pages = chunks = metadata_reads = 0
@@ -187,9 +194,12 @@ def adapt_inferred_scope(
             terms = set().union(*(focus.terms_in(hit.chunk.text) for hit in hits))
             novel = complementary_terms(terms, proposed_terms)
             score = scores[section]
-            candidates, passage_rank, direct_terms = _rank_probe_passages(hits, focus, novel)
+            candidates, passage_rank, direct_terms = _rank_probe_passages(
+                hits, focus, novel, retain_semantic=getattr(corpus, "retrieval_mode", "lexical") == "hybrid",
+            )
             reason = "suggested" if section in suggested else "weak_or_redundant"
-            if section not in suggested and direct_terms and score >= best_proposed * 0.65:
+            semantic_support = any(getattr(candidate, "semantic", False) for candidate in candidates)
+            if section not in suggested and (direct_terms or semantic_support) and score >= best_proposed * 0.65:
                 reason = "partition_allowance"
                 proposals.append(((*passage_rank, len(direct_terms), score / max(best_proposed, 1)), pair))
             if candidates:
@@ -227,7 +237,8 @@ def _matches(text: str, phrases: tuple[str, ...]) -> set[str]:
     return {phrase for phrase in phrases if f" {phrase} " in normalized}
 
 
-def _rank_probe_passages(hits: list[RetrievalResult], focus: QuestionFocus, novel: set[str]) -> tuple[
+def _rank_probe_passages(hits: list[RetrievalResult], focus: QuestionFocus, novel: set[str], *,
+                         retain_semantic: bool = False) -> tuple[
     tuple[Candidate, ...], tuple[int, int, int], set[str],
 ]:
     ranked = []
@@ -245,6 +256,14 @@ def _rank_probe_passages(hits: list[RetrievalResult], focus: QuestionFocus, nove
                 direct_terms.update(additional)
                 best = max(best, rank)
             options.append(((bool(additional and rank[0] >= 2), *rank), span))
+        if not options and retain_semantic:
+            from evidenceroute.research.rlm.retrieval_runtime import bounded_evidence_window
+
+            window = bounded_evidence_window(hit.chunk.text)
+            if window:
+                ranked.append(((0, 0, 0), hit.score, Candidate(
+                    hit.chunk.chunk_id, (), window, semantic=True,
+                )))
         if options:
             options.sort(key=lambda row: row[0], reverse=True)
             ranked.append((options[0][0], hit.score, Candidate(

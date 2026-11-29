@@ -109,6 +109,19 @@ def _sum_usage(entries: Iterable[CorpusUsage]) -> CorpusUsage:
                          for field in fields(CorpusUsage)})
 
 
+class RetrievalCheckpoint(_CheckpointModel):
+    """Retrieval configuration actually used. Absent on checkpoints written before hybrid retrieval."""
+
+    mode: Literal["lexical", "hybrid"]
+    embedding_model: str | None = None
+    index_path: str | None = None
+    index_identity: str | None = None
+    index_reused: bool | None = None
+    reranking_mode: Literal["none"] = "none"
+    candidate_k: int = Field(default=50, ge=1, le=200)
+    initialization_seconds: float = Field(default=0, ge=0)
+
+
 class ResearchCheckpoint(_CheckpointModel):
     version: Literal[1, 2, 3, 4, 5, 6, 7]
     corpus_identity: Annotated[str, Field(pattern=r"^sha256:[a-f0-9]{64}$")]
@@ -119,6 +132,7 @@ class ResearchCheckpoint(_CheckpointModel):
     scan_terms: tuple[Annotated[str, Field(min_length=1, max_length=200)], ...] = Field(default=(), max_length=32)
     discovery_cache: CorpusScan | None = None
     verification_runs: tuple[VerificationRun, ...] = Field(default=(), max_length=MAX_VERIFICATION_RUNS)
+    retrieval: RetrievalCheckpoint | None = None
 
     @property
     def findings(self) -> tuple[Finding, ...]:
@@ -321,6 +335,7 @@ def create_checkpoint(
         runs=runs, interpretation=interpretation,
         discovery=discovery, scan_terms=scan_terms,
         discovery_cache=_complete_scan(result.scan, result.plan) if discovery is not None and (result.comparative_capture or result.synthesis is not None) else None,
+        retrieval=_retrieval_checkpoint(corpus),
     )
     validate_checkpoint(checkpoint, corpus)
     return checkpoint
@@ -391,12 +406,40 @@ def plan_continuation(checkpoint: ResearchCheckpoint, companies: tuple[str, ...]
                             tuple(sorted(selected & blocked)))
 
 
+def _retrieval_checkpoint(corpus: CorpusEnvironment) -> RetrievalCheckpoint:
+    identity = corpus.prepare_retrieval()
+    return RetrievalCheckpoint(
+        mode=identity.mode, embedding_model=identity.embedding_model, index_path=identity.index_path,
+        index_identity=identity.index_identity, index_reused=identity.index_reused,
+        reranking_mode=identity.reranking_mode, candidate_k=identity.candidate_k,
+        initialization_seconds=identity.initialization_seconds,
+    )
+
+
+def _require_same_retrieval(checkpoint: ResearchCheckpoint, corpus: CorpusEnvironment) -> None:
+    recorded = checkpoint.retrieval
+    if recorded is None:
+        if corpus.retrieval_mode != "lexical":
+            raise CheckpointError(
+                "This checkpoint has no retrieval configuration and cannot continue with hybrid retrieval."
+            )
+        return
+    current = corpus.prepare_retrieval()
+    if recorded.mode != current.mode:
+        raise CheckpointError("Continuation retrieval mode differs from the checkpoint.")
+    if recorded.mode == "hybrid" and (
+        recorded.embedding_model != current.embedding_model or recorded.index_identity != current.index_identity
+    ):
+        raise CheckpointError("Continuation embedding model or index identity differs from the checkpoint.")
+
+
 def continue_research(
     checkpoint: ResearchCheckpoint, runner: RecursiveResearch, *, limits: CorpusLimits,
     companies: tuple[str, ...] | None = None, goal: str | None = None, max_groups: int = 2,
 ) -> ResearchCheckpoint:
     """Run one authorized continuation and append its settled usage and accepted state."""
     validate_checkpoint(checkpoint, runner.corpus)
+    _require_same_retrieval(checkpoint, runner.corpus)
     selection = plan_continuation(checkpoint, companies)
     if goal is not None and (not isinstance(goal, str) or not goal.strip() or len(goal) > 750):
         raise CheckpointError("Continuation goal must be nonblank and at most 750 characters.")
@@ -430,6 +473,7 @@ def continue_research(
     updated = checkpoint.model_copy(update={
         "version": checkpoint_version(checkpoint.plan, runs, bool(checkpoint.verification_runs)),
         "runs": runs,
+        "retrieval": checkpoint.retrieval or _retrieval_checkpoint(runner.corpus),
     })
     validate_checkpoint(updated, runner.corpus)
     return updated
@@ -496,6 +540,8 @@ def save_checkpoint(path: Path | str, checkpoint: ResearchCheckpoint) -> None:
         exclude.setdefault("runs", {}).setdefault("__all__", {}).setdefault("coverage", {})["optional_targets"] = True
     if checkpoint.discovery_cache is None:
         exclude["discovery_cache"] = True
+    if checkpoint.retrieval is None:
+        exclude["retrieval"] = True
     if checkpoint.version < 6:
         exclude.setdefault("runs", {}).setdefault("__all__", {}).update({
             "obligations": True, "synthesis": True, "synthesis_usage": True, "work_targets": True,

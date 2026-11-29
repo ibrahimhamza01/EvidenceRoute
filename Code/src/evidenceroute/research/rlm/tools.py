@@ -156,8 +156,9 @@ _TOOLS: dict[str, tuple[str, type[StrictInput]]] = {
     "get_section": ("Read original section text by character offset and limit.", _Section),
     "read_chunks": ("Page through whole original chunks in order. Set section_id to scope the read.", _Read),
     "get_chunk": ("Look up one original chunk by its ID.", _Chunk),
-    "search_chunks": ("Rank keyword matches as whole chunks. Use a short query and filter to the target "
-                      "filing and section when known. Returned chunks include text and citation IDs.", _Search),
+    "search_chunks": ("Rank chunks with the configured retriever. Keep the query in natural language and filter "
+                      "to the target filing and section when known. Returned chunks include text and citation IDs. "
+                      "A retrieval score is not proof that a passage supports a claim.", _Search),
 }
 
 
@@ -171,11 +172,12 @@ def tool_schemas(
     ]
     if include_spans or comparative:
         tools.append({"name": "get_spans", "description": "Read up to four exact passages in one scoped chunk. "
-                      "Use span IDs from the lexical shortlist, candidate page, or search results.",
+                      "Use span IDs from the candidate shortlist, candidate page, or search results.",
                       "input_schema": _Spans.model_json_schema()})
         for tool in tools:
             if tool["name"] == "search_chunks" and comparative:
-                tool["description"] = "Rank scoped keyword candidates. Returns IDs and matching span IDs. Use get_spans for text."
+                tool["description"] = ("Rank scoped candidates with the configured retriever. Returns IDs and evidence "
+                                     "span IDs. Use get_spans for text. A retrieval score is not proof of support.")
             elif tool["name"] == "get_chunk":
                 tool["description"] += " Use get_spans for targeted excerpts. Already delivered chunks are referenced by ID."
     if max_response_bytes is not None:
@@ -334,6 +336,11 @@ class CorpusToolDispatcher:
         ranked = sorted(spans, key=lambda key: -len(words.intersection(
             re.findall(r"\w+", chunk.text[slice(*spans[key])].casefold())
         )))
+        if ranked and words and not words.intersection(re.findall(r"\w+", chunk.text[slice(*spans[ranked[0]])].casefold())):
+            from evidenceroute.research.rlm.retrieval_runtime import bounded_evidence_window
+
+            window = bounded_evidence_window(chunk.text)
+            return {"source": ref, "span_ids": list(window or ranked[:3])}
         return {"source": ref, "span_ids": ranked[:4]}
 
     def _get_spans(

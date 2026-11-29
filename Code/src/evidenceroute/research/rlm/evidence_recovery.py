@@ -130,6 +130,51 @@ def information_read(
     return best[1] if best else None
 
 
+def focused_semantic_read(
+    corpus: CorpusEnvironment, slots: tuple[InformationSlot, ...], partitions: tuple[SectionTarget, ...],
+    seen: dict[str, set[str]], *, delivered_text: set[tuple[str, str, str]] | None = None,
+    attempted: set[tuple[str, str]] | None = None,
+) -> RecoveryRead | None:
+    """Search one unresolved requirement in each of its own locations."""
+    if getattr(corpus, "retrieval_mode", "lexical") != "hybrid":
+        return None
+    from evidenceroute.research.rlm.retrieval_runtime import bounded_evidence_window, requirement_query
+    from evidenceroute.retrieval import ChunkFilter
+
+    attempted = attempted or set()
+    delivered_text = delivered_text or set()
+    authorized = set(partitions)
+    for slot in slots:
+        query = requirement_query(slot.requirement)
+        for pair in slot.locations:
+            if pair not in authorized:
+                continue
+            try:
+                page = corpus.search_chunks(
+                    query, filters=ChunkFilter(document_ids=(pair.document_id,), section_ids=(pair.section_id,)),
+                    limit=4,
+                )
+            except Exception as exc:
+                if type(exc).__name__ in {"RetrievalConfigurationError", "RetrievalOperationLimit"}:
+                    return None
+                raise
+            for hit in page.items:
+                chunk = hit.chunk
+                if (chunk.document_id, chunk.section_id) != (pair.document_id, pair.section_id):
+                    continue
+                spans = passage_spans(chunk.text)
+                window = tuple(span for span in bounded_evidence_window(chunk.text, query=query) if span in spans)
+                if not window or all(
+                    (chunk.chunk_id, span) in attempted or span in seen.get(chunk.chunk_id, set()) for span in window
+                ):
+                    continue
+                if all((pair.document_id, pair.section_id, chunk.text[slice(*spans[span])]) in delivered_text
+                       for span in window):
+                    continue
+                return RecoveryRead(pair, "missing_information", chunk.chunk_id, window)
+    return None
+
+
 def choose_recovery(
     corpus: CorpusEnvironment, sources: tuple[tuple[SourceOperand, tuple[SectionTarget, ...]], ...],
     candidates: dict[SectionTarget, tuple[Candidate, ...]], optional: set[SectionTarget],
@@ -174,6 +219,7 @@ def choose_recovery(
             for hit in candidates.get(pair, ()):
                 if hit.chunk_id in attempted_chunks:
                     continue
+                semantic_hit = bool(getattr(hit, "semantic", False))
                 spans = tuple(span for span in hit.matching_span_ids
                               if span not in direct_spans.get(hit.chunk_id, ())
                               and (hit.chunk_id, span) not in attempted_spans)
@@ -188,7 +234,7 @@ def choose_recovery(
                     if span in offsets:
                         text = chunk.text[slice(*offsets[span])]
                         if ((pair.document_id, pair.section_id, text) not in delivered_text
-                                and question_focus.rank(text)[0]):
+                                and (question_focus.rank(text)[0] or semantic_hit)):
                             excerpts[span] = text
                 if not excerpts:
                     continue
