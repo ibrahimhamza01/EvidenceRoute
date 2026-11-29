@@ -82,9 +82,11 @@ def information_read(
     corpus: CorpusEnvironment, slots: tuple[InformationSlot, ...], partitions: tuple[SectionTarget, ...],
     candidates: dict[SectionTarget, tuple[Candidate, ...]], seen: dict[str, set[str]],
     *, delivered_text: set[tuple[str, str, str]] | None = None,
+    attempted: set[tuple[str, str]] | None = None,
 ) -> RecoveryRead | None:
-    """Rank exact excerpts in the existing authorized shortlist, including adjacent context."""
+    """Rank exact excerpts per requirement, keeping adjacent spans for antecedents and units."""
     best = None
+    attempted = attempted or set()
     for pair in partitions:
         requirements = tuple(slot for slot in slots if pair in slot.locations)
         if not requirements:
@@ -94,24 +96,35 @@ def information_read(
             if (chunk.document_id, chunk.section_id) != (pair.document_id, pair.section_id):
                 continue
             spans = tuple(passage_spans(chunk.text).items())
-            known = seen.get(hit.chunk_id, set())
+            known = set(seen.get(hit.chunk_id, set()))
+            known.update(span for chunk_id, span in attempted if chunk_id == hit.chunk_id)
             if delivered_text:
-                known = known | {span for span, bounds in spans
-                                 if (pair.document_id, pair.section_id, chunk.text[slice(*bounds)]) in delivered_text}
+                known.update(span for span, bounds in spans
+                             if (pair.document_id, pair.section_id, chunk.text[slice(*bounds)]) in delivered_text)
             for index, (span, (start, end)) in enumerate(spans):
                 windows = [(span,)]
+                if index and spans[index][1][0] - spans[index - 1][1][1] <= 8:
+                    windows.append((spans[index - 1][0], span))
                 if index + 1 < len(spans) and spans[index + 1][1][0] - end <= 8:
                     windows.append((span, spans[index + 1][0]))
                 for locators in windows:
-                    if all(s in known for s in locators):
+                    if all((hit.chunk_id, item) in attempted or item in known for item in locators):
                         continue
-                    bounds = spans[index + len(locators) - 1][1]
-                    text = chunk.text[start:bounds[1]]
+                    first = next(bounds for key, bounds in spans if key == locators[0])
+                    last = next(bounds for key, bounds in spans if key == locators[-1])
+                    text = chunk.text[first[0]:last[1]]
                     ranks = [slot.rank(text, chunk.fiscal_year) for slot in requirements]
                     direct = [rank for rank in ranks if rank[0]]
                     if not direct:
                         continue
-                    priority = (len(direct), max(direct), -len(locators))
+                    primary = chunk.text[start:end].lstrip()
+                    needs_context = primary[:1] in "([\"“" or bool(
+                        re.match(r"(?:which|that|this|these|those|it)\b", primary, re.I)
+                    )
+                    # One strong requirement match outranks a passage that only touches several loosely.
+                    # Keep the adjacent span when the selected sentence depends on it for its antecedent.
+                    priority = (max(direct), len(direct), int(needs_context and len(locators) > 1),
+                                -int(needs_context and len(locators) == 1), -len(locators))
                     if best is None or priority > best[0]:
                         best = priority, RecoveryRead(pair, "missing_information", chunk.chunk_id, locators)
     return best[1] if best else None
@@ -124,11 +137,13 @@ def choose_recovery(
     *, urgent: bool, phrases: tuple[str, ...], attempted_chunks: set[str], question: str = "",
     focus: dict[SectionTarget, tuple[str, ...]] | None = None,
     delivered_text: set[tuple[str, str, str]] | None = None,
+    attempted_spans: set[tuple[str, str]] | None = None,
 ) -> RecoveryRead | None:
     """Consider missing obligations first. Every offered span comes from an authorized candidate."""
     question_focus = QuestionFocus.from_question(question, phrases)
     focus = focus or {}
     delivered_text = delivered_text or set()
+    attempted_spans = attempted_spans or set()
 
     def passage_rank(text: str, *, missing_source: bool) -> tuple[int, int, int, int]:
         role, overlap, specificity = question_focus.rank(text)
@@ -159,7 +174,9 @@ def choose_recovery(
             for hit in candidates.get(pair, ()):
                 if hit.chunk_id in attempted_chunks:
                     continue
-                spans = tuple(span for span in hit.matching_span_ids if span not in direct_spans.get(hit.chunk_id, ()))
+                spans = tuple(span for span in hit.matching_span_ids
+                              if span not in direct_spans.get(hit.chunk_id, ())
+                              and (hit.chunk_id, span) not in attempted_spans)
                 if not spans:
                     continue
                 chunk = corpus.get_chunk(hit.chunk_id)

@@ -1619,6 +1619,66 @@ If a local draft fails a literal quantity or assertion check, the investigator c
 
 Offline replay of the saved shortlist selected the AMD passage with both levels and the 58% decrease, together with the adjoining reason. The saved AMD answer is partial under the new ledger, and its four retained records consolidate to three distinct claims. A reconstructed answer using the exact excerpts covers the comparison and both reasons. The saved Cisco answer remains answered and its exact $1.4 billion contribution still ranks ahead of incidental financial mentions. Scripted Converse tests exercise an incomplete synthesis, duplicate capture, recall of an acknowledged span, a charged read of an unread supporting span, and checkpoint round-trip. Run them with `PYTHONPATH=Code/src python -m pytest -q Code/tests/test_rlm_recursive.py -k 'coordinated_information or planned_claim_repair'`. The matching rules are conservative lexical and provenance checks. They can miss paraphrases, and the offline tests do not measure live model behavior.
 
+## Reliability repair after `ce7131c`
+
+### Problem and baseline
+
+The live acceptance run in `.rlm-runs/comprehensive-ce7131c-20261129-085048/` kept the same profiles, corpus, and ceilings as `ce7131c`. Nine checks ran. q010 and q024 stopped in interpretation. q038, q042, and q045-v2 collected cited excerpts and then rejected every conclusion. The six-company comparative run finished collection with three `tool_call_limit` skips, no validated FY2023 evidence for META or NVDA, and duplicate comparisons. Continuation then treated previously selected issuers as open again.
+
+q010 failed both interpretation attempts with `scope_notes_required` because the provider sent `scope_notes: null`. q024 failed the same way on the first attempt. Its correction then changed `section_ids` and was rejected as `correction_changed_scope`. The host already filled a missing `scope_notes` key, but an explicit null still reached the consistency check.
+
+q038, q042, and q045-v2 each returned two conclusions. Each conclusion cited one company or one section. `_generic` required every `answered` conclusion to bind every required source, so both records were discarded with `missing_operand` on the correction as well. Cisco's Item 7 capture cited product-category revenue, including the $1.2 billion Security figure, and did not deliver the total-revenue contribution passage that earlier ranking had preferred. Overlapping fallback requirements (`revenue` related to Splunk, and a second Splunk relationship) let incidental revenue clauses outrank the requested contribution. Comparative findings skipped `unsupported_assertion` whenever a comparison scan was present, so filing-wide absence wording could be retained. Invalid AI context on a comparison rejected the comparison instead of keeping the infrastructure assessment. Continuation rebuilt obligation gaps for issuers the new run did not revisit, and `plan_continuation` treated `not_delivered_to_synthesis` as a reason to collect those issuers again.
+
+### Hypothesis
+
+The failures are host checks that treat descriptive metadata, per-conclusion completeness, and lexical overlap as if they were provenance. Generating scope notes in Python, judging source coverage after conclusions are combined, and using lexical overlap only to rank passages should keep the cited evidence without relaxing exact span, period, or quantity checks.
+
+### Solution and alternatives
+
+Scope notes are no longer a provider field. `_normalize_inference` drops a missing or null note. Python writes the note from the validated inferred fields and section selection. Companies, years, sections, operands, information requirements, and discovery phrases stay provider responsibilities because they change what is retrieved. An explanation is still required for an ambiguous or unsupported outcome because that text is the public result.
+
+A conclusion is checked against the findings it cites: acknowledged aliases, authorized source, period text, and literal amounts. It does not have to bind every required source. Conclusions with the same evidence are replaced when a correction arrives. A later conclusion replaces an earlier one only when the statements are nearly the same and one evidence set contains the other. Distinct companies and sections both remain. After the packet, Python records `incomplete_coverage` when the combined conclusions still omit a required source, and that hint can use the existing correction attempt. Publication marks the answer answered when those conclusions together cover the required sources and no information gap remains. One company or section conclusion stays partial on its own.
+
+Information requirements get a stable `r` plus ten hex characters id from the kind, subject, related entity, periods, section, and source. Capture and synthesis packets include the id. The model may return `requirement_ids` on a finding or conclusion. Python keeps an id only when the cited finding is in the requirement's locations, satisfies required periods, and, for a value or change, contains a quantity. Lexical subject overlap still orders retrieval. It does not by itself reject a finding or conclusion. A location with no analyzed finding is `no_responsive_evidence`. A location with findings that fail the period or quantity check is `semantic_match_unresolved`. Neither gap is a claim that the wording entails the question. Conclusions remain `semantic_status="unverified"`.
+
+`compile_information` adds a fallback requirement only when no interpreted requirement already covers that component. Coverage means a compatible kind, a compatible section, and subject words that are a subset either way. A change does not cover its explanation, so a reason asked for in the question is still added when the interpretation omitted it.
+
+Discovery ranking now prefers a passage that places a quantity on the question's own entity and metric, then term coverage, then the penalty for a measure qualifier the question did not name. A component that follows the metric, such as revenue in a product category, is a narrower figure than the metric stated on its own. Inflected forms such as contributed and contribution count as the same ranking term. `information_read` selects the strongest window for each unresolved requirement and keeps the adjacent exact span when the selected sentence depends on it for an antecedent or unit and the gap is at most eight characters. Attempted span ids are recorded and skipped on the next recovery. While a source still has no finding, a recovery read of a source that already has a finding is skipped if the remaining tool slots are needed for the open sources, and recovery spans for covered sources are not offered as capture candidates.
+
+Comparative findings use the same `unsupported_assertion` check as other findings. A filing-wide absence, an unsupported change in reporting practice, or a novelty claim that is not in the cited excerpt is rejected. A missing prior year stays an unresolved comparison, not evidence that a risk is new. Synthesis runs the same AI-context repair as comparative finish: an `invalid_ai_context` assessment keeps the infrastructure comparison, clears the AI link, and records the issue. Contextual AI relevance still requires a same-company, same-year excerpt that states the AI connection.
+
+Comparisons with the same issuer, years, finding ids, outcome, relationship, and assessment are one comparison. A different entailment or a different finding set is kept. Comparative synthesis packets keep every issuer-year that still has a finding before another issuer is added to the packet.
+
+Continuation selects companies from collection gaps only: not retrieved, not acknowledged, no validated evidence, no responsive evidence, or an unavailable source. `unselected`, `not_delivered_to_synthesis`, `not_addressed_in_answer`, and `semantic_match_unresolved` do not reopen collection. A later run that did not revisit a source does not erase an earlier selection. Publication still merges comparisons and keeps earlier generic conclusions whose sources the latest run did not target. Unverified semantic status is not a collection gap.
+
+An alternative was another model pass that rewrites scope notes, judges entailment, or reconciles conclusions. That would add a mandatory stage and spend attempts the current ceilings do not have. The host already has the validated scope, the cited spans, and the quantities.
+
+### Verification
+
+Offline checks are the existing RLM suite plus the interpretation, synthesis, discovery, and continuation cases these branches cover. No live provider call and no git mutation were made for this repair.
+
+```bash
+PYTHONPATH=Code/src python -m pytest -q Code/tests/test_rlm_natural_language.py Code/tests/test_rlm_recursive.py Code/tests/test_rlm_synthesis.py Code/tests/test_rlm_discovery.py Code/tests/test_rlm_comparison.py Code/tests/test_rlm_checkpoint.py
+```
+
+Scripted interpretation now accepts an inferred topic with `scope_notes` null and records a host-written note. Scripted synthesis keeps a one-source conclusion and asks for `incomplete_coverage` instead of discarding it as `missing_operand`. The question-ranking fixture still places the total-revenue sentence ahead of product revenue and an incidental acquisition mention. An offline replay of the saved Cisco Item 7 candidates, using the interpreted requirement `Splunk revenue contribution`, selects span `332:422` in `417d9471d77c1e51edaac777` together with the adjacent acquisition sentence `273:331`. The product-category sentence that the live capture cited is not a direct match for that requirement. That replay does not rerun the investigator.
+
+### Before and after
+
+| Observed failure | Host behavior after this repair |
+| --- | --- |
+| q010, q024 `scope_notes_required` | Null or missing notes are ignored. The note is generated from inferred companies, years, topic, and section selection. |
+| q038, q042, q045-v2 `missing_operand` on each company or section conclusion | Each conclusion is kept when its own citations ground it. Completeness is the union of conclusions. |
+| Cisco Item 7 ranked incidental revenue above the contribution passage | A quantity on the requested metric outranks a component figure, including one whose qualifier follows the metric. The adjacent antecedent span stays with that sentence. |
+| Comparative absence and novelty wording | The same assertion check used for other findings rejects filing-wide absence that the excerpt does not state. |
+| `invalid_ai_context` dropped the infrastructure comparison | The comparison remains, with the AI link unresolved until a same-year excerpt supports it. |
+| Duplicate conclusions and comparisons | A correction replaces the conclusion with the same evidence. Equivalent comparisons collapse. Disagreements and distinct mechanisms remain. |
+| META and NVDA tool-call exhaustion and continuation reopening AMD, AMZN, GOOGL, and MSFT | Open sources keep capture slots ahead of supplementary reads. Continuation collects only sources that still lack evidence and preserves selections the new run did not revisit. |
+
+### Trade-offs and limitations
+
+Lexical ranking can still miss a paraphrase that shares no quantity and no requested term, so retrieval can leave a supported passage unread. `semantic_match_unresolved` means the host found text in the right location and could not confirm the period or quantity. It is not an entailment judgment. A conclusion can be published as answered when the combined citations cover every required source and every information row is clear, while `semantic_status` stays unverified. Live answer quality, whether Cisco now surfaces the total-revenue contribution, and whether META and NVDA FY2023 are captured inside the existing tool ceiling were not measured. The saved reports are the baseline. A new live acceptance run is required before treating those outcomes as fixed.
+
 ## Ongoing engineering record
 
 For each future milestone, add a short entry to this guide with the **problem and baseline**, **hypothesis**, **solution and alternatives**, **verification method**, **before-and-after results**, and **trade-offs and limitations**. Include a reproduction command and, where applicable, the model and provider, corpus scope, execution limits, commit reference, and whether verification was scripted, offline, or live. Identify which variables changed, how many trials ran, and which metrics were unavailable. Link to the relevant design decision when it already explains the architecture.

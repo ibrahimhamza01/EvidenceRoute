@@ -14,7 +14,8 @@ from evidenceroute.research.rlm.findings import Finding, grounded_finding, rende
 from evidenceroute.research.rlm.planning import ResearchPlan
 from evidenceroute.research.rlm.research_coverage import InvocationOutcome
 from evidenceroute.research.rlm.synthesis import (
-    ABSTENTION, AnswerDisposition, Conclusion, assessed_disposition, render_conclusion, validate_conclusion,
+    ABSTENTION, AnswerDisposition, Conclusion, SourceOperand, assessed_disposition, bindings_cover,
+    render_conclusion, validate_conclusion,
 )
 from evidenceroute.research.rlm.tools import EvidenceRef
 from evidenceroute.schemas import ResearchResponse
@@ -204,7 +205,8 @@ def publish_research_findings(
                                "\n\n".join(public), tuple(public_citations.values()))
 
 
-def publish_coordinated(record, findings: Iterable[Finding], plan: ResearchPlan) -> ResearchPublication:
+def publish_coordinated(record, findings: Iterable[Finding], plan: ResearchPlan, *,
+                       required: tuple[SourceOperand, ...] = ()) -> ResearchPublication:
     """Publish actual synthesis selections across all collected trees."""
     findings = tuple(findings)
     allowed = set(record.acknowledged)
@@ -243,9 +245,15 @@ def publish_coordinated(record, findings: Iterable[Finding], plan: ResearchPlan)
             cited.update((source.chunk_id, source) for source in sources)
     disposition = None
     if plan.intent.objective != "year_over_year":
-        disposition = ("answered" if "answered" in dispositions and not plan.missing_requirements
-                       else "partial" if any(item != "insufficient_evidence" for item in dispositions)
-                       else "insufficient_evidence")
+        useful = any(item != "insufficient_evidence" for item in dispositions)
+        information_clear = record.information is None or all(row.gap is None for row in record.information)
+        sources_complete = bindings_cover(record.conclusions, required) if required else "answered" in dispositions
+        if useful and information_clear and sources_complete and not plan.missing_requirements:
+            disposition = "answered"
+        elif useful:
+            disposition = "partial"
+        else:
+            disposition = "insufficient_evidence"
     summary = rendered or [ABSTENTION]
     fallback = False
     if not public and (record.stop_reason not in {"finished", "no_evidence"} or record.issues and not record.conclusions):

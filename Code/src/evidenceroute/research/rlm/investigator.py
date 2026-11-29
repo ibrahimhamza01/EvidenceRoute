@@ -10,6 +10,7 @@ from evidenceroute.research.rlm.controller import (
     ExecutionTrace, StepTrace, ToolTrace, _ACTION, _ToolAction, _ToolBatch,
 )
 from evidenceroute.research.rlm.coverage import CoverageTracker
+from evidenceroute.research.rlm.obligations import slot_id
 from evidenceroute.research.rlm.spans import passage_spans
 from evidenceroute.research.rlm.tools import SUBMIT_FINDINGS, observation_json, tool_schemas
 
@@ -84,7 +85,7 @@ def _packet(pending: list[ToolTrace], session, candidates, missing=(), repair_dr
     if missing:
         packet["unresolved_information"] = []
         for slot in missing:
-            row = slot.requirement.model_dump(exclude_defaults=True)
+            row = {"id": slot_id(slot), **slot.requirement.model_dump(exclude_defaults=True)}
             if slot.source is not None:
                 row["source"] = slot.source.model_dump(exclude_none=True)
             packet["unresolved_information"].append(row)
@@ -151,7 +152,9 @@ def run_investigator(controller, question, scope, session) -> ExecutionTrace:
             ledger.observe(step.evidence)
             pending.append(step)
 
-    initial_capacity = max(0, min(limits.max_tool_calls, budget.corpus_slots) - 1)
+    unresolved_now = ledger.for_scope(session.invocation.partitions or ())
+    capture_reserve = min(len(unresolved_now), max(1, limits.max_tool_calls // 3)) if unresolved_now else 1
+    initial_capacity = max(0, min(limits.max_tool_calls, budget.corpus_slots) - capture_reserve)
     initial = session.initial_reads(requested, initial_capacity)
     if initial and limits.max_iterations and budget.provider_attempts < budget.limits.max_provider_attempts:
         read_host(initial, 0, "investigation")
@@ -190,8 +193,14 @@ def run_investigator(controller, question, scope, session) -> ExecutionTrace:
         candidates = session.capture_candidates(pending)
         if not candidates and repair:
             candidates = repair
+        retained = tuple(session.submitted_findings.values()) + tuple(session.delivered_findings.values())
+        open_sources = {pair for item in requested if not any(item.accepts(finding) for finding in retained)
+                        for pair in item.locations}
         if not candidates and slots >= 2 and iteration > 1:
             read = session.recovery_read(pending, urgent=True, exclude=attempted_recovery)
+            supplementary = read is not None and read.pair not in open_sources
+            if supplementary and slots <= len(open_sources) + 1:
+                read = None
             if read is not None:
                 attempted_recovery.add(read.pair)
                 read_host([(read.tool, read.arguments, read)], iteration, "recovery")
@@ -199,7 +208,6 @@ def run_investigator(controller, question, scope, session) -> ExecutionTrace:
                     session.record_recovery(read, pending[-1])
                     candidates = session.capture_candidates(pending)
                     slots -= 1
-        retained = tuple(session.submitted_findings.values()) + tuple(session.delivered_findings.values())
         represented = ledger.represented(requested, retained)
         missing = session.information_gaps()
         phase = Phase.CAPTURE if candidates else Phase.EXPLORE
@@ -230,8 +238,9 @@ def run_investigator(controller, question, scope, session) -> ExecutionTrace:
         configure(model, "set_required_tool", SUBMIT_FINDINGS if capture else None)
         configure(model, "set_finish_allowed", False)
         configure(model, "set_research_budget_notice",
-                  ("Record scoped observations from these filing sections " + observation_json(tuple(candidates))
-                   + ". Prioritize unresolved information. Bind exact excerpts for every value, period and stated "
+                   ("Record scoped observations from these filing sections " + observation_json(tuple(candidates))
+                   + ". Prioritize unresolved information and copy a requirement id only when the excerpt grounds it. "
+                   "Bind exact excerpts for every value, period and stated "
                    "reason. A rejected claim is a draft. Resubmit it only if the excerpts support it. "
                    "Claims are local to one source. Empty findings are permitted."
                    if capture else "Search authorized sources for the unresolved information in the packet, "

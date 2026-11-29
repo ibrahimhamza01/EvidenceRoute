@@ -183,10 +183,21 @@ def test_corpus_wide_scope_uses_latest_snapshot_year(corpus, explicit):
     assert result.plan.intent.comprehensive
     assert result.plan.intent.fiscal_years == (2024,)
     assert result.plan.intent.inferred_fields == (*inferred, "section_ids")
-    assert result.plan.intent.scope_notes.startswith("Use the latest snapshot year.")
+    assert "Fiscal years were inferred as 2024." in result.plan.intent.scope_notes
+    assert result.plan.intent.scope_notes.endswith(
+        "No filing section was specified. This plan is limited to Item 1A (Risk Factors)."
+    )
     assert ("company_selection" in result.plan.intent.inferred_fields) is not explicit
     assert len(result.plan.requested_companies) == result.plan.required_target_count == 25
     assert result.research.research_status == "incomplete"
+
+
+def test_null_scope_notes_do_not_reject_an_inferred_topic(corpus):
+    data = _structured(inferred_fields=["topic"], scope_notes=None)
+    result = _run(corpus, MockTransport([_interpretation(data)]), max_batches=0)
+    assert result.interpretation.outcome.status == "ready"
+    assert "The topic was inferred from the question." in result.plan.intent.scope_notes
+    assert result.interpretation.validation_failures == ()
 
 
 def test_explicit_unavailable_scope_remains_in_plan(corpus):
@@ -254,12 +265,10 @@ def test_blocked_questions_have_explicit_outcomes(corpus, data, question, status
     (_structured(extra_field="private provider content"), ValidationIssue(
         "requirements", "schema", "extra_forbidden",
         "company_selection, companies, fiscal_years, section_selection, section_ids, inferred_fields, "
-        "topic, scope_notes, required_operands, information_requirements",
+        "topic, required_operands, information_requirements",
     )),
     (_structured(fiscal_years=[2023], inferred_fields=["fiscal_years"], scope_notes="Use the latest snapshot year."),
      ValidationIssue("requirements.fiscal_years", "inconsistent_requirements", "invalid_inferred_years")),
-    (_structured(inferred_fields=["topic"], scope_notes=None),
-     ValidationIssue("requirements.scope_notes", "inconsistent_requirements", "scope_notes_required")),
     (_structured(inferred_fields=["segments"], scope_notes="Inferred section."),
      ValidationIssue("requirements.inferred_fields[0]", "schema", "literal_error",
                      "company_selection, fiscal_years, topic")),
@@ -945,8 +954,7 @@ def test_descriptive_research_infers_a_processed_section(corpus):
     intent = result.plan.intent
     assert intent.objective == "review" and intent.required_operands == ()
     assert intent.section_ids == ("item_1",) and "section_ids" in intent.inferred_fields
-    assert "Inferred filing sections from the corpus inventory: item_1." in intent.scope_notes
-    assert intent.scope_notes.startswith("The question asks for the business description")
+    assert intent.scope_notes == "Inferred filing sections from the corpus inventory: item_1."
     assert {target.section_id for target in result.plan.resolved_targets} == {"item_1"}
     assert "Scripted disclosure in item_1." in result.research.answer
     assert result.research.root_comparisons == () and result.research.answer_disposition is None

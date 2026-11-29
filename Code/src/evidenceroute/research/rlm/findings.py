@@ -128,6 +128,10 @@ class FindingDraft(StrictInput):
 class SpanFindingDraft(FindingDraft):
     evidence: list[SpanEvidenceDraft] = Field(min_length=1, max_length=3,
         description="Select directly acknowledged spans in one document and section.")
+    requirement_ids: list[str] = Field(
+        default_factory=list, max_length=8,
+        description="Information requirement ids this finding supports. Omit an id you cannot ground.",
+    )
 
 
 class SubmitFindings(StrictInput):
@@ -187,7 +191,7 @@ _FINDING_FIELDS = frozenset({
     "same_risk", "relevance", "entailment", "rationale", "infrastructure_connection", "ai_specificity",
     "ai_specific_connection",
     "conclusions", "statement", "qualification", "disposition", "bindings", "refs", "relationship", "risk_category",
-    "ticker", "filing_year", "section_id", "period_text", "sufficiency",
+    "ticker", "filing_year", "section_id", "period_text", "sufficiency", "requirement_ids",
 })
 
 
@@ -233,6 +237,7 @@ class Finding:
     coverage_status: CoverageStatus
     uncertainty: str | None
     conflict: str | None
+    requirement_ids: tuple[str, ...] = ()
 
 
 def finding_signature(finding: Finding) -> tuple:

@@ -285,15 +285,20 @@ def _rank_question_passages(sections: list[_SectionScan], question: str, compani
         scores = score_texts(" ".join(terms), documents, _QUESTION_BM25)
         wanted = set(terms)
         asked = set(tokenize(question))
-        best: dict[str, tuple[int, int, float]] = {}
+        amounts = {"million", "billion", "thousand", "percent"}
+        best: dict[str, tuple[int, int, int, float]] = {}
         for chunk_id, tokens, score in zip(owners, token_rows, scores):
-            covered = len(wanted.intersection(tokens))
-            narrower = sum(1 for token in set(tokens) if token in _MEASURE_QUALIFIERS and token not in asked
+            token_set = set(tokens)
+            covered = len(wanted.intersection(token_set))
+            narrower = sum(1 for token in token_set if token in _MEASURE_QUALIFIERS and token not in asked
                            and token.rstrip("s") not in asked)
-            # Coverage first, then the measure the question named. Equal term
-            # frequencies stay tied for the phrase-rank fallback.
-            candidate = (covered, -narrower, round(score, 6))
-            if candidate > best.get(chunk_id, (-1, -10**9, -1.0)):
+            has_amount = any(token.isdigit() or token in amounts for token in token_set)
+            content = wanted - amounts
+            attached = int(has_amount and content and len(token_set & content) >= min(2, len(content)))
+            # A quantity on the requested entity and metric leads. Coverage and
+            # the named measure break remaining ties.
+            candidate = (attached, covered, -narrower, round(score, 6))
+            if candidate > best.get(chunk_id, (-1, -1, -10**9, -1.0)):
                 best[chunk_id] = candidate
         section.question_rank = best
 
@@ -384,7 +389,7 @@ def _scan(
             candidates = sorted(section.candidates, key=lambda hit: -len(hit.terms))
         else:
             candidates = sorted(section.candidates, key=lambda hit: (
-                tuple(-value for value in section.question_rank.get(hit.chunk_id, (0, 0.0))),
+                tuple(-value for value in section.question_rank.get(hit.chunk_id, (0, 0, 0, 0.0))),
                 tuple(-value for value in section.ranks[hit.chunk_id]), hit.chunk_id,
             ))[:spec.max_candidates_per_section]
         rows.append(ScannedSection(section.pair, meta.ticker, meta.fiscal_year, meta.chunk_count, section.scanned,

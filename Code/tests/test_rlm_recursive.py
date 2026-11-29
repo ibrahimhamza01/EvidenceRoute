@@ -2964,9 +2964,9 @@ def test_planned_collection_synthesizes_across_batches_without_provider_routing(
     assert [len(session.requests) for session in sessions] == [1, 1, len(drafts)]
     assert result.usage.provider_attempts == 2 + len(drafts) and len(result.batches) == 2
     if synthesis_case == "repair":
-        assert result.synthesis.issues[0].code == "missing_operand"
+        assert result.synthesis.issues[0].code == "incomplete_coverage"
         assert any(item.disposition == "partial" for item in result.synthesis.conclusions)
-        assert "missing_operand" in str(sessions[-1].requests[1]["messages"])
+        assert "incomplete_coverage" in str(sessions[-1].requests[1]["messages"])
     if synthesis_case == "failed":
         assert result.synthesis.stop_reason == result.stop_reason == "invalid_synthesis"
         assert result.execution_status == "incomplete"
@@ -3114,7 +3114,7 @@ def test_coordinated_information_requires_values_and_repairs_exact_support(snaps
         discovery=DiscoverySpec.from_intent(intent, ("storage revenue", "orders", "demand")), detailed_trace=True,
     )
     assert result.answer_disposition == "answered", (result.errors, result.synthesis)
-    assert [item.disposition for item in result.synthesis.conclusions] == ["partial", "answered"]
+    assert [item.disposition for item in result.synthesis.conclusions] == ["answered"]
     assert [item.code for item in result.synthesis.issues] == ["missing_information"]
     assert [row.slot.requirement.kind for row in result.synthesis.information] == ["change", "explanation", "explanation"]
     assert all(row.gap is None for row in result.synthesis.information)

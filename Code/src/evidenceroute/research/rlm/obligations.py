@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 from dataclasses import dataclass, field
 
@@ -38,9 +39,46 @@ _ANAPHORA = re.compile(r"^(?:the|this|that|these|those|it)\b", re.I)
 _EXPLICIT_YEAR = re.compile(r"(?<!\d)(?:19|20)\d{2}(?!\d)")
 
 
+def _stem(word: str) -> str:
+    for suffix in ("ation", "tion", "ing", "ed", "es"):
+        if word.endswith(suffix) and len(word) - len(suffix) >= 4:
+            return word[:-len(suffix)]
+    if len(word) > 4 and word.endswith("s") and not word.endswith("ss"):
+        return word[:-1]
+    return word
+
+
 def _words(text: str) -> frozenset[str]:
     return frozenset(word.removesuffix("s") if len(word) > 4 and not word.endswith("ss") else word
                      for word in tokenize(text) if word not in _STOP and not word.isdigit())
+
+
+def _covers_terms(needed: frozenset[str], text: str) -> bool:
+    """Ranking-only stem match. It does not decide whether a claim is supported."""
+    if not needed:
+        return True
+    have = [_stem(word) for word in tokenize(text) if word not in _STOP]
+    for need in needed:
+        stem = _stem(need)
+        if any(stem == got or (len(stem) >= 5 and len(got) >= 5 and (got.startswith(stem) or stem.startswith(got)))
+               for got in have):
+            continue
+        return False
+    return True
+
+
+def _term_overlap(needed: frozenset[str], text: str) -> int:
+    """How many requested terms appear, counting inflections such as contributed and contribution."""
+    if not needed:
+        return 0
+    have = [_stem(word) for word in tokenize(text) if word not in _STOP]
+    count = 0
+    for need in needed:
+        stem = _stem(need)
+        if any(stem == got or (len(stem) >= 5 and len(got) >= 5 and (got.startswith(stem) or stem.startswith(got)))
+               for got in have):
+            count += 1
+    return count
 
 
 def _period_in(period: str, text: str) -> bool:
@@ -50,14 +88,74 @@ def _period_in(period: str, text: str) -> bool:
     return bool(re.search(pattern, text, re.I))
 
 
+def _content_words(text: str) -> list[str]:
+    return [word.removesuffix("s") if len(word) > 4 and not word.endswith("ss") else word
+            for word in tokenize(text)]
+
+
+def _narrow_qualifier(word: str, subject: frozenset[str]) -> bool:
+    return word in _MEASURE_QUALIFIERS and word not in subject and word != "segment"
+
+
 def _measured_clause(clause: str, subject: frozenset[str]) -> bool:
-    words = [word.removesuffix("s") if len(word) > 4 and not word.endswith("ss") else word
-             for word in tokenize(clause)]
-    # For a general measure, exclude components that immediately qualify it.
-    # A qualified measure named by the request keeps its qualifier.
-    return any(word in subject and (index == 0 or words[index - 1] not in _MEASURE_QUALIFIERS
-                                    or words[index - 1] in subject or words[index - 1] == "segment")
-               for index, word in enumerate(words) if _METRIC.fullmatch(word))
+    """True when the requested metric is stated, not only a component the question did not name."""
+    words = _content_words(clause)
+    amounts = {"million", "billion", "thousand", "percent"}
+    indexes = [index for index, word in enumerate(words) if _METRIC.fullmatch(word) and word in subject]
+    if not indexes:
+        return False
+
+    def narrowed(index: int) -> bool:
+        if index and _narrow_qualifier(words[index - 1], subject):
+            return True
+        # "revenue in our security product category" names the component after the metric.
+        rest = words[index + 1:]
+        before_amount = next((offset for offset, word in enumerate(rest)
+                               if word.isdigit() or word in amounts), len(rest))
+        return any(_narrow_qualifier(word, subject) for word in rest[:before_amount][:8])
+
+    # The first metric governs the sentence. A later component breakdown
+    # ("revenue in Networking") does not turn product revenue into total revenue.
+    # An explicit later total still counts.
+    if not narrowed(indexes[0]):
+        return True
+    return any(not narrowed(index) and words[index - 1] in {"total", "overall", "consolidated"}
+               for index in indexes[1:])
+
+
+_COMPATIBLE_KINDS = {
+    "description": frozenset({"description", "relationship"}),
+    "relationship": frozenset({"description", "relationship"}),
+    "value": frozenset({"value"}),
+    "change": frozenset({"change"}),
+    "explanation": frozenset({"explanation"}),
+}
+
+
+def _same_component(existing: InformationRequirement, explicit: InformationRequirement) -> bool:
+    """True when a fallback repeats a component the interpretation already covers."""
+    if explicit.kind not in _COMPATIBLE_KINDS[existing.kind]:
+        return False
+    if existing.section_id and explicit.section_id and existing.section_id != explicit.section_id:
+        return False
+    left = _words(existing.subject) | _words(existing.related or "")
+    right = _words(explicit.subject) | _words(explicit.related or "")
+    if not left or not right:
+        return False
+    return right <= left or left <= right
+
+
+def slot_id(slot: "InformationSlot") -> str:
+    """Stable identifier for one information requirement and its source, when per-source."""
+    item = slot.requirement
+    source = ""
+    if slot.source is not None:
+        source = f"{slot.source.ticker}:{slot.source.filing_year}:{slot.source.section_id or ''}"
+    raw = "|".join((
+        item.kind, item.subject.casefold(), (item.related or "").casefold(),
+        ",".join(item.periods), item.section_id or "", "1" if item.per_source else "0", source,
+    ))
+    return "r" + hashlib.sha256(raw.encode()).hexdigest()[:10]
 
 
 def _fallback_requirements(plan: ResearchPlan) -> tuple[InformationRequirement, ...]:
@@ -103,19 +201,31 @@ def _fallback_requirements(plan: ResearchPlan) -> tuple[InformationRequirement, 
     return tuple(dict.fromkeys(requirements))
 
 
+def _attachment(clause: str, subject: frozenset[str], related: frozenset[str], item: InformationRequirement) -> int:
+    """Prefer a quantity on the requested entity and metric over an unrelated figure."""
+    if item.kind in {"value", "change"}:
+        if not quantities(clause, include_counts=True) or not _term_overlap(subject, clause):
+            return 0
+        if _METRIC.search(item.subject) and not _measured_clause(clause, subject):
+            return 0
+        if related and _covers_terms(related, clause) and _term_overlap(subject, clause):
+            return 2
+        return 1
+    return int(bool(_term_overlap(subject | related, clause)))
+
+
 @dataclass(frozen=True)
 class InformationSlot:
     requirement: InformationRequirement
     locations: tuple[SectionTarget, ...]
     source: SourceOperand | None = None
 
-    def rank(self, text: str, filing_year: int | None = None, *, answer: bool = False) -> tuple[int, int, int]:
-        """Rank local metric, relation and reporting-period signals."""
+    def rank(self, text: str, filing_year: int | None = None, *, answer: bool = False) -> tuple[int, int, int, int]:
+        """Rank local metric, relation and reporting-period signals for retrieval ordering."""
         item = self.requirement
         subject = _words(item.subject)
         related = _words(item.related or "")
-        words = _words(text)
-        overlap = len((subject | related) & words)
+        overlap = _term_overlap(subject | related, text)
         clauses = self.responsive_clauses(text, require_change=answer or not item.periods)
         use_filing_year = filing_year is not None and (item.kind == "change" or
                                                       not any(_EXPLICIT_YEAR.search(clause) for clause in clauses))
@@ -126,7 +236,31 @@ class InformationSlot:
         # single-period value must already be attached to its requested period.
         if item.kind != "change" or answer:
             direct &= period_count == len(item.periods)
-        return (int(direct), period_count, overlap)
+        attached = max((_attachment(clause, subject, related, item) for clause in clauses), default=0)
+        return (int(direct), attached, period_count, overlap)
+
+    def in_scope(self, finding: Finding) -> bool:
+        first = finding.evidence[0].source
+        return (SectionTarget(first.document_id, first.section_id) in self.locations
+                and (self.source is None or self.source.period_text is None
+                     or any(self.source.period_text in item.quote for item in finding.evidence)))
+
+    def grounded(self, finding: Finding, *, analyzed_only: bool = True) -> bool:
+        """Scope, period and literal-quantity checks. They do not decide semantic entailment."""
+        if not self.in_scope(finding) or (analyzed_only and (finding.analysis_status != "analyzed" or finding.conflict)):
+            return False
+        item = self.requirement
+        if item.periods and not all(
+            _period_in(period, " ".join(part.quote for part in finding.evidence))
+            or _period_in(period, str(finding.evidence[0].source.fiscal_year))
+            for period in item.periods
+        ):
+            return False
+        if item.kind in {"value", "change"} and not quantities(
+            " ".join(part.quote for part in finding.evidence), include_counts=True,
+        ):
+            return False
+        return True
 
     def responsive_clauses(self, text: str, *, require_change: bool = False) -> tuple[str, ...]:
         item = self.requirement
@@ -137,7 +271,7 @@ class InformationSlot:
         previous = ""
         for clause in filter(None, _CLAUSES.split(text)):
             words = _words(clause)
-            on_subject = subject | related <= words
+            on_subject = _covers_terms(subject | related, clause)
             if item.kind in {"value", "change"}:
                 has_value = bool(quantities(clause, include_counts=True))
                 qualified = not _METRIC.search(item.subject) or _measured_clause(clause, subject)
@@ -149,8 +283,8 @@ class InformationSlot:
                 for cue in _CAUSAL_LINK.finditer(clause):
                     before = clause[max(0, cue.start() - 115):cue.start()]
                     anchor = _words(before)
-                    if subject | related <= anchor or (
-                        subject | related <= _words(previous) and _ANAPHORA.match(before) and
+                    if _covers_terms(subject | related, before) or (
+                        _covers_terms(subject | related, previous) and _ANAPHORA.match(before) and
                         (not _METRIC.search(before) or subject.intersection(anchor))
                     ):
                         direct.append(clause)
@@ -180,6 +314,7 @@ class InformationSlot:
                 if 0 <= gap <= 8:
                     passages.append(previous.quote + " " + item.quote)
             previous = item
+        # Lexical overlap ranks retrieval. It does not decide that a finding is unresponsive.
         return tuple(text for text in passages if self.rank(text, first.fiscal_year)[0]
                      and self.rank(finding.claim, first.fiscal_year)[0])
 
@@ -187,62 +322,43 @@ class InformationSlot:
         return {period for finding in findings for text in self.support(finding) for period in self.requirement.periods
                 if _period_in(period, text) or _period_in(period, str(finding.evidence[0].source.fiscal_year))}
 
-    def covered(self, findings: tuple[Finding, ...], answer: str | None = None) -> bool:
-        matches = [(text, finding.evidence[0].source.fiscal_year)
-                   for finding in findings for text in self.support(finding)]
-        if not matches:
+    def covered(self, findings: tuple[Finding, ...], answer: str | None = None,
+                requirement_ids: tuple[str, ...] = ()) -> bool:
+        """Provenance, period and literal-quantity coverage. A paraphrase is not a rejection."""
+        linked = tuple(finding for finding in findings if self.grounded(finding))
+        cited_ids = {ident for finding in findings for ident in finding.requirement_ids}
+        cited_ids.update(requirement_ids)
+        if cited_ids and slot_id(self) not in cited_ids:
+            linked = tuple(finding for finding in linked if slot_id(self) in finding.requirement_ids)
+        if not linked:
             return False
         item = self.requirement
-        if not all(any(_period_in(period, text) or _period_in(period, str(year)) for text, year in matches)
-                   for period in item.periods):
-            return False
         if answer is None:
             return True
-        if not self.rank(answer, answer=True)[0]:
+        if self.source and self.source.period_text and not _period_in(self.source.period_text, answer):
             return False
-        clauses = self.responsive_clauses(answer)
-        if self.source:
-            if self.source.period_text and not _period_in(self.source.period_text, answer):
-                return False
-            clauses = tuple(clause for clause in clauses if (
-                _period_in(str(self.source.filing_year), clause) or _period_in(self.source.ticker, clause)
-                or re.search(r"\b(?:both|each|all)\s+(?:(?:fiscal|annual)\s+)?"
-                             r"(?:years?|issuers?|companies|reports?|filings?|sections?)\b", clause, re.I)
-            ))
-            if not clauses:
-                return False
-        if item.kind in {"value", "change"}:
-            values = set().union(*(quantities(clause, include_counts=True) for clause in clauses))
-            evidence_values = set().union(*(quantities(clause, include_counts=True) for text, _ in matches
-                                            for clause in self.responsive_clauses(text)))
-            if not values & evidence_values:
-                return False
-            if item.kind == "change" and len(item.periods) > 1:
-                # If an exact comparison gives both levels, require those
-                # levels in the answer. A rate alone can support a comparison
-                # when the excerpts provide no pair of levels.
-                pairs = [level for text, year in matches
-                         if all(_period_in(period, text) or _period_in(period, str(year)) for period in item.periods)
-                         for clause in self.responsive_clauses(text)
-                         for unit in ("currency", "count")
-                         for level in [{value for value in quantities(clause, include_counts=True) if value[0] == unit}]
-                         if len(level) == 2]
-                if pairs and not any(pair <= values for pair in pairs):
-                    return False
-        if item.kind == "explanation":
-            def reason_words(passages: tuple[str, ...]) -> set[str]:
-                return set().union(*(_words(text[cue.end():]) for text in passages
-                                     for cue in _CAUSAL_LINK.finditer(text)))
-
-            reasons = reason_words(tuple(clause for text, _ in matches for clause in self.responsive_clauses(text)))
-            if not (reasons - _words(item.subject)) & reason_words(clauses):
-                return False
-        if item.kind in {"description", "relationship"}:
-            subject = _words(item.subject) | _words(item.related or "")
-            evidence_words = set().union(*(_words(clause) for text, _ in matches
-                                           for clause in self.responsive_clauses(text)))
-            content = evidence_words - subject - {"describ", "describe", "discuss", "discus", "include", "use", "used"}
-            if not content.intersection(_words(" ".join(clauses))):
+        if item.kind not in {"value", "change"}:
+            return True
+        evidence = " ".join(part.quote for finding in linked for part in finding.evidence)
+        values = quantities(answer, include_counts=True)
+        evidence_values = quantities(evidence, include_counts=True)
+        if not values & evidence_values:
+            return False
+        if item.kind == "change" and len(item.periods) > 1:
+            # If an exact comparison gives both levels, require those levels
+            # in the answer. A rate alone can support a comparison when the
+            # excerpts provide no pair of levels.
+            pairs = []
+            for finding in linked:
+                text = " ".join(part.quote for part in finding.evidence)
+                year = finding.evidence[0].source.fiscal_year
+                if not all(_period_in(period, text) or _period_in(period, str(year)) for period in item.periods):
+                    continue
+                for unit in ("currency", "count"):
+                    level = {value for value in quantities(text, include_counts=True) if value[0] == unit}
+                    if len(level) == 2:
+                        pairs.append(level)
+            if pairs and not any(pair <= values for pair in pairs):
                 return False
         return True
 
@@ -313,12 +429,7 @@ def compile_information(plan: ResearchPlan, obligations: tuple[Obligation, ...])
         return ()
     requirements = list(plan.intent.information_requirements)
     for explicit in _fallback_requirements(plan):
-        match = next((index for index, item in enumerate(requirements)
-                      if item.kind == explicit.kind and _words(item.subject) == _words(explicit.subject)
-                      and (item.related is None or explicit.related is None
-                           or _words(item.related) == _words(explicit.related))
-                      and (item.section_id is None or explicit.section_id is None or item.section_id == explicit.section_id)),
-                     None)
+        match = next((index for index, item in enumerate(requirements) if _same_component(item, explicit)), None)
         if match is None:
             requirements.append(explicit)
         else:
@@ -387,7 +498,7 @@ class ObligationLedger:
         for finding in sorted(self.findings.values(), key=lambda f: (f.analysis_status != "analyzed", bool(f.uncertainty))):
             key = (finding_signature(finding), tuple(item.operand for item in self.obligations if item.accepts(finding)),
                    tuple(max((slot.rank(text, finding.evidence[0].source.fiscal_year)
-                              for text in slot.support(finding, analyzed_only=False)), default=(0, 0, 0))
+                              for text in slot.support(finding, analyzed_only=False)), default=(0, 0, 0, 0))
                          for slot in self.information),
                    frozenset(quantities(" ".join(e.quote for e in finding.evidence))))
             unique.setdefault(key, finding)
@@ -397,15 +508,19 @@ class ObligationLedger:
         findings = self.distinct_findings()
         rows = []
         for slot in self.information:
-            validated = tuple(f.finding_id for f in findings if slot.support(f))
+            in_scope = tuple(finding for finding in findings if slot.in_scope(finding)
+                             and finding.analysis_status == "analyzed" and not finding.conflict)
+            validated = tuple(finding.finding_id for finding in in_scope if slot.grounded(finding))
             offered = tuple(fid for fid in validated if fid in self.synthesis_acknowledged)
             selected = tuple(fid for fid in offered if fid in self.selected)
-            answered = any(slot.covered(tuple(self.findings[b.finding_id] for b in conclusion.bindings),
-                                       conclusion.statement)
-                           for conclusion in conclusions if conclusion.disposition != "insufficient_evidence")
+            answered = any(slot.covered(
+                tuple(self.findings[binding.finding_id] for binding in conclusion.bindings),
+                conclusion.statement, getattr(conclusion, "requirement_ids", ()),
+            ) for conclusion in conclusions if conclusion.disposition != "insufficient_evidence")
             gap = (None if answered else "unavailable_source" if not slot.locations
-                   else "no_responsive_evidence" if not slot.covered(tuple(self.findings[fid] for fid in validated))
-                   else "not_delivered_to_synthesis" if not slot.covered(tuple(self.findings[fid] for fid in offered))
+                   else "no_responsive_evidence" if not in_scope
+                   else "semantic_match_unresolved" if not validated
+                   else "not_delivered_to_synthesis" if not offered
                    else "not_addressed_in_answer")
             rows.append(InformationProgress(slot, validated, offered, selected, gap))
         return tuple(rows)

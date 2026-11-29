@@ -11,9 +11,13 @@ from pydantic import ValidationError
 from evidenceroute.research.rlm import CorpusEnvironment
 from evidenceroute.research.rlm.adaptive_scope import QuestionFocus
 from evidenceroute.research.rlm.coverage import SectionTarget
-from evidenceroute.research.rlm.discovery import DiscoverySpec, discover_research_plan
+from evidenceroute.research.rlm.discovery import Candidate, DiscoverySpec, discover_research_plan
+from evidenceroute.research.rlm.evidence_recovery import information_read
+from evidenceroute.research.rlm.obligations import InformationSlot
 from evidenceroute.research.rlm.environment import Page
-from evidenceroute.research.rlm.planning import CompanyPartition, ResearchPlan, interpret_intent, resolve_research_plan
+from evidenceroute.research.rlm.planning import (
+    CompanyPartition, InformationRequirement, ResearchPlan, interpret_intent, resolve_research_plan,
+)
 from evidenceroute.research.rlm.scoped import ScopedCorpus
 from evidenceroute.research.rlm.spans import passage_spans
 from evidenceroute.research.rlm.tools import CorpusToolDispatcher, search_page_key
@@ -115,6 +119,35 @@ def test_question_coverage_outranks_an_incidental_phrase():
                          max_candidates_per_section=3)
     scan = discover_research_plan(corpus, plan, spec)
     assert [hit.chunk_id for hit in scan.sections[0].candidates] == ["answer", "component", "incidental"]
+
+
+def test_information_read_keeps_the_antecedent_of_the_general_contribution():
+    pair = SectionTarget("ABC-2024", "item_7")
+    total = (
+        "In March 2024, we completed the acquisition of Widget Inc. "
+        '("Widget"), which contributed approximately $4 million in total revenue for fiscal 2024.'
+    )
+    component = (
+        "Revenue in our Security product category increased by 32%, or $1 million, "
+        "primarily driven by the contribution of Widget offerings."
+    )
+    corpus = SimpleNamespace(get_chunk=lambda key: SimpleNamespace(
+        chunk_id=key, document_id=pair.document_id, section_id=pair.section_id, fiscal_year=2024,
+        text={"total": total, "component": component}[key],
+    ))
+    slot = InformationSlot(InformationRequirement(
+        kind="value", subject="Widget revenue contribution", related="Widget", section_id="item_7",
+    ), (pair,))
+    candidates = {pair: (
+        Candidate("component", ("widget",), ("0:1",)),
+        Candidate("total", ("widget",), ("0:1",)),
+    )}
+    assert slot.rank(component, 2024)[0] == 0
+    read = information_read(corpus, (slot,), (pair,), candidates, {})
+    assert read is not None and read.chunk_id == "total"
+    delivered = " ".join(corpus.get_chunk("total").text[slice(*passage_spans(total)[span])] for span in read.spans)
+    assert "$4 million" in delivered and "acquisition of Widget Inc." in delivered
+    assert "product category" not in delivered
 
 
 def test_generic_topic_does_not_use_ai_infrastructure_anchors():

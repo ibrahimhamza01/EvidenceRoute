@@ -260,6 +260,29 @@ def _resolve_comparison(draft, selected, lookup_context, years: tuple[int, int])
                       evidence_years, evidence_years == years, tuple(sorted(explicit)), tuple(sorted(contextual - explicit)), relationship)
 
 
+def equivalent_comparison(left: Comparison, right: Comparison) -> bool:
+    """Same evidence, issuer, years and assessment. The risk label may differ."""
+
+    def signature(item: Comparison):
+        rows = tuple(sorted(
+            (getattr(assessment, "finding_id", None), assessment.entailment, assessment.relevance,
+             getattr(assessment, "risk_category", None), getattr(assessment, "ai_specificity", None))
+            for assessment in item.assessments
+        ))
+        return (item.ticker, item.years, tuple(sorted(item.finding_ids)), item.outcome, item.relationship, rows)
+
+    return signature(left) == signature(right)
+
+
+def merge_comparison(items: list[Comparison], result: Comparison) -> None:
+    """Replace an equivalent comparison. Keep a disagreement or a distinct mechanism."""
+    for index, old in enumerate(items):
+        if equivalent_comparison(old, result):
+            items[index] = result
+            return
+    items.append(result)
+
+
 def render_comparisons(comparisons: tuple[Comparison, ...] | list[Comparison]) -> str:
     """Render conclusions from validated outcomes without adopting model-drafted prose."""
     lines = []

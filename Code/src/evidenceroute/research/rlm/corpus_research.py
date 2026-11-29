@@ -17,7 +17,9 @@ from evidenceroute.research.rlm.discovery import CorpusScan, DiscoverySpec, disc
 from evidenceroute.research.rlm.controller import ExecutionTrace
 from evidenceroute.research.rlm.coverage import SectionTarget
 from evidenceroute.research.rlm.coordination import SynthesisRecord, collect, synthesize
-from evidenceroute.research.rlm.obligations import ObligationLedger, ObligationProgress, compile_information, compile_obligations
+from evidenceroute.research.rlm.obligations import (
+    ObligationLedger, ObligationProgress, compile_information, compile_obligations, required_for_answer,
+)
 from evidenceroute.research.rlm.findings import Finding, FindingEvidence
 from evidenceroute.research.rlm.planned_research import (
     GroupOutcome, admit_company_groups, execute_research_plan, summarize_plan,
@@ -696,7 +698,10 @@ def execute_corpus_research(
     published = ()
     disposition = None
     if synthesis is not None:
-        publication = publish_coordinated(synthesis, tuple(ledger.findings.values()), plan)
+        publication = publish_coordinated(
+            synthesis, tuple(ledger.findings.values()), plan,
+            required=required_for_answer(plan, ledger.obligations),
+        )
         answer += "\n\n" + publication.answer
         answer_citations = publication.answer_citations
         publication_state = publication.publication_state

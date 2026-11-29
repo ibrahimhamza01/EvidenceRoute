@@ -1,5 +1,7 @@
 """Bound generic root conclusions to selected, single-section findings."""
 
+from __future__ import annotations
+
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Annotated, Literal
 
@@ -62,6 +64,7 @@ class ConclusionDraft(Assessment):
 class Conclusion(Assessment):
     semantic_status: Literal["unverified"] = "unverified"
     bindings: tuple[BoundOperand, ...] = Field(max_length=8)
+    requirement_ids: tuple[str, ...] = ()
 
 
 def assign_distinct_findings(
@@ -88,6 +91,25 @@ def assign_distinct_findings(
 
 def distinct_operand_support(required: Sequence[SourceOperand], matches: Mapping[SourceOperand, set[str]]) -> bool:
     return len(assign_distinct_findings(required, {operand: sorted(ids) for operand, ids in matches.items()})) == len(required)
+
+
+def bindings_cover(conclusions: Sequence[Conclusion], required: Sequence[SourceOperand]) -> bool:
+    """Whether the conclusions together bind every required source. One conclusion need not."""
+    if not required:
+        return True
+    matches: dict[SourceOperand, set[str]] = {}
+    for operand in required:
+        ids = set()
+        for conclusion in conclusions:
+            if conclusion.disposition == "insufficient_evidence":
+                continue
+            for binding in conclusion.bindings:
+                if ((binding.ticker, binding.filing_year) == (operand.ticker, operand.filing_year)
+                        and operand.section_id in (None, binding.section_id)
+                        and (operand.period_text is None or binding.period_text == operand.period_text)):
+                    ids.add(binding.finding_id)
+        matches[operand] = ids
+    return distinct_operand_support(required, matches)
 
 
 def validate_conclusion(record: Conclusion, available: Mapping[str, Finding], required: Sequence[SourceOperand],

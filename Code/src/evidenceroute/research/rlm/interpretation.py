@@ -43,7 +43,8 @@ locations for the same filing. Keep a reporting-period anchor only if it is a li
 A synthesis requiring more than eight sources is unsupported. Advice, forecasts, rankings, external data and
 arbitrary calculations are unsupported. Return ambiguous or unsupported with a short public explanation as needed.
 
-For ready modes submit a topic, useful lexical discovery phrases, and any inferred fields and scope assumptions.
+For ready modes submit a topic, useful lexical discovery phrases, and any inferred fields. The host records
+scope assumptions from those fields. Do not send scope notes.
 For review and generic_synthesis, list the distinct information_requirements the answer must cover. Use a short
 subject or metric without issuer, filing, action or question words. Use related for a second entity or metric
 when the question asks how they are connected. Use value for a requested quantity, change for a quantitative
@@ -115,7 +116,6 @@ class _Requirements(BaseModel):
         default=(), description="Inferred scope fields. Section inference belongs in section_selection.",
     )
     topic: str = Field(min_length=1, max_length=2_000)
-    scope_notes: str | None = Field(default=None, min_length=1, max_length=800)
     required_operands: tuple[_Operand, ...] = Field(
         default=(), max_length=32,
         description="Sources a generic synthesis conclusion must bind. Use [] unless mode is generic_synthesis.",
@@ -174,6 +174,25 @@ def _token(value: str) -> str:
     return "_".join(value.strip().casefold().replace("-", " ").split())
 
 
+def _scope_note(requirements, final_sections: tuple[str, ...]) -> str | None:
+    """Describe inferred scope from validated fields. The provider does not supply this text."""
+    notes = []
+    inferred = requirements.inferred_fields
+    if "company_selection" in inferred:
+        notes.append("Company scope was inferred as every company in the corpus inventory.")
+    if "fiscal_years" in inferred:
+        years = ", ".join(str(year) for year in requirements.fiscal_years)
+        notes.append(f"Fiscal years were inferred as {years}.")
+    if "topic" in inferred:
+        notes.append("The topic was inferred from the question.")
+    if requirements.section_selection == "risk_factors_default":
+        notes.append(_RISK_SECTION_NOTE)
+    elif requirements.section_selection == "inferred":
+        notes.append("Inferred filing sections from the corpus inventory: " + ", ".join(final_sections) + ".")
+    text = " ".join(notes).strip()
+    return text or None
+
+
 def _normalize_inference(arguments: dict) -> None:
     """Drop section tokens that only repeat section_selection, and keep one copy of each real field."""
     if not isinstance(arguments, dict):
@@ -181,12 +200,12 @@ def _normalize_inference(arguments: dict) -> None:
     requirements = arguments.get("requirements")
     if not isinstance(requirements, dict):
         return
+    # Scope notes are host-generated. A missing or null note is not a provider error.
+    requirements.pop("scope_notes", None)
     selection = requirements.get("section_selection")
     if isinstance(selection, str) and _token(selection) in {"explicit", "risk_factors_default", "inferred"}:
         requirements["section_selection"] = _token(selection)
     raw = requirements.get("inferred_fields", [])
-    if "scope_notes" not in requirements and (selection == "inferred" or raw):
-        requirements["scope_notes"] = "Scope uses the recorded inferred requirements."
 
     if not isinstance(raw, list):
         return
@@ -666,8 +685,6 @@ class BedrockIntentInterpreter(BedrockRootClient):
         inferred = requirements.inferred_fields
         if "fiscal_years" in inferred and (objective != "review" or years != {inventory["latest_fiscal_year"]}):
             raise _inconsistent("requirements.fiscal_years", "invalid_inferred_years")
-        if inferred and requirements.scope_notes is None:
-            raise _inconsistent("requirements.scope_notes", "scope_notes_required")
         if "company_selection" in inferred and requirements.company_selection != "all":
             raise _inconsistent("requirements.company_selection", "invalid_inferred_company_selection")
         if requirements.section_selection == "explicit" and not requirements.section_ids:
@@ -680,8 +697,6 @@ class BedrockIntentInterpreter(BedrockRootClient):
                 raise _inconsistent("requirements.section_ids", "inferred_sections_required")
             if any(section.lower() not in known_sections for section in requirements.section_ids):
                 raise _inconsistent("requirements.section_ids", "inferred_section_not_in_inventory")
-            if requirements.scope_notes is None:
-                raise _inconsistent("requirements.scope_notes", "scope_notes_required")
 
         final_sections = ((_RISK_SECTION_ID,) if requirements.section_selection == "risk_factors_default"
                           else tuple(dict.fromkeys(section.lower() for section in requirements.section_ids)))
@@ -695,23 +710,16 @@ class BedrockIntentInterpreter(BedrockRootClient):
         intent_data = requirements.model_dump(exclude={"section_selection", "required_operands"})
         intent_data["required_operands"] = operands
         intent_data["objective"] = objective
+        intent_data["scope_notes"] = _scope_note(requirements, final_sections)
         intent_data["comprehensive"] = comparative or requirements.company_selection == "all" or bool(
             re.search(r"\b(?:all|each|every)\s+(?:of\s+(?:the\s+)?)?(?:(?:requested|named|available|relevant|material|filing)\s+)?"
                       r"(?:companies|issuers|firms|filings|reports|sections|years|risks|disclosures|sources)\b",
                       question, re.IGNORECASE)
         )
         if requirements.section_selection == "risk_factors_default":
-            intent_data.update(
-                section_ids=(_RISK_SECTION_ID,), inferred_fields=(*inferred, "section_ids"),
-                scope_notes=" ".join(filter(None, (requirements.scope_notes, _RISK_SECTION_NOTE))),
-            )
+            intent_data.update(section_ids=(_RISK_SECTION_ID,), inferred_fields=(*inferred, "section_ids"))
         elif requirements.section_selection == "inferred":
-            note = "Inferred filing sections from the corpus inventory: " + ", ".join(final_sections) + "."
-            intent_data.update(
-                section_ids=final_sections,
-                inferred_fields=(*inferred, "section_ids"),
-                scope_notes=" ".join(filter(None, (requirements.scope_notes, note))),
-            )
+            intent_data.update(section_ids=final_sections, inferred_fields=(*inferred, "section_ids"))
         try:
             intent = ResearchIntent(question=question, **intent_data)
         except ValidationError:

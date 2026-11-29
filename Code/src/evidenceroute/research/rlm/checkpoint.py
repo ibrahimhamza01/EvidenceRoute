@@ -16,7 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from evidenceroute.research.rlm.budget import BudgetUsage
 from evidenceroute.research.rlm.checkpoint_validation import CHECKPOINT_VERSIONS, CheckpointError, checkpoint_version, validate_checkpoint
-from evidenceroute.research.rlm.comparison import Comparison
+from evidenceroute.research.rlm.comparison import Comparison, merge_comparison
 from evidenceroute.research.rlm.corpus_research import (
     BatchOutcome, CorpusGroupOutcome, CorpusLimits, CorpusResearchResult, CorpusUsage, execute_corpus_research,
 )
@@ -27,7 +27,9 @@ from evidenceroute.research.rlm.interpretation import InterpretationLimits
 from evidenceroute.research.rlm.natural_language import QuestionResearchResult
 from evidenceroute.research.rlm.publication import ResearchPublication, publish_coordinated, publish_research_findings
 from evidenceroute.research.rlm.coordination import SynthesisRecord
-from evidenceroute.research.rlm.obligations import ObligationLedger, ObligationProgress, compile_information
+from evidenceroute.research.rlm.obligations import (
+    ObligationLedger, ObligationProgress, compile_information, required_for_answer,
+)
 from evidenceroute.research.rlm.coverage import SectionTarget
 from evidenceroute.research.rlm.planning import CompanyPartition, ResearchPlan
 from evidenceroute.research.rlm.recursive import RecursiveResearch
@@ -159,24 +161,52 @@ class ResearchCheckpoint(_CheckpointModel):
         coordinated = [self._coordinated_record(run) for run in self.runs if run.synthesis is not None]
         if coordinated:
             if self.plan.intent.objective == "year_over_year":
-                records = {}
+                merged: list[Comparison] = []
                 for run in self.runs:
                     if run.synthesis is None:
                         for comparison in run.root_comparisons:
-                            records.setdefault(comparison.ticker, {})[comparison.risk.casefold()] = comparison
+                            merge_comparison(merged, comparison)
                 for record in coordinated:
                     for comparison in record.comparisons:
-                        records.setdefault(comparison.ticker, {})[comparison.risk.casefold()] = comparison
-                comparisons = tuple(item for risks in records.values() for item in risks.values())
+                        merge_comparison(merged, comparison)
+                comparisons = tuple(merged)
                 selected = tuple(sorted({fid for item in comparisons for fid in item.finding_ids}))
                 record = SynthesisRecord(selected, selected, comparisons=comparisons) if comparisons else coordinated[-1]
             else:
                 record = next((item for item in reversed(coordinated) if any(
                     conclusion.disposition != "insufficient_evidence" for conclusion in item.conclusions)), coordinated[-1])
+                targeted = set(self.runs[-1].work_targets or ())
+                if self.runs[-1].work_targets is not None:
+                    merged = list(record.conclusions)
+                    seen = [{binding.finding_id for binding in item.bindings} for item in merged]
+                    known = {finding.finding_id: finding for finding in self.findings}
+                    for earlier in coordinated[:-1]:
+                        for conclusion in earlier.conclusions:
+                            if conclusion.disposition == "insufficient_evidence":
+                                continue
+                            ids = {binding.finding_id for binding in conclusion.bindings}
+                            if any(ids and (ids <= current or current <= ids) for current in seen):
+                                continue
+                            locations = {SectionTarget(known[fid].evidence[0].source.document_id,
+                                                       known[fid].evidence[0].source.section_id)
+                                         for fid in ids if fid in known and known[fid].evidence}
+                            if locations & targeted:
+                                continue
+                            merged.append(conclusion)
+                            seen.append(ids)
+                    if len(merged) != len(record.conclusions):
+                        cited = {binding.finding_id for item in merged for binding in item.bindings}
+                        record = replace(
+                            record, conclusions=tuple(merged),
+                            selected=tuple(sorted(set(record.selected) | cited)),
+                            acknowledged=tuple(sorted(set(record.acknowledged) | cited)),
+                        )
             if record.comparisons or any(item.disposition != "insufficient_evidence" for item in record.conclusions) or all(
                 run.synthesis is not None for run in self.runs
             ):
-                return publish_coordinated(record, self.findings, self.plan)
+                obligations = next((run.obligations for run in reversed(self.runs) if run.obligations), ())
+                required = required_for_answer(self.plan, tuple(row.obligation for row in obligations))
+                return publish_coordinated(record, self.findings, self.plan, required=required)
         return publish_research_findings(
             (node for run in self.runs for node in run.coverage.invocations),
             incomplete=self.research_status == "incomplete",
@@ -304,16 +334,47 @@ def _complete_scan(scan: CorpusScan | None, plan: ResearchPlan) -> CorpusScan | 
     return None
 
 
+_COLLECTION_GAPS = frozenset({
+    "not_retrieved", "not_acknowledged", "no_validated_evidence", "no_responsive_evidence", "unavailable_source",
+})
+
+
+def _effective_obligations(checkpoint: ResearchCheckpoint) -> dict[tuple, ObligationProgress]:
+    """Keep a prior selection when a later run did not revisit that source."""
+    chosen: dict[tuple, ObligationProgress] = {}
+    for run in checkpoint.runs:
+        if run.obligations is None:
+            continue
+        targeted = set(run.work_targets or ())
+        for row in run.obligations:
+            key = (row.obligation.operand.ticker, row.obligation.operand.filing_year, row.obligation.operand.section_id,
+                   row.obligation.operand.period_text)
+            locations = set(row.obligation.locations)
+            revisited = run.work_targets is None or bool(locations & targeted)
+            previous = chosen.get(key)
+            if previous and previous.selected_findings and not revisited:
+                continue
+            chosen[key] = row
+    return chosen
+
+
 def plan_continuation(checkpoint: ResearchCheckpoint, companies: tuple[str, ...] | None = None) -> ContinuationPlan:
-    """Choose unresolved executions by default, with explicit company selection for evidence gaps."""
+    """Choose unresolved collection by default. Synthesis and verification gaps do not reopen sources."""
     plan = checkpoint.plan
     coordinated = next((run for run in reversed(checkpoint.runs) if run.obligations is not None), None)
     if companies is None and coordinated is not None:
-        selected = {row.obligation.operand.ticker for row in coordinated.obligations
-                    if row.gap is not None and row.obligation.locations}
-        selected.update(group.ticker for group in checkpoint.assignments if group.pending_reason not in (None, "not_selected"))
-        gaps = {pair for row in checkpoint._coordinated_record(coordinated).information or () if row.gap is not None
-                for pair in row.slot.locations}
+        selected = {row.obligation.operand.ticker for row in _effective_obligations(checkpoint).values()
+                    if row.gap in _COLLECTION_GAPS and row.obligation.locations}
+        selected.update(group.ticker for group in checkpoint.assignments
+                        if group.pending_reason not in (None, "not_selected", "no_collection_needed"))
+        targeted = set(coordinated.work_targets or ())
+        gaps = set()
+        for row in checkpoint._coordinated_record(coordinated).information or ():
+            if row.gap != "no_responsive_evidence":
+                continue
+            if coordinated.work_targets is not None and not set(row.slot.locations) & targeted:
+                continue
+            gaps.update(row.slot.locations)
         selected.update(group.ticker for group in plan.groups if gaps.intersection(group.targets))
     elif companies is None:
         completed = {group.ticker for run in checkpoint.runs if run.comparative_capture
