@@ -1,5 +1,6 @@
 """Canonical comparative capture, bounded continuation, and verified reporting."""
 
+from functools import partial
 import json
 from dataclasses import asdict
 from pathlib import Path
@@ -13,10 +14,12 @@ from evidenceroute.research.rlm.corpus_research import CorpusLimits, execute_cor
 from evidenceroute.research.rlm.discovery import DiscoverySpec, discover_research_plan
 from evidenceroute.research.rlm.planning import interpret_intent, resolve_research_plan
 from evidenceroute.research.rlm.profiles import COMPARATIVE_PROFILES
-from evidenceroute.research.rlm.recursive import RecursiveResearch
+from evidenceroute.research.rlm.recursive import RecursiveResearch as ResearchRunner
 from evidenceroute.research.rlm.spans import passage_spans
 from evidenceroute.research.rlm.verification import BedrockSemanticVerifier, review_checkpoint, verification_report
 from evidenceroute.research.rlm.verification_records import VerificationLimits
+
+RecursiveResearch = partial(ResearchRunner, legacy_planned_execution=True)
 
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"

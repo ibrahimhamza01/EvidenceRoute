@@ -78,7 +78,8 @@ class BudgetUsage:
 
 class SharedBudget:
     def __init__(self, limits: SharedLimits, clock: Callable[[], float] = monotonic, *,
-                 finalization: FinalizationPolicy | None = None, deadline: float | None = None):
+                 finalization: FinalizationPolicy | None = None, deadline: float | None = None,
+                 collection: bool = False, synthesis: bool = False):
         self.limits = limits
         self.clock = clock
         self.deadline = clock() + limits.deadline_seconds
@@ -94,10 +95,15 @@ class SharedBudget:
         self.initial_optional_partitions_left = 0
         self.protect_initial_reads = self.protect_initial_capture = False
         self.finalization = finalization
+        self._collection = collection
+        self._coordinated = collection or synthesis
         self.active_allocation: ProviderAllocation | None = None
         self._root_allocation: ProviderAllocation | None = None
         self._active_children = 0
         if finalization is not None:
+            if collection or synthesis:
+                self._root_allocation = ProviderAllocation(0, limits.max_provider_attempts if synthesis else 0)
+                return
             reserve = finalization.finalization_attempts
             # Reserve even unadmitted children so an early branch cannot spend
             # a later sibling's share before that sibling is created.
@@ -159,7 +165,8 @@ class SharedBudget:
 
     def check_provider_attempt(self, *, estimated_tokens: int | None = None) -> None:
         self.check_work()
-        if self.provider_attempts >= self.limits.max_provider_attempts:
+        protected = self.initial_delegations_left if self._collection else 0
+        if self.provider_attempts >= self.limits.max_provider_attempts - protected:
             raise BudgetExceeded("provider_attempt_limit")
         allocation = self.active_allocation
         if allocation is not None:
@@ -170,16 +177,18 @@ class SharedBudget:
             if not allocation.finalizing and allocation.capture_held and allocation.investigation_left == 1:
                 raise BudgetExceeded("capture_attempt_reserved")
         policy = self.finalization
-        if allocation is not None and policy and estimated_tokens is not None and (
-            policy.root_token_headroom or policy.child_token_headroom
-        ):
-            finalizing_root = allocation.finalizing and allocation is self._root_allocation
-            finalizing_child = allocation.finalizing and not finalizing_root
-            held = 0 if finalizing_root else policy.root_token_headroom + policy.child_token_headroom * (
-                self.initial_delegations_left + self._active_children - int(finalizing_child)
-            )
+        if estimated_tokens is not None and (self._coordinated or (
+            allocation is not None and policy and (policy.root_token_headroom or policy.child_token_headroom)
+        )):
+            finalizing = bool(allocation and allocation.finalizing)
+            finalizing_root = finalizing and allocation is self._root_allocation
+            finalizing_child = finalizing and not finalizing_root
+            held = (0 if finalizing_root or policy is None else (0 if self._collection else policy.root_token_headroom)
+                    + policy.child_token_headroom * (
+                        self.initial_delegations_left + self._active_children - int(finalizing_child)
+                    ))
             if self.reported_tokens + estimated_tokens + held > self.limits.max_reported_tokens:
-                raise BudgetExceeded("finalization_token_headroom" if allocation.finalizing else "investigation_token_headroom")
+                raise BudgetExceeded("finalization_token_headroom" if finalizing else "investigation_token_headroom")
 
     def record_provider_usage(self, attempt: ModelAttempt) -> None:
         if attempt.input_tokens is None or attempt.output_tokens is None:

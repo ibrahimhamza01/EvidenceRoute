@@ -14,6 +14,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from evidenceroute.research.rlm.budget import BudgetUsage
 from evidenceroute.research.rlm.checkpoint_validation import CHECKPOINT_VERSIONS, CheckpointError, checkpoint_version, validate_checkpoint
 from evidenceroute.research.rlm.comparison import Comparison
 from evidenceroute.research.rlm.corpus_research import (
@@ -24,7 +25,10 @@ from evidenceroute.research.rlm.environment import CorpusEnvironment
 from evidenceroute.research.rlm.findings import Finding, FindingEvidence
 from evidenceroute.research.rlm.interpretation import InterpretationLimits
 from evidenceroute.research.rlm.natural_language import QuestionResearchResult
-from evidenceroute.research.rlm.publication import ResearchPublication, publish_research_findings
+from evidenceroute.research.rlm.publication import ResearchPublication, publish_coordinated, publish_research_findings
+from evidenceroute.research.rlm.coordination import SynthesisRecord
+from evidenceroute.research.rlm.obligations import ObligationProgress
+from evidenceroute.research.rlm.coverage import SectionTarget
 from evidenceroute.research.rlm.planning import CompanyPartition, ResearchPlan
 from evidenceroute.research.rlm.recursive import RecursiveResearch
 from evidenceroute.research.rlm.research_coverage import ResearchCoverage, merge_research_coverage
@@ -76,6 +80,10 @@ class CheckpointRun(_CheckpointModel):
     research_status: Literal["incomplete", "unverified"]
     comparative_capture: bool = False
     invocation_metrics: tuple[InvocationMetrics, ...] = ()
+    obligations: tuple[ObligationProgress, ...] | None = None
+    synthesis: SynthesisRecord | None = None
+    synthesis_usage: BudgetUsage | None = None
+    work_targets: tuple[SectionTarget, ...] | None = None
 
     @classmethod
     def from_result(cls, result: CorpusResearchResult, companies: tuple[str, ...]) -> CheckpointRun:
@@ -88,6 +96,8 @@ class CheckpointRun(_CheckpointModel):
             comparative_capture=result.comparative_capture,
             invocation_metrics=tuple(InvocationMetrics(invocation_id=item["invocation_id"], **item["metrics"])
                                      for item in result.diagnostics),
+            obligations=result.obligations, synthesis=result.synthesis, synthesis_usage=result.synthesis_usage,
+            work_targets=result.work_targets,
         )
 
 
@@ -98,7 +108,7 @@ def _sum_usage(entries: Iterable[CorpusUsage]) -> CorpusUsage:
 
 
 class ResearchCheckpoint(_CheckpointModel):
-    version: Literal[1, 2, 3, 4, 5]
+    version: Literal[1, 2, 3, 4, 5, 6]
     corpus_identity: Annotated[str, Field(pattern=r"^sha256:[a-f0-9]{64}$")]
     plan: ResearchPlan
     runs: tuple[CheckpointRun, ...] = Field(min_length=1, max_length=MAX_CHECKPOINT_RUNS)
@@ -123,6 +133,27 @@ class ResearchCheckpoint(_CheckpointModel):
     @property
     def publication(self) -> ResearchPublication:
         """Render original investigator evidence from the saved ledger, including continuations."""
+        coordinated = [run.synthesis for run in self.runs if run.synthesis is not None]
+        if coordinated:
+            if self.plan.intent.objective == "year_over_year":
+                records = {}
+                for run in self.runs:
+                    if run.synthesis is None:
+                        for comparison in run.root_comparisons:
+                            records.setdefault(comparison.ticker, {})[comparison.risk.casefold()] = comparison
+                for record in coordinated:
+                    for comparison in record.comparisons:
+                        records.setdefault(comparison.ticker, {})[comparison.risk.casefold()] = comparison
+                comparisons = tuple(item for risks in records.values() for item in risks.values())
+                selected = tuple(sorted({fid for item in comparisons for fid in item.finding_ids}))
+                record = SynthesisRecord(selected, selected, comparisons=comparisons)
+            else:
+                record = next((item for item in reversed(coordinated) if any(
+                    conclusion.disposition != "insufficient_evidence" for conclusion in item.conclusions)), coordinated[-1])
+            if record.comparisons or any(item.disposition != "insufficient_evidence" for item in record.conclusions) or all(
+                run.synthesis is not None for run in self.runs
+            ):
+                return publish_coordinated(record, self.findings, self.plan)
         return publish_research_findings(
             (node for run in self.runs for node in run.coverage.invocations),
             incomplete=self.research_status == "incomplete",
@@ -228,7 +259,7 @@ def create_checkpoint(
         version=checkpoint_version(result.plan, runs), corpus_identity=corpus.snapshot_identity, plan=result.plan,
         runs=runs, interpretation=interpretation,
         discovery=discovery, scan_terms=scan_terms,
-        discovery_cache=_complete_scan(result.scan, result.plan) if discovery is not None and result.comparative_capture else None,
+        discovery_cache=_complete_scan(result.scan, result.plan) if discovery is not None and (result.comparative_capture or result.synthesis is not None) else None,
     )
     validate_checkpoint(checkpoint, corpus)
     return checkpoint
@@ -245,7 +276,12 @@ def _complete_scan(scan: CorpusScan | None, plan: ResearchPlan) -> CorpusScan | 
 def plan_continuation(checkpoint: ResearchCheckpoint, companies: tuple[str, ...] | None = None) -> ContinuationPlan:
     """Choose unresolved executions by default, with explicit company selection for evidence gaps."""
     plan = checkpoint.plan
-    if companies is None:
+    coordinated = next((run for run in reversed(checkpoint.runs) if run.obligations is not None), None)
+    if companies is None and coordinated is not None:
+        selected = {row.obligation.operand.ticker for row in coordinated.obligations
+                    if row.gap is not None and row.obligation.locations}
+        selected.update(group.ticker for group in checkpoint.assignments if group.pending_reason not in (None, "not_selected"))
+    elif companies is None:
         completed = {group.ticker for run in checkpoint.runs if run.comparative_capture
                      for group in run.groups if group.outcome and group.outcome.assignment_status == "completed"}
         selected = {group.ticker for group in checkpoint.assignments if group.pending_reason is not None} - completed
@@ -253,7 +289,9 @@ def plan_continuation(checkpoint: ResearchCheckpoint, companies: tuple[str, ...]
         selected = set(companies)
         if len(selected) != len(companies) or not selected.issubset(plan.requested_companies):
             raise CheckpointError("Select unique companies from the original research plan.")
-    blocked = {row.company for row in plan.missing_requirements}
+    resolvable = {group.ticker for group in plan.groups if group.targets}
+    blocked = {row.company for row in plan.missing_requirements
+               if coordinated is None or row.company not in resolvable}
     return ContinuationPlan(tuple(group for group in plan.groups if group.ticker in selected - blocked and group.targets),
                             tuple(sorted(selected & blocked)))
 
@@ -276,10 +314,17 @@ def continue_research(
     if goal:
         runner.child_guidance = "\n".join(filter(None, (runner.child_guidance, f"Continuation goal: {goal}")))
     targets = tuple(group.ticker for group in selection.groups)
+    runner.legacy_planned_execution = checkpoint.version < 6 and runner.legacy_planned_execution
+    latest = checkpoint.runs[-1].obligations
+    locations = None
+    if latest is not None and companies is None:
+        scope = {pair for group in selection.groups for pair in group.targets}
+        locations = tuple(dict.fromkeys(pair for row in latest for pair in row.obligation.locations
+                                        if not row.validated_findings and pair in scope))
     result = execute_corpus_research(
         checkpoint.plan, runner, limits=limits, max_groups=max_groups, discovery=checkpoint.discovery,
         scan_terms=checkpoint.scan_terms or None, root_guidance=goal, _target_companies=targets,
-        _cached_scan=checkpoint.discovery_cache,
+        _cached_scan=checkpoint.discovery_cache, _recover_evidence=True, _target_locations=locations,
     )
     runs = (*checkpoint.runs, CheckpointRun.from_result(result, targets))
     updated = checkpoint.model_copy(update={
@@ -351,6 +396,11 @@ def save_checkpoint(path: Path | str, checkpoint: ResearchCheckpoint) -> None:
         exclude.setdefault("runs", {}).setdefault("__all__", {}).setdefault("coverage", {})["optional_targets"] = True
     if checkpoint.discovery_cache is None:
         exclude["discovery_cache"] = True
+    if checkpoint.version < 6:
+        exclude.setdefault("runs", {}).setdefault("__all__", {}).update({
+            "obligations": True, "synthesis": True, "synthesis_usage": True, "work_targets": True,
+            "batches": {"__all__": {"partitions"}},
+        })
     payload = checkpoint.model_dump_json(exclude=exclude).encode("utf-8")
     _decode_checkpoint(payload)
     temporary = None

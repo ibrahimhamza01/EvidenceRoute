@@ -59,7 +59,7 @@ def _runner(corpus, *, continuation=False):
             ])
         return ScriptedModelClient([*_submit(DISCLOSURES[ticker]), _finish("s2" if ticker == "AMZN" else "s1")])
 
-    return RecursiveResearch(corpus, factory, shared_limits=SharedLimits(
+    return RecursiveResearch(corpus, factory, legacy_planned_execution=True, shared_limits=SharedLimits(
         max_depth=1, max_delegations=1, max_partitions=1, max_provider_attempts=6, max_corpus_attempts=5,
     ))
 

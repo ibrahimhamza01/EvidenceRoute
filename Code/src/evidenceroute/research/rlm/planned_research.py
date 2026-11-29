@@ -138,8 +138,6 @@ def execute_research_plan(
     if delegation_first is None:
         delegation_first = plan.intent.comprehensive
     admitted, pending = admit_company_groups(plan, runner, max_groups=max_groups, delegation_first=delegation_first)
-    unresolved = {entry.company for entry in plan.missing_requirements}
-
     trace = None
     if admitted:
         manifest = observation_json([
@@ -164,6 +162,14 @@ def execute_research_plan(
                            root_delegation_groups=tuple(group.targets for group in admitted),
                            required_operands=plan.intent.required_operands, delegation_first=delegation_first, _budget=_budget, _id_prefix=_id_prefix)
 
+    return summarize_plan(plan, runner, trace, {group.ticker for group in admitted}, pending)
+
+
+def summarize_plan(
+    plan: ResearchPlan, runner: RecursiveResearch, trace: ExecutionTrace | None,
+    admitted_tickers: set[str], pending: dict[str, str],
+) -> PlannedResearchResult:
+    unresolved = {entry.company for entry in plan.missing_requirements}
     coverage = aggregate_research_coverage(runner.corpus, plan, trace)
     by_pair = {target.pair: target for target in coverage.targets}
     optional = set(coverage.optional_targets)
@@ -172,7 +178,6 @@ def execute_research_plan(
         if trace is not None and outcome.invocation.parent_id == trace.invocation.invocation_id:
             root_delegations.setdefault(frozenset(outcome.invocation.partitions or ()), []).append(outcome)
 
-    admitted_tickers = {group.ticker for group in admitted}
     resolved = {group.ticker: group for group in plan.groups}
     groups = []
     for ticker in plan.requested_companies:

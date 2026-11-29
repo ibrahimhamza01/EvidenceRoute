@@ -1,5 +1,6 @@
 """Offline semantic verification through native Converse and historical checkpoints."""
 
+from functools import partial
 import json
 import runpy
 from dataclasses import asdict
@@ -15,13 +16,15 @@ from evidenceroute.research.rlm.checkpoint import CheckpointError, continue_rese
 from evidenceroute.research.rlm.claude import ProviderTransportError
 from evidenceroute.research.rlm.controller import ScriptedModelClient
 from evidenceroute.research.rlm.corpus_research import CorpusLimits
-from evidenceroute.research.rlm.recursive import RecursiveResearch
+from evidenceroute.research.rlm.recursive import RecursiveResearch as ResearchRunner
 from evidenceroute.research.rlm.spans import passage_spans
 from evidenceroute.research.rlm.tools import observation_json
 from evidenceroute.research.rlm.verification import (
     BedrockSemanticVerifier, VerificationLimits, record_verification, verification_report, verify_checkpoint,
 )
 from evidenceroute.research.rlm.verification_records import RecoveryCandidate, comparison_id
+
+RecursiveResearch = partial(ResearchRunner, legacy_planned_execution=True)
 
 WORKSPACE = Path(__file__).resolve().parents[2]
 

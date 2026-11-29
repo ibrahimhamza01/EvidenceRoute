@@ -1,5 +1,6 @@
 """Offline checks of whole-scope scheduling, accounting, and evidence consolidation."""
 
+from functools import partial
 import json
 import runpy
 from dataclasses import asdict
@@ -15,9 +16,11 @@ from evidenceroute.research.rlm.controller import ModelAttempt, RootLimits, Scri
 from evidenceroute.research.rlm.corpus_research import CorpusLimits, execute_corpus_research
 from evidenceroute.research.rlm.discovery import DiscoverySpec
 from evidenceroute.research.rlm.planning import interpret_intent, resolve_research_plan
-from evidenceroute.research.rlm.recursive import RecursiveResearch
+from evidenceroute.research.rlm.recursive import RecursiveResearch as ResearchRunner
 from evidenceroute.research.rlm.spans import passage_spans
 from evidenceroute.research.rlm.tools import EvidenceRef
+
+RecursiveResearch = partial(ResearchRunner, legacy_planned_execution=True)
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 

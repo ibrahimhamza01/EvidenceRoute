@@ -25,10 +25,12 @@ from evidenceroute.schemas import Chunk
 if TYPE_CHECKING:
     from evidenceroute.research.rlm.checkpoint import CheckpointRun, ResearchCheckpoint
 
-CHECKPOINT_VERSIONS = (1, 2, 3, 4, 5)
+CHECKPOINT_VERSIONS = (1, 2, 3, 4, 5, 6)
 
 
 def checkpoint_version(plan: ResearchPlan, runs: tuple[CheckpointRun, ...], verified: bool = False) -> int:
+    if any(run.synthesis is not None for run in runs):
+        return 6
     if plan.additional_locations is not None:
         return 5
     if plan.intent.required_operands or any(
@@ -114,8 +116,13 @@ def _validate_budget(run: CheckpointRun) -> None:
         _validate_usage(batch.usage)
     for field in ("provider_attempts", "reported_tokens", "corpus_attempts", "partition_assignments",
                   "delegated_invocations", "attempts_with_missing_usage", "finding_submission_attempts"):
-        _require(getattr(run.usage, field) == sum(getattr(batch.usage, field) for batch in run.batches),
+        extra = getattr(run.synthesis_usage, field) if run.synthesis_usage else 0
+        _require(getattr(run.usage, field) == sum(getattr(batch.usage, field) for batch in run.batches) + extra,
                  "Checkpoint batch usage differs from run usage.")
+    if run.synthesis_usage:
+        _validate_usage(run.synthesis_usage)
+        _require(not (run.synthesis_usage.corpus_attempts or run.synthesis_usage.delegated_invocations
+                      or run.synthesis_usage.partition_assignments), "Synthesis recorded unauthorized corpus work.")
     limits = run.limits
     _require(run.usage.provider_attempts <= limits.max_provider_attempts
              and run.usage.corpus_attempts <= limits.max_corpus_attempts
@@ -161,7 +168,8 @@ def _validate_coverage(
     _require(all(invocation_id in nodes for invocation_id, _ in coverage.rejected_delegations),
              "Checkpoint rejected-delegation history references an unknown invocation.")
     access = {pair: _Access() for pair in plan.resolved_targets}
-    groups = {group.ticker: group for group in plan.groups}
+    authorized = set(run.work_targets) if run.work_targets is not None else set(plan.resolved_targets)
+    groups = {group.ticker: tuple(pair for pair in group.targets if pair in authorized) for group in plan.groups}
     batches = {batch.number: batch for batch in run.batches}
     roots = {}
     children = defaultdict(list)
@@ -175,7 +183,9 @@ def _validate_coverage(
         batch = batches.get(int(match.group(1)))
         _require(batch is not None and batch.stop_reason != "batch_error", "Checkpoint invocation has no executed batch.")
         scope = set(inv.partitions or ())
-        batch_scope = {pair for ticker in batch.companies for pair in groups[ticker].targets}
+        permitted = {pair for ticker in batch.companies for pair in groups[ticker]}
+        batch_scope = set(batch.partitions) if batch.partitions is not None else permitted
+        _require(batch_scope.issubset(permitted), "Checkpoint batch partitions exceed their authorized scope.")
         _require(bool(scope) and len(scope) == len(inv.partitions) and scope.issubset(batch_scope),
                  "Checkpoint invocation scope differs from its authorized batch.")
         if inv.parent_id is None:
@@ -194,7 +204,7 @@ def _validate_coverage(
                      and (inv.depth == 1 or scope != set(parent.invocation.partitions or ())),
                      "Checkpoint child authorization is inconsistent with its parent.")
             if inv.depth == 1:
-                _require(any(scope == set(groups[ticker].targets) for ticker in batch.companies),
+                _require(any(scope == set(groups[ticker]).intersection(batch_scope) for ticker in batch.companies),
                          "Checkpoint initial child must match an authorized whole company group.")
             children[inv.parent_id].append(node)
             for pair in scope:
@@ -297,6 +307,9 @@ def _validate_coverage(
 def _validate_results(run: CheckpointRun, plan: ResearchPlan, canonical: _CanonicalEvidence,
                       nodes: dict[str, InvocationOutcome], known: dict[str, Finding]) -> None:
     cited = {chunk_id for node in nodes.values() if node.invocation.parent_id is None for chunk_id in node.cited_chunk_ids}
+    if run.synthesis is not None:
+        _validate_coordinated(run, plan, canonical, known)
+        cited.update(item.source.chunk_id for fid in run.synthesis.selected for item in known[fid].evidence)
     scope = set(plan.resolved_targets)
     refs = tuple(EvidenceRef.from_chunk(canonical.chunk(chunk_id, scope)) for chunk_id in sorted(cited))
     _require(run.citations == refs, "Checkpoint citations differ from the recorded root selections.")
@@ -307,12 +320,73 @@ def _validate_results(run: CheckpointRun, plan: ResearchPlan, canonical: _Canoni
                        for node in nodes.values() if node.invocation.depth == 0 and node.stop_reason == "finished"]
     child_selections = [set(node.findings_acknowledged_by_parent)
                         for node in nodes.values() if node.invocation.depth == 1 and node.stop_reason == "finished"]
+    if run.synthesis is not None:
+        root_selections.append(set(run.synthesis.selected))
+        _require(run.root_comparisons == run.synthesis.comparisons, "Synthesis comparisons differ from the research report.")
     for comparisons, permitted in ((run.root_comparisons, root_selections),
                                     (run.acknowledged_child_comparisons, child_selections)):
         for comparison in comparisons:
             _validate_comparison(comparison, plan.intent.objective, selected, years, known, permitted)
 
     _validate_assignments(run, plan, nodes, selected)
+
+
+def _validate_coordinated(run, plan, canonical, known: dict[str, Finding]) -> None:
+    from evidenceroute.research.rlm.obligations import compile_obligations, required_for_answer
+
+    record = run.synthesis
+    scope = set(plan.resolved_targets)
+    _require(len(set(run.work_targets)) == len(run.work_targets)
+             and set(run.work_targets).issubset({pair for group in plan.groups if group.ticker in run.target_companies
+                                                 for pair in group.targets}),
+             "Checkpoint work targets exceed authorized scope.")
+    _require(tuple(row.obligation for row in run.obligations) == compile_obligations(plan, canonical.corpus),
+             "Checkpoint source obligations differ from its canonical plan.")
+    acknowledged, selected = set(record.acknowledged), set(record.selected)
+    _require(len(acknowledged) == len(record.acknowledged) and len(selected) == len(record.selected)
+             and selected.issubset(acknowledged) and acknowledged.issubset(known),
+             "Synthesis selection lacks acknowledged canonical evidence.")
+    _require(not record.packets or run.synthesis_usage is not None
+             and len(record.packets) <= run.synthesis_usage.model_decisions,
+             "Synthesis packet has no recorded decision.")
+    for fid in acknowledged:
+        canonical.finding(known[fid], scope)
+    expected = {binding.finding_id for item in record.conclusions for binding in item.bindings}
+    expected.update(fid for item in record.comparisons for fid in item.finding_ids)
+    _require(selected == expected, "Synthesis selected findings differ from its answer records.")
+    packet_sets = [set(packet.finding_ids) for packet in record.packets if packet.acknowledged]
+    _require(all(0 < len(packet.finding_ids) <= 32 and set(packet.finding_ids).issubset(known)
+                 and len(set(packet.finding_ids)) == len(packet.finding_ids) for packet in record.packets)
+             and acknowledged == set().union(*packet_sets),
+             "Synthesis acknowledgement differs from the captured packets.")
+    _require(all(any(set(comparison.finding_ids).issubset(packet) for packet in packet_sets)
+                 for comparison in record.comparisons),
+             "Comparison cites evidence outside its synthesis packet.")
+    required = required_for_answer(plan, tuple(row.obligation for row in run.obligations))
+    for conclusion in record.conclusions:
+        _require(plan.intent.objective == "review", "Generic synthesis requires a review plan.")
+        _require(any({binding.finding_id for binding in conclusion.bindings}.issubset(packet)
+                     for packet in packet_sets), "Conclusion cites evidence outside its synthesis packet.")
+        try:
+            validate_conclusion(conclusion, {fid: known[fid] for fid in acknowledged},
+                                required if conclusion.disposition == "answered" else (), tuple(scope))
+        except ValueError as exc:
+            raise CheckpointError(f"Invalid coordinated conclusion: {exc}") from exc
+    for row in run.obligations:
+        permitted = set(row.obligation.locations)
+        for chunk in row.retrieved_chunks:
+            canonical.chunk(chunk, permitted)
+        _require(set(row.acknowledged_chunks).issubset(row.retrieved_chunks)
+                 and set(row.validated_findings) == {fid for fid, finding in known.items() if row.obligation.accepts(finding)}
+                 and set(row.synthesis_acknowledged) == set(row.validated_findings) & acknowledged
+                 and set(row.selected_findings) == set(row.synthesis_acknowledged) & selected,
+                 "Checkpoint obligation progress disagrees with accepted evidence.")
+        expected_gap = row.obligation.unavailable or (
+            None if row.selected_findings else "unselected" if row.synthesis_acknowledged
+            else "not_delivered_to_synthesis" if row.validated_findings else "no_validated_evidence"
+            if row.acknowledged_chunks else "not_acknowledged" if row.retrieved_chunks else "not_retrieved"
+        )
+        _require(row.gap == expected_gap, "Checkpoint obligation gap disagrees with its progress.")
 
 
 def _validate_comparison(
@@ -346,7 +420,8 @@ def _validate_assignments(run: CheckpointRun, plan: ResearchPlan,
     _require(tuple(group.ticker for group in run.groups) == plan.requested_companies,
              "Checkpoint assignment history differs from the original plan.")
     assigned = {ticker: batch.number for batch in run.batches for ticker in batch.companies}
-    scopes = {group.ticker: set(group.targets) for group in plan.groups}
+    authorized = set(run.work_targets) if run.work_targets is not None else set(plan.resolved_targets)
+    scopes = {group.ticker: set(group.targets).intersection(authorized) for group in plan.groups}
     targets = {row.pair: row for row in run.coverage.targets}
     for group in run.groups:
         if group.ticker not in selected:
@@ -357,7 +432,10 @@ def _validate_assignments(run: CheckpointRun, plan: ResearchPlan,
         if outcome is None:
             _require(group.pending_reason is not None, "Checkpoint marks an unattempted assignment as complete.")
             continue
-        tick_scope = scopes.get(group.ticker, set())
+        requested = scopes.get(group.ticker, set())
+        batch = next((item for item in run.batches if item.number == group.batch_number), None)
+        _require(batch is not None, "Checkpoint assignment has no recorded batch.")
+        tick_scope = requested.intersection(batch.partitions) if batch.partitions is not None else requested
         root_id = f"{run.run_id}.batch-{group.batch_number}.root"
         expected_children = tuple(node for node in nodes.values()
                                   if node.invocation.depth == 1 and set(node.invocation.partitions) == tick_scope)
@@ -387,12 +465,14 @@ def _validate_assignments(run: CheckpointRun, plan: ResearchPlan,
         elif not acknowledged:
             pending = outcome.assignment_pending_reason or "child_result_unacknowledged"
         else:
-            pending = None if nodes[root_id].stop_reason == "finished" else "batch_root_unfinished"
+            pending = ("batch_root_unfinished" if nodes[root_id].stop_reason != "finished"
+                       else "partial_collection_scope" if tick_scope != requested else None)
         _require(group.pending_reason == pending, "Checkpoint pending assignment status differs from execution.")
     expected = "finished" if run.batches and all(group.pending_reason is None for group in run.groups) else "incomplete"
+    represented = (all(row.gap is None for row in run.obligations) if run.obligations is not None else
+                   all(row.status == "complete" for row in run.coverage.targets if row.pair not in run.coverage.optional_targets))
     _require(run.execution_status == expected and (
-        run.research_status == "incomplete" or expected == "finished"
-        and all(row.status == "complete" for row in run.coverage.targets if row.pair not in run.coverage.optional_targets)),
+        run.research_status == "incomplete" or expected == "finished" and represented),
         "Checkpoint marks incomplete coverage or execution as complete.")
 
 
@@ -401,7 +481,7 @@ def validate_checkpoint(checkpoint: ResearchCheckpoint, corpus: CorpusEnvironmen
              "Unsupported checkpoint schema version.")
     compact = any(run.comparative_capture for run in checkpoint.runs)
     expected_version = checkpoint_version(checkpoint.plan, checkpoint.runs, bool(checkpoint.verification_runs))
-    _require(checkpoint.version == expected_version and (compact or checkpoint.discovery_cache is None),
+    _require(checkpoint.version == expected_version and (compact or checkpoint.version >= 6 or checkpoint.discovery_cache is None),
              "Checkpoint version does not match its research or verification history.")
     _require(checkpoint.corpus_identity == corpus.snapshot_identity, "Checkpoint corpus identity does not match the loaded snapshot.")
     plan = checkpoint.plan
@@ -455,11 +535,22 @@ def validate_checkpoint(checkpoint: ResearchCheckpoint, corpus: CorpusEnvironmen
         _require(run.run_id not in seen_runs, "Checkpoint contains duplicate run IDs.")
         seen_runs.add(run.run_id)
         selected = set(run.target_companies)
+        coordinated = run.synthesis is not None
+        _require(coordinated == (run.obligations is not None) == (run.work_targets is not None),
+                 "Checkpoint coordinated state is incomplete.")
+        if not coordinated:
+            _require(run.synthesis_usage is None and all(batch.partitions is None for batch in run.batches),
+                     "Legacy run contains coordinated state.")
+        else:
+            _require(all(batch.partitions is not None and len(set(batch.partitions)) == len(batch.partitions)
+                         and batch.partitions for batch in run.batches), "Coordinated batch has invalid scope.")
+        available_groups = ({group.ticker for group in plan.groups if group.targets}
+                            if coordinated else complete_groups)
         _require(tuple(sorted(selected)) == run.target_companies and (
-            selected == set(plan.requested_companies) if index == 0 else bool(selected) and selected.issubset(complete_groups)),
+            selected == set(plan.requested_companies) if index == 0 else bool(selected) and selected.issubset(available_groups)),
             "Checkpoint continuation selection lies outside its authorized scope.")
         scheduled = [ticker for batch in run.batches for ticker in batch.companies]
-        _require(len(set(scheduled)) == len(scheduled) and set(scheduled).issubset(selected & complete_groups),
+        _require(len(set(scheduled)) == len(scheduled) and set(scheduled).issubset(selected & available_groups),
                  "Checkpoint batch scope exceeds the selected assignments.")
         _validate_budget(run)
         nodes, new = _validate_coverage(run, plan, canonical, findings)

@@ -1,5 +1,6 @@
 """Offline recursive workflows over canonical-shaped local fixtures."""
 
+from functools import partial
 import csv
 import runpy
 from collections import deque
@@ -21,9 +22,11 @@ from evidenceroute.research.rlm.coverage import SectionTarget
 from evidenceroute.research.rlm.discovery import CorpusScan
 from evidenceroute.research.rlm.planned_research import execute_research_plan
 from evidenceroute.research.rlm.planning import interpret_intent, resolve_research_plan
-from evidenceroute.research.rlm.recursive import RecursiveResearch
+from evidenceroute.research.rlm.recursive import RecursiveResearch as ResearchRunner
 from evidenceroute.research.rlm.research_coverage import aggregate_research_coverage
 from evidenceroute.schemas import Filing, Section
+
+RecursiveResearch = partial(ResearchRunner, legacy_planned_execution=True)
 
 RISK = "item_1a"
 BUSINESS = "item_1"
@@ -1169,6 +1172,10 @@ def test_corpus_demo_propagates_protected_comparative_policy_across_bedrock_batc
     monkeypatch.setenv("CLAUDE_TIMEOUT_SECONDS", "20")
     monkeypatch.setenv("CLAUDE_MAX_OUTPUT_TOKENS", "1024")
     main = runpy.run_path(str(examples / "demo_rlm_corpus_research.py"))["main"]
+    def historical_runner(*args, **kwargs):
+        return RecursiveResearch(*args, **(kwargs | {"legacy_planned_execution": True}))
+
+    monkeypatch.setitem(main.__globals__, "RecursiveResearch", historical_runner)
     assignments = []
     for ticker in ("AAPL", "AMD", "NVDA"):
         pairs = [SectionTarget(planned_corpus.list_filings(ticker=ticker, fiscal_year=year).items[0].document_id, RISK)
@@ -2278,6 +2285,55 @@ def test_progressive_capture_recovers_once_without_relaxing_validation(snapshot,
         assert sessions[1].requests[2]["messages"][-1]["content"][0]["toolResult"]["toolUseId"] == "bad"
 
 
+def test_comparative_capture_reopens_only_after_fresh_evidence(snapshot):
+    from evidenceroute.research.rlm.corpus_research import CorpusLimits, execute_corpus_research
+    from evidenceroute.research.rlm.planning import ResearchIntent
+
+    corpus, (old, new, _) = snapshot
+    first, second = corpus.read_chunks(new, RISK).items
+    previous = corpus.read_chunks(old, RISK).items[0]
+    pairs = tuple(SectionTarget(document, RISK) for document in (old, new))
+    invalid = _span_draft(first, claim="Both fiscal years reported supply risks.")
+    separate = _span_draft(second, claim="The filing describes additional potential disruptions.")
+
+    def read(chunk, draft):
+        return tool("get_spans", chunk_id=chunk.chunk_id, span_ids=[draft["evidence"][0]["span_id"]])
+
+    def factory(invocation):
+        if not invocation.depth:
+            return ScriptedModelClient([delegate(*pairs), _synthesize("d1", "d2")])
+        return ScriptedModelClient([
+            read(previous, _span_draft(previous)), read(first, invalid),
+            tool("submit_findings", findings=[_span_draft(previous), invalid]),
+            tool("submit_findings", findings=[invalid]),
+            read(second, separate), tool("submit_findings", findings=[separate]), _synthesize("s1", "s2"),
+        ])
+
+    intent = ResearchIntent(
+        question="Which infrastructure risks were reported across both years?", topic="Supply interruption risk",
+        company_selection="explicit", companies=("NVDA",), fiscal_years=(2023, 2024), section_ids=(RISK,),
+        objective="year_over_year", comprehensive=True, inferred_fields=(),
+    )
+    runner = RecursiveResearch(
+        corpus, factory, comparative_capture=True, local_limits=RootLimits(max_iterations=9, max_tool_calls=9),
+        shared_limits=SharedLimits(max_depth=1, max_delegations=1, max_partitions=2, max_provider_attempts=12,
+                                   max_corpus_attempts=12),
+        finalization=FinalizationPolicy(child_provider_attempts=9, finalization_attempts=2),
+    )
+    result = execute_corpus_research(
+        resolve_research_plan(intent, corpus), runner, scan_terms=("supply interruptions",), detailed_trace=True,
+        limits=CorpusLimits(max_batches=1, max_provider_attempts=12, max_reported_tokens=60_000,
+                            max_corpus_attempts=12, max_delegations=1, max_partitions=2, deadline_seconds=90.0),
+    )
+    assert len(result.diagnostics) == 2, (result.errors, result.groups, result.stop_reason)
+    child = result.diagnostics[1]
+    newer = next(source for source in child["source_progress"] if source["pair"]["document_id"] == new)
+    assert newer["rejection_codes"] == ["cross_year_claim", "cross_year_claim"]
+    assert newer["capture_iterations"] == [3, 4, 6]
+    assert newer["published_chunk_ids"] == [second.chunk_id]
+    assert result.usage.finding_submission_attempts == 3
+
+
 def test_investigation_retry_cannot_spend_the_held_capture_attempt(snapshot):
     corpus, (old, new, _) = snapshot
     pairs = (SectionTarget(old, RISK), SectionTarget(new, RISK))
@@ -2478,6 +2534,31 @@ def test_empty_capture_with_no_lexical_candidates_recovers_an_unread_chunk_in_th
     assert host_block.keys() == {"text"} and second.chunk_id in host_block["text"]
     assert len(sessions[1].requests) == (4 if acknowledge else 3)
     assert tuple(item.chunk_id for item in result.answer_citations) == ((second.chunk_id,) if acknowledge else ())
+
+
+@pytest.mark.parametrize("snapshot", [{
+    ("NVDA", 2024, BUSINESS): (
+        "We counted Acme employees who joined in the Atlas acquisition. "
+        "Our Atlas platform adds endpoint detection and network monitoring."
+    ),
+}], indirect=True)
+def test_missing_source_recovery_prefers_linked_disclosure_to_incidental_mention(snapshot):
+    from evidenceroute.research.rlm.discovery import Candidate
+    from evidenceroute.research.rlm.evidence_recovery import choose_recovery
+    from evidenceroute.research.rlm.spans import passage_spans
+    from evidenceroute.research.rlm.synthesis import SourceOperand
+
+    corpus, (_, new, _) = snapshot
+    pair = SectionTarget(new, BUSINESS)
+    chunk = corpus.read_chunks(new, BUSINESS).items[0]
+    spans = passage_spans(chunk.text)
+    read = choose_recovery(
+        corpus, ((SourceOperand(ticker="NVDA", filing_year=2024, section_id=BUSINESS), (pair,)),),
+        {pair: (Candidate(chunk.chunk_id, (), tuple(spans)),)}, set(), (), {}, set(), urgent=False,
+        phrases=("Atlas", "Atlas acquisition", "endpoint detection", "network monitoring"), attempted_chunks=set(),
+        question="What role does Atlas play in Acme's business?",
+    )
+    assert read is not None and "endpoint detection" in chunk.text[slice(*spans[read.spans[0]])]
 
 
 @pytest.mark.parametrize("snapshot", [{
@@ -2837,3 +2918,162 @@ def test_batch_can_keep_a_finding_when_receipt_does_not_fit(snapshot):
     assert retry.observation["result"]["findings"][0]["status"] == "duplicate"
     assert retry.acknowledged_finding_refs == ("s1",)
     assert trace.cited_chunk_ids == (chunk.chunk_id,) and len(trace.findings) == 1
+
+
+def test_planned_collection_synthesizes_across_batches_without_provider_routing(snapshot, monkeypatch, tmp_path):
+    from evidenceroute.research.rlm.bedrock import BedrockRootClient
+    from evidenceroute.research.rlm.checkpoint import create_checkpoint, load_checkpoint, save_checkpoint
+    from evidenceroute.research.rlm.corpus_research import CorpusLimits, execute_corpus_research
+    from evidenceroute.research.rlm.discovery import DiscoverySpec
+    from evidenceroute.research.rlm.planning import ResearchIntent
+    from evidenceroute.research.rlm.synthesis import SourceOperand
+
+    corpus, (_, first, second) = snapshot
+    intent = ResearchIntent(
+        question="How do both filings describe supply interruptions?", topic="Supply interruptions",
+        company_selection="explicit", companies=("NVDA", "OTHER"), fiscal_years=(2024,),
+        section_ids=(RISK,), objective="review", comprehensive=True, inferred_fields=(),
+        required_operands=tuple(SourceOperand(ticker=ticker, filing_year=2024, section_id=RISK)
+                                for ticker in ("NVDA", "OTHER")),
+    )
+    plan = resolve_research_plan(intent, corpus)
+    chunks = [corpus.read_chunks(doc, RISK).items[0] for doc in (first, second)]
+    sessions = stub_bedrock(monkeypatch, [
+        [converse_reply(tool("submit_findings", findings=[_span_draft(chunk)], sufficiency="sufficient"), f"capture-{i}")]
+        for i, chunk in enumerate(chunks)
+    ] + [[converse_reply(tool("synthesize_research", conclusions=[{
+        "statement": "Both filings discuss supply interruptions.", "disposition": "answered", "refs": ["d1", "d2"],
+    }]), "synthesis")]])
+    shared = SharedLimits(max_depth=1, max_partitions=1, max_delegations=1, max_provider_attempts=6,
+                          max_corpus_attempts=4, max_reported_tokens=20_000)
+    runner = ResearchRunner(corpus, lambda _: BedrockRootClient.from_env(disable_retries=True), shared_limits=shared,
+                               finalization=FinalizationPolicy(child_provider_attempts=3))
+    limits = CorpusLimits(max_batches=2, max_provider_attempts=8, max_reported_tokens=40_000, max_corpus_attempts=8,
+                         max_delegations=2, max_partitions=2, deadline_seconds=90.0)
+    result = execute_corpus_research(plan, runner, limits=limits, max_groups=1, detailed_trace=True,
+                                     discovery=DiscoverySpec.from_intent(intent, ("supply interruptions",)))
+    assert result.answer_disposition == "answered", (result.errors, result.synthesis, result.obligations)
+    assert [len(session.requests) for session in sessions] == [1, 1, 1]
+    assert result.usage.provider_attempts == 3 and len(result.batches) == 2
+    assert {item.chunk_id for item in result.answer_citations} == {chunk.chunk_id for chunk in chunks}
+    for session in sessions:
+        messages = session.requests[0]["messages"]
+        assert len(messages) == 1 and all("toolResult" not in block for block in messages[0]["content"])
+    assert all(row.gap is None and row.synthesis_acknowledged for row in result.obligations)
+    checkpoint = create_checkpoint(corpus, result)
+    assert checkpoint.version == 6
+    path = tmp_path / "coordinated-checkpoint.json"
+    save_checkpoint(path, checkpoint)
+    assert load_checkpoint(path, corpus).publication.answer_citations == checkpoint.publication.answer_citations
+
+
+def test_coordinated_run_keeps_available_evidence_when_a_required_filing_is_missing(snapshot, monkeypatch):
+    from evidenceroute.research.rlm.bedrock import BedrockRootClient
+    from evidenceroute.research.rlm.checkpoint import create_checkpoint
+    from evidenceroute.research.rlm.corpus_research import CorpusLimits, execute_corpus_research
+    from evidenceroute.research.rlm.discovery import DiscoverySpec
+
+    corpus, (_, _, available) = snapshot
+    plan = _company_plan(corpus)
+    other = next(group for group in plan.groups if group.ticker == "OTHER")
+    from evidenceroute.research.rlm.planning import resolve_research_plan
+    plan = resolve_research_plan(plan.intent.model_copy(update={
+        "company_selection": "explicit", "companies": (other.ticker,), "objective": "review",
+    }), corpus)
+    chunk = corpus.read_chunks(available, RISK).items[0]
+    sessions = stub_bedrock(monkeypatch, [
+        [converse_reply(tool("submit_findings", findings=[_span_draft(chunk)], sufficiency="sufficient"), "capture")],
+        [converse_reply(tool("synthesize_research", conclusions=[
+            {"statement": "Both filings discuss interruptions.", "disposition": "answered", "refs": ["d1"]},
+            {"statement": QUOTE, "disposition": "partial", "refs": ["d1"]},
+        ]), "synthesis")],
+    ])
+    runner = ResearchRunner(corpus, lambda _: BedrockRootClient.from_env(disable_retries=True),
+                            shared_limits=SharedLimits(max_depth=1, max_delegations=1),
+                            finalization=FinalizationPolicy(child_provider_attempts=3))
+    result = execute_corpus_research(
+        plan, runner, limits=CorpusLimits(max_batches=1, max_provider_attempts=8, max_reported_tokens=40_000,
+                                         max_corpus_attempts=4, max_delegations=1, max_partitions=2, deadline_seconds=90.0),
+        discovery=DiscoverySpec.from_intent(plan.intent, ("supply interruptions",)),
+    )
+    assert len(sessions) == 2
+    assert result.answer_disposition == "partial" and tuple(ref.chunk_id for ref in result.answer_citations) == (chunk.chunk_id,)
+    assert len(result.synthesis.issues) == 1
+    assert {row.obligation.operand.filing_year: row.gap for row in result.obligations} == {2023: "missing_filing", 2024: None}
+    assert create_checkpoint(corpus, result).publication.answer_disposition == "partial"
+
+
+def test_coordinated_continuation_reopens_only_the_missing_scope(snapshot, monkeypatch):
+    from evidenceroute.research.rlm.bedrock import BedrockRootClient
+    from evidenceroute.research.rlm.checkpoint import continue_research, create_checkpoint
+    from evidenceroute.research.rlm.corpus_research import CorpusLimits, execute_corpus_research
+    from evidenceroute.research.rlm.discovery import DiscoverySpec
+    from evidenceroute.research.rlm.planning import ResearchIntent
+
+    corpus, (_, first, second) = snapshot
+    plan = resolve_research_plan(ResearchIntent(
+        question="Compare supply interruptions across both filings.", topic="Supply interruptions",
+        company_selection="explicit", companies=("NVDA", "OTHER"), fiscal_years=(2024,),
+        section_ids=(RISK,), objective="review", comprehensive=True, inferred_fields=(),
+    ), corpus)
+    chunks = [corpus.read_chunks(doc, RISK).items[0] for doc in (first, second)]
+    sessions = stub_bedrock(monkeypatch, [
+        [converse_reply(tool("submit_findings", findings=[
+            _span_draft(chunks[0]), _span_draft(chunks[0], span="0:1"),
+        ]), "capture-a")],
+        [converse_reply(tool("submit_findings", findings=[]), "capture-empty")],
+        [converse_reply(tool("synthesize_research", conclusions=[
+            {"statement": QUOTE, "disposition": "partial", "refs": ["d1"]},
+        ]), "partial")],
+        [converse_reply(tool("submit_findings", findings=[_span_draft(chunks[1])], sufficiency="sufficient"), "capture-b")],
+        [converse_reply(tool("synthesize_research", conclusions=[
+            {"statement": "Both filings discuss supply interruptions.", "disposition": "answered", "refs": ["d1", "d2"]},
+        ]), "answered")],
+    ])
+    shared = SharedLimits(max_depth=1, max_delegations=2, max_partitions=2, max_provider_attempts=8)
+    runner = ResearchRunner(corpus, lambda _: BedrockRootClient.from_env(disable_retries=True), shared_limits=shared,
+                            local_limits=RootLimits(max_tool_calls=2), finalization=FinalizationPolicy(child_provider_attempts=3))
+    limits = CorpusLimits(max_batches=1, max_provider_attempts=8, max_reported_tokens=40_000, max_corpus_attempts=8,
+                         max_delegations=2, max_partitions=2, deadline_seconds=90.0)
+    original = execute_corpus_research(
+        plan, runner, limits=limits, discovery=DiscoverySpec.from_intent(plan.intent, ("supply interruptions",)),
+    )
+    assert original.answer_disposition == "partial" and original.usage.rejected_submission_records == 1
+    resumed = continue_research(create_checkpoint(corpus, original), runner, limits=limits)
+    assert resumed.runs[-1].work_targets == (SectionTarget(second, RISK),)
+    assert resumed.runs[-1].usage.delegated_invocations == 1 and len(sessions) == 5
+    assert resumed.publication.answer_disposition == "answered"
+    assert {ref.chunk_id for ref in resumed.publication.answer_citations} == {chunk.chunk_id for chunk in chunks}
+
+
+def test_coordinated_comparison_preserves_year_local_capture_and_verifiable_pairs(snapshot, monkeypatch):
+    from evidenceroute.research.rlm.bedrock import BedrockRootClient
+    from evidenceroute.research.rlm.checkpoint import create_checkpoint
+    from evidenceroute.research.rlm.corpus_research import CorpusLimits, execute_corpus_research
+    from evidenceroute.research.rlm.discovery import DiscoverySpec
+
+    corpus, (first, second, _) = snapshot
+    intent = _company_plan(corpus).intent.model_copy(update={"company_selection": "explicit", "companies": ("NVDA",)})
+    plan = resolve_research_plan(intent, corpus)
+    chunks = [corpus.read_chunks(doc, RISK).items[0] for doc in (first, second)]
+    stub_bedrock(monkeypatch, [
+        [converse_reply(tool("submit_findings", findings=[_span_draft(chunk) for chunk in chunks],
+                             sufficiency="sufficient"), "capture")],
+        [converse_reply(tool("synthesize_research", comparisons=[
+            {"risk": "Supply interruptions", "relationship": "same", "assessments": [
+                {"ref": alias, "risk_category": "general_infrastructure", "entailment": "supports"}
+                for alias in ("d1", "d2")
+            ]},
+        ]), "comparison")],
+    ])
+    runner = ResearchRunner(corpus, lambda _: BedrockRootClient.from_env(disable_retries=True),
+                            shared_limits=SharedLimits(max_depth=1, max_delegations=1),
+                            finalization=FinalizationPolicy(child_provider_attempts=3), comparative_capture=True)
+    result = execute_corpus_research(
+        plan, runner, limits=CorpusLimits(max_batches=1, max_provider_attempts=8, max_reported_tokens=40_000,
+                                         max_corpus_attempts=6, max_delegations=1, max_partitions=2, deadline_seconds=90.0),
+        discovery=DiscoverySpec.from_intent(plan.intent, ("supply interruptions",)),
+    )
+    assert result.root_comparisons and result.root_comparisons[0].outcome == "comparable_both_years"
+    assert result.usage.provider_attempts == 2
+    assert create_checkpoint(corpus, result).comparisons[0].both_years_contributed

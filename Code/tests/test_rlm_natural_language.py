@@ -1,5 +1,6 @@
 """Verify the question entry point through mocked Bedrock Converse responses."""
 
+from functools import partial
 import json
 from collections import defaultdict, deque
 from dataclasses import asdict
@@ -16,7 +17,9 @@ from evidenceroute.research.rlm.controller import ScriptedModelClient
 from evidenceroute.research.rlm.corpus_research import CorpusLimits
 from evidenceroute.research.rlm.interpretation import BedrockIntentInterpreter, InterpretationLimits, ValidationIssue
 from evidenceroute.research.rlm.natural_language import research_question
-from evidenceroute.research.rlm.recursive import RecursiveResearch
+from evidenceroute.research.rlm.recursive import RecursiveResearch as ResearchRunner
+
+RecursiveResearch = partial(ResearchRunner, legacy_planned_execution=True)
 
 
 QUESTION = "  What foreign exchange risks does Apple disclose in FY2024?  "
@@ -244,7 +247,11 @@ def test_blocked_questions_have_explicit_outcomes(corpus, data, question, status
 @pytest.mark.parametrize(("data", "issue"), [
     (_structured(fiscal_years=["2024"]), ValidationIssue("requirements.fiscal_years[0]", "schema", "int_type")),
     (_structured(comprehensive=1), ValidationIssue("requirements.comprehensive", "schema", "bool_type")),
-    (_structured(extra_field="private provider content"), ValidationIssue("requirements", "schema", "extra_forbidden")),
+    (_structured(extra_field="private provider content"), ValidationIssue(
+        "requirements", "schema", "extra_forbidden",
+        "company_selection, companies, fiscal_years, section_ids, objective, topic, comprehensive, inferred_fields, "
+        "scope_notes, section_selection, required_operands",
+    )),
     (_structured(fiscal_years=[2023], inferred_fields=["fiscal_years"], scope_notes="Use the latest snapshot year."),
      ValidationIssue("requirements.fiscal_years", "inconsistent_requirements", "invalid_inferred_years")),
     (_structured(inferred_fields=["topic"], scope_notes=None),
@@ -297,7 +304,8 @@ def test_correction_uses_fresh_native_request_and_bounded_sanitized_feedback(cor
     assert result.interpretation.correction_attempt == 2
     failure, = result.interpretation.validation_failures
     assert failure.attempt == 1 and len(failure.issues) == 4
-    assert ValidationIssue("requirements.scope_notes", "missing_field", "missing") in failure.issues
+    submission_issue = next(issue for issue in failure.issues if issue.path == "submission")
+    assert submission_issue.permitted == "mode, requirements, discovery_phrases, explanation"
     original, correction = (request for request, _ in transport.requests)
     assert original["inferenceConfig"] == correction["inferenceConfig"]
     assert original["toolConfig"] == correction["toolConfig"]
@@ -758,7 +766,11 @@ def test_missing_operands_recovered_through_native_interpretation(corpus, recove
     data = _comparison(companies=["Apple Inc.", "AMZN"], fiscal_years=[2024], section_selection="inferred",
                        section_ids=["item_7", "item_1a"], phrases=["foreign currency"])
     if recover_after_unknown_field:
-        steps = [_interpretation(data | {"private extra": "private value"}), _interpretation(data)]
+        simplified = data | {"private second extra": "private second value", "requirements": {
+            key: value for key, value in data["requirements"].items()
+            if key not in {"objective", "comprehensive", "inferred_fields", "scope_notes"}
+        }}
+        steps = [_interpretation(data | {"private extra": "private value"}), _interpretation(simplified)]
     else:
         steps = [_interpretation(data | {"question": question, "fiscal_years": [2024]})]
     transport = MockTransport(steps)
@@ -772,9 +784,13 @@ def test_missing_operands_recovered_through_native_interpretation(corpus, recove
     )
     assert len(transport.requests) == (2 if recover_after_unknown_field else 1)
     if recover_after_unknown_field:
-        assert report.validation_failures[0].issues == (ValidationIssue("submission", "schema", "extra_forbidden"),)
+        assert report.validation_failures[0].issues == (
+            ValidationIssue("submission", "schema", "extra_forbidden", "mode, requirements, discovery_phrases, explanation"),
+        )
         assert "private extra" not in str(transport.requests[1])
         assert "private value" not in str(report)
+        assert "private second" not in str(report)
+        assert report.outcome.intent.objective == "review" and report.outcome.intent.comprehensive
     else:
         assert report.validation_failures == ()
 

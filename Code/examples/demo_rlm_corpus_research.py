@@ -112,6 +112,7 @@ def main(argv=None) -> int:
             finalization=profile.finalization, child_guidance=GUIDANCE,
             max_root_reinvestigation_calls=profile.max_root_reinvestigation_calls,
             comparative_capture=profile.comparative_capture,
+            legacy_planned_execution=not args.live,
         )
         result = None
         if checkpoint:

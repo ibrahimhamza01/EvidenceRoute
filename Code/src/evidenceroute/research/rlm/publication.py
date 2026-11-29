@@ -201,3 +201,54 @@ def publish_research_findings(
             public_citations.update((source.chunk_id, source) for source in evidence)
     return ResearchPublication("\n\n".join(sections), tuple(citations.values()), state, disposition, tuple(published),
                                "\n\n".join(public), tuple(public_citations.values()))
+
+
+def publish_coordinated(record, findings: Iterable[Finding], plan: ResearchPlan) -> ResearchPublication:
+    """Publish actual synthesis selections across all collected trees."""
+    allowed = set(record.acknowledged)
+    known = {item.finding_id: item for item in findings if item.finding_id in allowed}
+    cited: dict[str, EvidenceRef] = {}
+    conclusions = []
+    public = []
+    rendered = []
+    dispositions = []
+    for conclusion in record.conclusions:
+        sources = tuple(dict.fromkeys(item.source for binding in conclusion.bindings
+                                      for item in known[binding.finding_id].evidence))
+        disposition = assessed_disposition(conclusion, known)
+        statement = ABSTENTION if disposition == "insufficient_evidence" else conclusion.statement
+        if disposition != "insufficient_evidence":
+            notes = dict.fromkeys(note for binding in conclusion.bindings
+                                  for note in (known[binding.finding_id].uncertainty,
+                                               known[binding.finding_id].conflict) if note)
+            if conclusion.qualification:
+                notes[conclusion.qualification] = None
+            public.append(_annotated(" ".join((statement, *notes)), sources))
+        rendered.append(render_conclusion(conclusion, known))
+        dispositions.append(disposition)
+        conclusions.append(PublishedConclusion("corpus_synthesis", conclusion, sources))
+        if disposition != "insufficient_evidence":
+            cited.update((source.chunk_id, source) for source in sources)
+    if record.comparisons:
+        from evidenceroute.research.rlm.comparison import render_comparisons
+
+        rendered.append(render_comparisons(record.comparisons))
+        rendered.append("Filing-wide novelty remains unverified.")
+        for finding_id in record.selected:
+            finding = known[finding_id]
+            sources = tuple(item.source for item in finding.evidence)
+            public.append(_annotated(finding.claim, sources))
+            cited.update((source.chunk_id, source) for source in sources)
+    disposition = None
+    if plan.intent.objective != "year_over_year":
+        disposition = ("answered" if dispositions and all(item == "answered" for item in dispositions)
+                       else "partial" if any(item != "insufficient_evidence" for item in dispositions)
+                       else "insufficient_evidence")
+        if disposition == "answered" and (record.issues or plan.missing_requirements):
+            disposition = "partial"
+    summary = rendered or [ABSTENTION]
+    if disposition == "partial":
+        public.insert(0, "The reviewed evidence supports a partial answer.")
+    return ResearchPublication("\n\n".join(summary), tuple(cited.values()),
+                               "selected_evidence" if cited else "insufficient_evidence", disposition,
+                               tuple(conclusions), "\n\n".join(public) or ABSTENTION, tuple(cited.values()))

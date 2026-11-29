@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from collections import deque
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from time import monotonic
 from typing import TYPE_CHECKING, Annotated, Literal, Protocol
 
@@ -13,7 +13,7 @@ from pydantic import ConfigDict, Field, JsonValue, TypeAdapter, ValidationError
 
 from evidenceroute.research.rlm.budget import BudgetExceeded, BudgetUsage, SharedBudget
 from evidenceroute.research.rlm.comparison import CompactComparisonDraft, Comparison, ComparisonDraft, FindingReference, ReferenceComparisonDraft
-from evidenceroute.research.rlm.coverage import CoverageReport, CoverageTracker, ResearchScope
+from evidenceroute.research.rlm.coverage import CoverageReport, CoverageTracker, ResearchScope, SectionTarget
 from evidenceroute.research.rlm.environment import CorpusEnvironment
 from evidenceroute.research.rlm.findings import (
     MAX_FINDINGS, AnalysisStatus, Finding, FindingDraft, FindingValidationError, FindingValidationIssue,
@@ -276,6 +276,7 @@ class ToolTrace:
     observation_bytes: int | None = None
     observation_attempted: bool = False
     finding_validation: tuple[FindingValidationIssue, ...] = ()
+    finding_sources: dict[int, SectionTarget] = field(default_factory=dict)
     accepted_finding_refs: tuple[str, ...] = ()
     offered_finding_refs: tuple[str, ...] = ()
     acknowledged_finding_refs: tuple[str, ...] = ()
@@ -308,6 +309,7 @@ class StepTrace(ToolTrace):
     evidence_recovery: RecoveryRead | None = None
     reference_handoff: bool = False
     handoff_blockers: tuple[str, ...] = ()
+    capture_sources: tuple[SectionTarget, ...] = ()
 
     @property
     def operations(self) -> tuple[ToolTrace, ...]:
@@ -661,6 +663,7 @@ class RootController:
                 finalization_reason=finalization_reason, assignment_stage=assignment_stage, recovery=replay_reason,
                 offered_tool_names=tuple(tool["name"] for tool in offered_tools),
                 handoff_blockers=handoff_blockers,
+                capture_sources=tuple(capture_candidates) if capture_turn else (),
                 reference_handoff=references_only,
             )
             steps.append(step)
@@ -971,6 +974,7 @@ class RootController:
             elif recursive is not None and action.name == SUBMIT_FINDINGS:
                 result, operation.accepted_finding_refs, operation.finding_validation = recursive.submit_findings(
                     action.arguments, coverage.report(), deadline, batch_share=batch_share,
+                    resolved_sources=operation.finding_sources,
                 )
             else:
                 result = self._dispatcher.dispatch(action.name, action.arguments,

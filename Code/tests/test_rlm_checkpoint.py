@@ -1,5 +1,6 @@
 """Durable structured state and targeted recursive continuation with local fixtures."""
 
+from functools import partial
 import json
 import runpy
 from copy import copy
@@ -18,7 +19,9 @@ from evidenceroute.research.rlm.controller import RootLimits, ScriptedModelClien
 from evidenceroute.research.rlm.corpus_research import execute_corpus_research
 from evidenceroute.research.rlm.discovery import DiscoverySpec
 from evidenceroute.research.rlm.planning import ResearchIntent, resolve_research_plan
-from evidenceroute.research.rlm.recursive import RecursiveResearch
+from evidenceroute.research.rlm.recursive import RecursiveResearch as ResearchRunner
+
+RecursiveResearch = partial(ResearchRunner, legacy_planned_execution=True)
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 WORKSPACE = EXAMPLES.parents[1]
@@ -273,7 +276,7 @@ def test_fingerprint_compares_canonical_content(corpus, initial, checkpoint_path
 
 
 @pytest.mark.parametrize(("payload", "message"), [
-    (b'{"version": 6}', "Unsupported"),
+    (b'{"version": 7}', "Unsupported"),
     (b'{"version": true}', "missing or invalid"),
     (b'{"version": 1, "version": 1}', "duplicate keys"),
     (b'{"version": 1,', "Malformed"),

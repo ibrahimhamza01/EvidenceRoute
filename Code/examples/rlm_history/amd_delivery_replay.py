@@ -81,7 +81,7 @@ def main():
         corpus, lambda invocation: BedrockRootClient(child if invocation.depth else root, config=BedrockConfig(
             model="us.anthropic.claude-sonnet-4-5-20250929-v1:0", max_retries=0)),
         shared_limits=profile.shared_limits, local_limits=profile.local_limits, finalization=profile.finalization,
-        comparative_capture=True, child_guidance=GUIDANCE, max_root_reinvestigation_calls=0,
+        comparative_capture=True, legacy_planned_execution=True, child_guidance=GUIDANCE, max_root_reinvestigation_calls=0,
     )
     result = execute_corpus_research(checkpoint.plan, runner, limits=CorpusLimits.model_validate(report["limits"]),
                                      discovery=checkpoint.discovery, root_guidance=ROOT_GUIDANCE, detailed_trace=True)

@@ -89,6 +89,14 @@ def choose_recovery(
     question_focus = QuestionFocus.from_question(question, phrases)
     focus = focus or {}
     delivered_text = delivered_text or set()
+
+    def passage_rank(text: str, *, missing_source: bool) -> tuple[int, int, int, int]:
+        role, overlap, specificity = question_focus.rank(text)
+        # For a missing source, prefer a passage that ties multiple discovery
+        # cues together over a mention that repeats the issuer or subject name.
+        cues = len(complementary_terms(question_focus.terms_in(text), set())) if missing_source else 0
+        return role, cues, overlap, specificity
+
     complementary = None
     fallback = None
     missing = False
@@ -135,11 +143,12 @@ def choose_recovery(
                 reason = "complementary_evidence" if supported else "missing_source"
                 pool = novel if supported else tuple(excerpts)
                 ranked = tuple(sorted(pool, key=lambda span: (
-                    span in anchored, span in novel, question_focus.rank(excerpts[span]),
+                    span in anchored, span in novel, passage_rank(excerpts[span], missing_source=not supported),
                 ), reverse=True)[:2])
                 if supported and operand.period_text and not anchored:
                     continue
-                priority = (bool(anchored), bool(expected and novel), question_focus.rank(excerpts[ranked[0]]))
+                priority = (bool(anchored), bool(expected and novel),
+                            passage_rank(excerpts[ranked[0]], missing_source=not supported))
                 choices.append((priority, RecoveryRead(pair, reason, hit.chunk_id, ranked)))
         if choices:
             _, best = max(choices, key=lambda choice: choice[0])

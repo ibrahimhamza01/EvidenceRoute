@@ -100,7 +100,7 @@ def fixture_checkpoint(corpus, ticker):
         finish = {"type": "synthesis", "synthesis": {"cite_refs": [f"s{i}" for i in range(1, len(drafts) + 1)]}}
         return ScriptedModelClient([*reads, _tool("submit_findings", findings=drafts), finish])
 
-    runner = RecursiveResearch(corpus, factory, shared_limits=SharedLimits(
+    runner = RecursiveResearch(corpus, factory, legacy_planned_execution=True, shared_limits=SharedLimits(
         max_depth=1, max_provider_attempts=8, max_corpus_attempts=6, max_delegations=1, max_partitions=2,
     ))
     limits = CorpusLimits(max_batches=1, max_provider_attempts=8, max_reported_tokens=60_000, max_corpus_attempts=6,

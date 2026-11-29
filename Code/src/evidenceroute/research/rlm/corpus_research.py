@@ -15,16 +15,22 @@ from evidenceroute.research.rlm.budget import BudgetUsage, SharedBudget, SharedL
 from evidenceroute.research.rlm.comparison import Comparison, render_comparative_scope, render_comparisons
 from evidenceroute.research.rlm.discovery import CorpusScan, DiscoverySpec, discover_research_plan, scan_research_plan
 from evidenceroute.research.rlm.controller import ExecutionTrace
+from evidenceroute.research.rlm.coverage import SectionTarget
+from evidenceroute.research.rlm.coordination import SynthesisRecord, collect, synthesize
+from evidenceroute.research.rlm.obligations import ObligationLedger, ObligationProgress, compile_obligations
 from evidenceroute.research.rlm.findings import Finding, FindingEvidence
-from evidenceroute.research.rlm.planned_research import GroupOutcome, admit_company_groups, execute_research_plan
+from evidenceroute.research.rlm.planned_research import (
+    GroupOutcome, admit_company_groups, execute_research_plan, summarize_plan,
+)
 from evidenceroute.research.rlm.planning import CompanyPartition, ResearchPlan
 from evidenceroute.research.rlm.synthesis import AnswerDisposition
 from evidenceroute.research.rlm.publication import (
-    PublicationState, PublishedConclusion, publish_research_findings, research_response,
+    PublicationState, PublishedConclusion, publish_coordinated, publish_research_findings, research_response,
 )
 from evidenceroute.research.rlm.recursive import RecursiveResearch
 from evidenceroute.research.rlm.research_coverage import ResearchCoverage, aggregate_research_trees
 from evidenceroute.research.rlm.tools import EvidenceRef
+from evidenceroute.retrieval.tokenization import tokenize
 from evidenceroute.schemas import ResearchResponse
 
 
@@ -61,6 +67,7 @@ class BatchOutcome:
     stop_reason: str
     budget_stop: str | None
     setup_or_execution_error: str | None = None
+    partitions: tuple[SectionTarget, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -116,6 +123,11 @@ class CorpusResearchResult:
     published_conclusions: tuple[PublishedConclusion, ...] = ()
     response: ResearchResponse | None = None
     scope_probe: ScopeProbe | None = None
+    obligations: tuple[ObligationProgress, ...] | None = None
+    synthesis: SynthesisRecord | None = None
+    synthesis_usage: BudgetUsage | None = None
+    work_targets: tuple[SectionTarget, ...] | None = None
+    synthesis_diagnostics: tuple[dict, ...] = ()
 
     @property
     def group_counts(self) -> dict[str, int]:
@@ -146,10 +158,30 @@ def _schedule(
     batches = []
     remaining = plan
     while True:
-        admitted, blocked = admit_company_groups(remaining, runner, max_groups=max_groups, delegation_first=True)
+        if runner.legacy_planned_execution:
+            admitted, blocked = admit_company_groups(remaining, runner, max_groups=max_groups, delegation_first=True)
+        else:
+            admitted, blocked = [], {}
+            room = runner.shared_limits.max_partitions
+            for group in remaining.groups:
+                if not group.targets:
+                    blocked[group.ticker] = "unresolved_requirements"
+                elif not runner.shared_limits.max_depth:
+                    blocked[group.ticker] = "depth_limit"
+                elif len(admitted) >= min(max_groups, runner.shared_limits.max_delegations):
+                    blocked[group.ticker] = "group_limit"
+                elif not room or (admitted and len(group.targets) > room):
+                    blocked[group.ticker] = "partition_limit"
+                else:
+                    targets = group.targets[:room]
+                    admitted.append(replace(group, targets=targets))
+                    room -= len(targets)
         if not admitted:
             for missing in plan.missing_requirements:
-                blocked[missing.company] = "unresolved_requirements"
+                if runner.legacy_planned_execution or not any(
+                    group.ticker == missing.company and group.targets for group in plan.groups
+                ):
+                    blocked[missing.company] = "unresolved_requirements"
             return batches, blocked
         batches.append(tuple(admitted))
         selected = {group.ticker for group in admitted}
@@ -164,7 +196,47 @@ def _walk(trace: ExecutionTrace) -> Iterator[ExecutionTrace]:
                 yield from _walk(operation.delegation.child)
 
 
-def _diagnostics(node: ExecutionTrace, detailed: bool) -> dict:
+def _source_progress(
+    node: ExecutionTrace, optional: set[SectionTarget], parent_ack: set[str], published: set[str],
+) -> list[dict]:
+    rows = []
+    for pair in node.invocation.partitions or ():
+        def in_source(ref: EvidenceRef) -> bool:
+            return (ref.document_id, ref.section_id) == (pair.document_id, pair.section_id)
+
+        retrieved = set()
+        delivered = set()
+        rejections = []
+        for step in node.steps:
+            for op in step.operations:
+                if op.delegation is None:
+                    refs = {ref.chunk_id for ref in op.evidence if in_source(ref)}
+                    retrieved.update(refs)
+                    if op.observation_sent and not op.delivery_error:
+                        delivered.update(refs)
+                for record, source in op.finding_sources.items():
+                    if source == pair:
+                        prefix = f"findings[{record}]"
+                        rejections.extend(issue.code for issue in op.finding_validation
+                                          if issue.path == prefix or issue.path.startswith(prefix + "."))
+        findings = [item for item in node.transferable_findings if in_source(item.evidence[0].source)]
+        rows.append({
+            "pair": asdict(pair), "required": pair not in optional,
+            "retrieved_chunk_ids": sorted(retrieved),
+            "acknowledged_chunk_ids": sorted(delivered),
+            "capture_iterations": [step.iteration for step in node.steps if pair in step.capture_sources],
+            "rejection_codes": rejections,
+            "retained_finding_ids": [item.finding_id for item in findings],
+            "parent_acknowledged_finding_ids": [item.finding_id for item in findings if item.finding_id in parent_ack],
+            "published_chunk_ids": sorted({item.source.chunk_id for finding in findings for item in finding.evidence}
+                                          & published),
+        })
+    return rows
+
+
+def _diagnostics(
+    node: ExecutionTrace, detailed: bool, optional: set[SectionTarget], parent_ack: set[str], published: set[str],
+) -> dict:
     decisions = []
     for step in node.steps:
         operations = []
@@ -174,6 +246,9 @@ def _diagnostics(node: ExecutionTrace, detailed: bool) -> dict:
                          "error": (op.error or {}).get("code"), "delivery_error": op.delivery_error}
             if detailed:
                 operation.update(tool_use_id=op.tool_use_id, chunk_ids=[ref.chunk_id for ref in op.evidence])
+                spans = (op.observation or {}).get("span_ids")
+                if spans:
+                    operation["span_ids"] = spans
             result = (op.observation or {}).get("result")
             if not op.evidence and isinstance(result, dict) and result.get("already_delivered"):
                 operation["repeat_receipt"] = True
@@ -181,6 +256,8 @@ def _diagnostics(node: ExecutionTrace, detailed: bool) -> dict:
                 operation["capture_rejected_records"] = len(op.finding_validation)
             if op.finding_validation:
                 operation["finding_validation"] = [asdict(issue) for issue in op.finding_validation]
+            if detailed and op.finding_sources:
+                operation["finding_sources"] = {index: asdict(pair) for index, pair in op.finding_sources.items()}
             if op.accepted_finding_refs:
                 submitted = (op.observation_attempted or op.observation_sent) and not op.delivery_error
                 operation.update(accepted_finding_refs=op.accepted_finding_refs,
@@ -219,6 +296,8 @@ def _diagnostics(node: ExecutionTrace, detailed: bool) -> dict:
         if detailed:
             decision.update(model_seconds=step.model_seconds, requested_tool_count=step.provider_tool_request_count,
                             offered_tool_names=step.offered_tool_names)
+            if step.capture_sources:
+                decision["capture_sources"] = [asdict(pair) for pair in step.capture_sources]
         if step.evidence_recovery is not None:
             decision["evidence_recovery"] = asdict(step.evidence_recovery)
             decision["host_executed"] = True
@@ -246,6 +325,7 @@ def _diagnostics(node: ExecutionTrace, detailed: bool) -> dict:
     }
     return {"invocation_id": node.invocation.invocation_id, "stop_reason": node.stop_reason,
             **({"settled_by_capture": True} if node.settled_by_capture else {}),
+            **({"source_progress": _source_progress(node, optional, parent_ack, published)} if detailed else {}),
             "budget_stop": node.budget_stop, "metrics": metrics, "generated_finding_ids": [item.finding_id for item in node.findings],
             "selected_local_finding_ids": node.selected_local_finding_ids,
             "unused_capture_reservation": node.unused_capture_reservation,
@@ -258,12 +338,22 @@ def execute_corpus_research(
     detailed_trace: bool = False, discovery: DiscoverySpec | None = None, _deadline: float | None = None,
     _target_companies: tuple[str, ...] | None = None, _cached_scan: CorpusScan | None = None,
     _adapt_inferred_scope: bool = False, _recover_evidence: bool = False,
+    _target_locations: tuple[SectionTarget, ...] | None = None,
 ) -> CorpusResearchResult:
     """Run a resolved plan, settling one bounded tree before admitting the next."""
+    if type(max_groups) is not int or max_groups < 0:
+        raise ValueError("max_groups must be a nonnegative integer.")
     if runner.comparison_scan is not None or runner.discovery_scan is not None:
         raise ValueError("Pass discovery or scan_terms so the lexical scan is charged to this corpus execution.")
     if discovery is not None and scan_terms is not None:
         raise ValueError("Choose either normalized discovery or the literal-term baseline.")
+    coordinated = not runner.legacy_planned_execution
+    if coordinated and discovery is None and scan_terms is None and (
+        plan.intent.objective == "review" or len(set(plan.intent.fiscal_years)) == 2
+    ):
+        phrases = tuple(dict.fromkeys(word[:200] for word in tokenize(plan.intent.topic)))[:12]
+        if phrases:
+            discovery = DiscoverySpec.from_intent(plan.intent, phrases)
     review_discovery = discovery is not None and plan.intent.objective == "review"
     comparative = scan_terms is not None or (discovery is not None and not review_discovery)
     if comparative and (plan.intent.objective != "year_over_year" or len(set(plan.intent.fiscal_years)) != 2):
@@ -302,9 +392,22 @@ def execute_corpus_research(
         work_plan = replace(plan, groups=tuple(group for group in plan.groups if group.ticker in selected_companies),
                             requested_companies=tuple(ticker for ticker in plan.requested_companies if ticker in selected_companies),
                             missing_requirements=tuple(row for row in plan.missing_requirements if row.company in selected_companies))
+    if _target_locations is not None:
+        authorized = set(work_plan.resolved_targets)
+        if not coordinated or not set(_target_locations).issubset(authorized):
+            raise ValueError("Continuation locations must remain in the authorized plan.")
+        chosen = set(_target_locations)
+        work_plan = replace(work_plan, groups=tuple(
+            replace(group, targets=tuple(pair for pair in group.targets if pair in chosen))
+            for group in work_plan.groups if chosen.intersection(group.targets)
+        ))
     schedule, pending = _schedule(work_plan, runner, max_groups)
     pending.update(dict.fromkeys(set(plan.requested_companies) - set(work_plan.requested_companies), "not_selected"))
     scheduled = {group.ticker: number for number, groups in enumerate(schedule, 1) for group in groups}
+    if coordinated and _target_locations is not None:
+        for ticker in work_plan.requested_companies:
+            if ticker not in scheduled:
+                pending.setdefault(ticker, "no_collection_needed")
     scan = None
     remaining_scan_seconds = (scan_deadline - clock() if scope_probe
                               else min(limits.scan_deadline_seconds, deadline - clock()))
@@ -319,7 +422,7 @@ def execute_corpus_research(
             })
         return runner.shared_limits
 
-    scan_allowed = _target_companies is None or (
+    scan_allowed = _target_companies is None or (coordinated and bool(schedule)) or (
         bool(schedule) and limits.max_batches > 0
         and all(getattr(tree_limits(schedule[0]), cap) <= getattr(limits, cap) for cap in _RESOURCES)
     )
@@ -339,7 +442,13 @@ def execute_corpus_research(
             runner.comparison_scan = scan
         else:
             runner.discovery_scan = scan
-    if review_discovery and (_recover_evidence or plan.additional_locations is not None):
+    ledger = None
+    if coordinated:
+        runner = copy(runner)
+        ledger = ObligationLedger(compile_obligations(plan, runner.corpus))
+        ledger.retain(runner._prior_findings, prior=True)
+        runner._ledger = ledger
+    if coordinated or review_discovery and (_recover_evidence or plan.additional_locations is not None):
         if scan is None:
             runner = copy(runner)
         runner._evidence_plan = plan
@@ -367,6 +476,14 @@ def execute_corpus_research(
     errors: list[tuple[str, str]] = []
     used = dict.fromkeys(_RESOURCES.values(), 0)
     stop = "schedule_completed"
+    synthesis = synthesis_usage = None
+    synthesis_steps = ()
+    limits_slots = runner.finalization.finalization_attempts if runner.finalization else 1
+    planned_batches = min(len(schedule), limits.max_batches)
+    multiple_packets = comparative or ledger is not None and len(ledger.obligations) > 8 and not plan.intent.required_operands
+    synthesis_slots = min(limits.max_provider_attempts,
+                          limits_slots * (max(1, planned_batches) if multiple_packets else 1))
+    synthesis_tokens = runner.finalization.root_token_headroom if runner.finalization else 0
     for number, groups in enumerate(schedule, 1):
         if clock() >= deadline:
             stop = "deadline"
@@ -375,6 +492,35 @@ def execute_corpus_research(
             stop = "batch_limit"
             break
         shared_limits = tree_limits(groups)
+        if coordinated:
+            remaining = {cap: getattr(limits, cap) - used[counter] for cap, counter in _RESOURCES.items()}
+            remaining["max_provider_attempts"] -= synthesis_slots
+            remaining["max_reported_tokens"] -= synthesis_tokens
+            caps = {cap: min(getattr(shared_limits, cap), amount) for cap, amount in remaining.items()}
+            if (caps["max_provider_attempts"] < 1 or caps["max_reported_tokens"] < 1
+                    or min(caps["max_corpus_attempts"], caps["max_delegations"], caps["max_partitions"]) < 1):
+                stop = "insufficient_collection_budget"
+                break
+            selected_groups = []
+            partitions_left = caps["max_partitions"]
+            for group in groups:
+                if (len(selected_groups) >= min(caps["max_delegations"], caps["max_provider_attempts"])
+                        or not partitions_left):
+                    pending[group.ticker] = "insufficient_collection_budget"
+                    continue
+                targets = group.targets[:partitions_left]
+                selected_groups.append(replace(group, targets=targets))
+                partitions_left -= len(targets)
+            if not selected_groups:
+                stop = "insufficient_collection_budget"
+                break
+            # Share the remaining attempts across pending batches while reclaiming unused allocations.
+            future = max(1, planned_batches - number + 1)
+            if future > 1:
+                caps["max_provider_attempts"] = min(caps["max_provider_attempts"],
+                    max(len(selected_groups), remaining["max_provider_attempts"] // future))
+            groups = tuple(selected_groups)
+            shared_limits = shared_limits.model_copy(update=caps)
         batch_runner = runner
         if shared_limits is not runner.shared_limits:
             batch_runner = copy(runner)
@@ -387,24 +533,35 @@ def execute_corpus_research(
 
         companies = tuple(group.ticker for group in groups)
         batch_plan = replace(plan, groups=groups, requested_companies=companies, missing_requirements=())
-        budget = SharedBudget(batch_runner.shared_limits, clock, finalization=runner.finalization, deadline=deadline)
+        batch_scope = batch_plan.resolved_targets if coordinated else None
+        if coordinated:
+            requested_groups = {group.ticker: group.targets for group in work_plan.groups}
+            for group in groups:
+                if group.targets != requested_groups[group.ticker]:
+                    pending[group.ticker] = "partial_collection_scope"
+        budget = SharedBudget(batch_runner.shared_limits, clock, finalization=runner.finalization,
+                              deadline=deadline, collection=coordinated)
         prefix = f"{run_id}.batch-{number}."
         try:
-            result = execute_research_plan(batch_plan, batch_runner, max_groups=max_groups, root_guidance=root_guidance,
-                                           delegation_first=True, _budget=budget, _id_prefix=prefix,
-                                           _requested_scope=(len(plan.requested_companies), plan.required_target_count))
+            if coordinated:
+                trace = collect(batch_runner, batch_plan, budget, run_id, number)
+                result = summarize_plan(batch_plan, batch_runner, trace, set(companies), {})
+            else:
+                result = execute_research_plan(batch_plan, batch_runner, max_groups=max_groups, root_guidance=root_guidance,
+                                               delegation_first=True, _budget=budget, _id_prefix=prefix,
+                                               _requested_scope=(len(plan.requested_companies), plan.required_target_count))
         except Exception as exc:
             # A host failure may occur after provider or corpus work. Settle the actual budget either way.
             error = type(exc).__name__
             errors.append((f"{prefix}root", error))
-            batch = BatchOutcome(number, companies, budget.snapshot(), "batch_error", None, error)
+            batch = BatchOutcome(number, companies, budget.snapshot(), "batch_error", None, error, batch_scope)
             pending.update(dict.fromkeys(companies, "batch_error"))
         else:
             trace = result.trace
             assert trace is not None
             traces.append(trace)
             results.append(result)
-            batch = BatchOutcome(number, companies, budget.snapshot(), trace.stop_reason, trace.budget_stop)
+            batch = BatchOutcome(number, companies, budget.snapshot(), trace.stop_reason, trace.budget_stop, partitions=batch_scope)
             for group in result.groups:
                 outcomes[group.ticker] = group
                 if group.assignment_status == "failed" and (
@@ -419,6 +576,30 @@ def execute_corpus_research(
         for counter in used:
             used[counter] += getattr(batch.usage, counter)
 
+    if coordinated:
+        recorded = {item.finding_id: item for trace in traces for node in _walk(trace) for item in node.findings}
+        ledger.findings = {fid: item for fid, item in ledger.findings.items()
+                           if fid in ledger.prior_ids or fid in recorded}
+        ledger.findings.update(recorded)
+        token_room = min(runner.shared_limits.max_reported_tokens,
+                         limits.max_reported_tokens - used["reported_tokens"])
+        final_slots = min(synthesis_slots, limits.max_provider_attempts - used["provider_attempts"],
+                          runner.local_limits.max_iterations)
+        if token_room > 0 and final_slots and clock() < deadline and (batches or ledger.prior_ids):
+            final_limits = runner.shared_limits.model_copy(update={
+                "max_provider_attempts": final_slots, "max_reported_tokens": token_room,
+                "max_corpus_attempts": 0, "max_delegations": 0, "max_partitions": 0,
+            })
+            final_budget = SharedBudget(final_limits, clock, finalization=runner.finalization, deadline=deadline,
+                                        synthesis=True)
+            synthesis, synthesis_usage, synthesis_steps = synthesize(
+                runner, plan, run_id, ledger, final_budget, comparative=comparative, guidance=root_guidance,
+                companies=work_plan.requested_companies,
+            )
+            for counter in used:
+                used[counter] += getattr(synthesis_usage, counter)
+        else:
+            synthesis = SynthesisRecord(stop_reason="synthesis_not_admitted")
     groups = tuple(CorpusGroupOutcome(ticker, scheduled.get(ticker), outcomes.get(ticker),
                                      pending.get(ticker, stop if scheduled.get(ticker, 0) > len(batches) else None))
                    for ticker in plan.requested_companies)
@@ -436,15 +617,21 @@ def execute_corpus_research(
     retained = tuple(finding for child in coverage.invocations if child.invocation.parent_id is not None
                      for finding in child.findings
                      if finding.finding_id not in child.findings_acknowledged_by_parent)
-    root_comparisons = tuple(item for trace in traces if trace.stop_reason == "finished" for item in trace.comparisons)
+    if synthesis is not None:
+        selected = tuple(ledger.findings[fid] for fid in synthesis.selected)
+    root_comparisons = (synthesis.comparisons if synthesis is not None else
+                        tuple(item for trace in traces if trace.stop_reason == "finished" for item in trace.comparisons))
     child_comparisons = tuple(item for result in results for item in result.acknowledged_comparisons)
     citations = {ref.chunk_id: ref for result in results for ref in result.citations}
-    estimates = []
-    diagnostics = []
+    if synthesis is not None:
+        citations = {item.source.chunk_id: item.source for finding in selected for item in finding.evidence}
+    estimates = [attempt.estimated_tokens for step in synthesis_steps for attempt in step.model_attempts
+                 if attempt.estimated_tokens is not None]
+    nodes = []
     accepted_submissions = rejected_submissions = unused_reservations = 0
     for trace in traces:
         for node in _walk(trace):
-            diagnostics.append(_diagnostics(node, detailed_trace))
+            nodes.append(node)
             invocation_id = node.invocation.invocation_id
             unused_reservations += node.unused_capture_reservation
             submissions = [op for step in node.steps for op in step.operations if op.tool_name == "submit_findings"]
@@ -463,7 +650,8 @@ def execute_corpus_research(
                         errors.append((invocation_id, attempt.error))
                     if attempt.estimated_tokens is not None:
                         estimates.append(attempt.estimated_tokens)
-    usage = CorpusUsage(**used, attempts_with_missing_usage=sum(b.usage.attempts_with_missing_usage for b in batches),
+    usage = CorpusUsage(**used, attempts_with_missing_usage=sum(b.usage.attempts_with_missing_usage for b in batches)
+                        + (synthesis_usage.attempts_with_missing_usage if synthesis_usage else 0),
                         estimated_tokens=sum(estimates), attempts_with_missing_estimate=used["provider_attempts"] - len(estimates),
                         lexical_pages_read=probe_pages + (scan.pages_read if scan and not reused_scan else 0),
                         lexical_metadata_reads=(scope_probe.metadata_reads if scope_probe else 0)
@@ -483,17 +671,32 @@ def execute_corpus_research(
     unresolved_comparisons = comparative and (
         comparable != set(plan.requested_companies) or any(item.outcome != "comparable_both_years" for item in root_comparisons)
     )
-    incomplete = not finished or unresolved_comparisons or any(result.answer_status == "incomplete" for result in results)
+    if synthesis is None:
+        incomplete = not finished or unresolved_comparisons or any(result.answer_status == "incomplete" for result in results)
+    else:
+        incomplete = (not finished or unresolved_comparisons or synthesis.stop_reason != "finished" or
+                      any(row.gap is not None for row in ledger.progress()) or bool(synthesis.issues) or
+                      (not comparative and not any(item.disposition == "answered" for item in synthesis.conclusions)))
     pending_groups = ", ".join(group.ticker for group in groups if group.pending_reason) or "None."
     finished_roots = sum(batch.stop_reason == "finished" for batch in batches)
-    answer = (f"Execution has {finished_roots} finished batch roots out of {len(schedule)} scheduled batches.\n"
-              f"Pending execution or scope. {pending_groups}")
+    batch_summary = (f"Collected evidence in {finished_roots} of {len(schedule)} scheduled batches." if coordinated else
+                     f"Execution has {finished_roots} finished batch roots out of {len(schedule)} scheduled batches.")
+    answer = f"{batch_summary}\nPending execution or scope. {pending_groups}"
     if retained:
         answer += f"\nRetained child findings without parent acknowledgement. {len(retained)}."
     compact_comparative = comparative and runner.comparative_capture
     published = ()
     disposition = None
-    if comparative and not compact_comparative:
+    if synthesis is not None:
+        publication = publish_coordinated(synthesis, tuple(ledger.findings.values()), plan)
+        answer += "\n\n" + publication.answer
+        answer_citations = publication.answer_citations
+        publication_state = publication.publication_state
+        disposition = publication.answer_disposition
+        published = publication.published_conclusions
+        response_answer = publication.response_answer
+        response_citations = publication.response_citations
+    elif comparative and not compact_comparative:
         assessment = "Batch-root comparisons.\n" + render_comparisons(root_comparisons)
         if child_comparisons:
             assessment += "\n\nAcknowledged child comparisons.\n" + render_comparisons(child_comparisons)
@@ -521,10 +724,17 @@ def execute_corpus_research(
         response_answer = publication.response_answer if not comparative else publication.answer
         response_citations = publication.response_citations if not comparative else answer_citations
     response = research_response(plan.intent.question, response_answer, response_citations, runner.corpus)
+    optional_targets = set(plan.optional_targets)
+    published_chunks = {ref.chunk_id for ref in answer_citations}
+    parent_ack = {fid for item in coverage.invocations for fid in item.findings_acknowledged_by_parent}
+    diagnostics = tuple(_diagnostics(node, detailed_trace, optional_targets, parent_ack, published_chunks) for node in nodes)
     return CorpusResearchResult(plan, limits, run_id, groups, tuple(batches), coverage, scan, usage,
                                 root_findings, selected, child_findings, retained, root_comparisons, child_comparisons, evidence,
                                 tuple(citations[key] for key in sorted(citations)), tuple(sorted(assessed)), tuple(errors),
-                                tuple(diagnostics), stop,
+                                diagnostics, stop,
                                 "finished" if finished else "incomplete", "incomplete" if incomplete else "unverified",
                                 answer, compact_comparative, answer_citations, publication_state, disposition, published,
-                                response, scope_probe)
+                                response, scope_probe, ledger.progress() if ledger else None, synthesis, synthesis_usage,
+                                work_plan.resolved_targets if coordinated else None,
+                                tuple({"attempts": [asdict(attempt) for attempt in step.model_attempts],
+                                       "error": (step.error or {}).get("code")} for step in synthesis_steps))

@@ -1,6 +1,6 @@
 """Bound generic root conclusions to selected, single-section findings."""
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Annotated, Literal
 
 from pydantic import ConfigDict, Field, ValidationError
@@ -64,19 +64,30 @@ class Conclusion(Assessment):
     bindings: tuple[BoundOperand, ...] = Field(max_length=8)
 
 
-def distinct_operand_support(required: Sequence[SourceOperand], matches: Mapping[SourceOperand, set[str]]) -> bool:
-    """Check that each required operand can use a different finding."""
+def assign_distinct_findings(
+    required: Sequence[SourceOperand], matches: Mapping[SourceOperand, Iterable[str]],
+) -> dict[str, SourceOperand]:
+    """Find a maximum distinct assignment, respecting candidate preference order."""
     assigned: dict[str, SourceOperand] = {}
+    candidates = {operand: tuple(items) for operand, items in matches.items()}
 
     def assign(operand: SourceOperand, seen: set[str]) -> bool:
-        for fid in sorted(matches.get(operand, set()) - seen):
+        for fid in candidates.get(operand, ()):
+            if fid in seen:
+                continue
             seen.add(fid)
             if fid not in assigned or assign(assigned[fid], seen):
                 assigned[fid] = operand
                 return True
         return False
 
-    return all(assign(operand, set()) for operand in required)
+    for operand in required:
+        assign(operand, set())
+    return assigned
+
+
+def distinct_operand_support(required: Sequence[SourceOperand], matches: Mapping[SourceOperand, set[str]]) -> bool:
+    return len(assign_distinct_findings(required, {operand: sorted(ids) for operand, ids in matches.items()})) == len(required)
 
 
 def validate_conclusion(record: Conclusion, available: Mapping[str, Finding], required: Sequence[SourceOperand],

@@ -123,6 +123,13 @@ class ScopedCaptureFindings(CaptureFindings):
     )
 
 
+class PlannedCaptureFindings(ScopedCaptureFindings):
+    sufficiency: Literal["sufficient", "needs_evidence"] = Field(
+        description="Use sufficient only when retained and submitted findings answer the assigned parts. "
+                    "Source representation alone is insufficient. Use needs_evidence for unresolved semantic gaps.",
+    )
+
+
 class ComparativeCaptureFindings(CaptureFindings):
     findings: list[SpanFindingDraft] = Field(max_length=MAX_FINDINGS_PER_SUBMISSION, description=(
         "Record an atomic observation supported by acknowledged text from one fiscal year and filing section. "

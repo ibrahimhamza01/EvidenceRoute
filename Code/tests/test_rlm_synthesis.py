@@ -1,5 +1,6 @@
 """Offline structural tests for generic conclusions and their durable evidence bindings."""
 
+from functools import partial
 import json
 from dataclasses import asdict, replace
 from pathlib import Path
@@ -15,13 +16,15 @@ from evidenceroute.research.rlm.controller import ScriptedModelClient, finish_in
 from evidenceroute.research.rlm.corpus_research import CorpusLimits, execute_corpus_research
 from evidenceroute.research.rlm.coverage import CoverageReport, ResearchScope
 from evidenceroute.research.rlm.planning import ResearchIntent, resolve_research_plan
-from evidenceroute.research.rlm.recursive import RecursiveResearch
+from evidenceroute.research.rlm.recursive import RecursiveResearch as ResearchRunner
 from evidenceroute.research.rlm.spans import passage_spans
 from evidenceroute.research.rlm.synthesis import ABSTENTION, SourceOperand, resolve_conclusions, validate_conclusion
 from evidenceroute.research.rlm.tools import EvidenceRef
 from evidenceroute.research.rlm.verification import (
     BedrockSemanticVerifier, VerificationLimits, record_verification, verification_report, verify_checkpoint,
 )
+
+RecursiveResearch = partial(ResearchRunner, legacy_planned_execution=True)
 
 ROOT = Path(__file__).resolve().parents[2]
 STATEMENT = "Apple describes exchange-rate exposure in component costs, while Amazon describes reliance on a limited group of chip suppliers."
