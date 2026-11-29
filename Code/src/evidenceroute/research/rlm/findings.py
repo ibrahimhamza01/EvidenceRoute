@@ -109,6 +109,13 @@ class SubmitFindings(StrictInput):
 
 class CaptureFindings(SubmitFindings):
     findings: list[SpanFindingDraft] = Field(max_length=MAX_FINDINGS_PER_SUBMISSION, description=(
+        "Record atomic observations supported by acknowledged text from one filing and section each. "
+        "Use an empty list when the excerpts support no meaningful scoped observation."
+    ))
+
+
+class ComparativeCaptureFindings(CaptureFindings):
+    findings: list[SpanFindingDraft] = Field(max_length=MAX_FINDINGS_PER_SUBMISSION, description=(
         "Record an atomic observation supported by acknowledged text from one fiscal year and filing section. "
         "A supported infrastructure dependency, disruption or constraint is eligible with an unresolved AI link "
         "or missing comparison year. Record uncertainty separately from the claim. Leave AI relevance, "

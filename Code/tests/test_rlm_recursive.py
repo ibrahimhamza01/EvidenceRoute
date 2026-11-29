@@ -2189,6 +2189,127 @@ def _synthesize(*refs):
     return {"type": "synthesis", "synthesis": {"cite_refs": list(refs), "analysis_status": "incomplete"}}
 
 
+def test_generic_progressive_capture_survives_malformed_finishes_and_protects_a_sibling(snapshot, monkeypatch):
+    from evidenceroute.research.rlm.bedrock import BedrockRootClient
+
+    corpus, (old, _, other) = snapshot
+    pairs = (SectionTarget(old, RISK), SectionTarget(other, RISK))
+    chunks = [corpus.read_chunks(pair.document_id, pair.section_id).items[0] for pair in pairs]
+
+    def investigator(chunk):
+        draft = _span_draft(chunk)
+        return [
+            converse_reply(tool("get_spans", chunk_id=chunk.chunk_id, span_ids=[draft["evidence"][0]["span_id"]]), "read"),
+            converse_reply(tool("submit_findings", findings=[draft]), "capture"),
+        ]
+
+    malformed = {"type": "synthesis", "synthesis": "{}"}
+    sessions = stub_bedrock(monkeypatch, [
+        [converse_reply(delegate(pairs[0]), "assign-one"), converse_reply(delegate(pairs[1]), "assign-two"),
+         converse_reply(_synthesize("d1", "d2"), "finish")],
+        [*investigator(chunks[0]), converse_reply(malformed, "bad-one"), converse_reply(malformed, "bad-two")],
+        [*investigator(chunks[1]), converse_reply(_synthesize("s1"), "finish")],
+    ])
+    trace = RecursiveResearch(
+        corpus, lambda _: BedrockRootClient.from_env(disable_retries=True),
+        discovery_scan=CorpusScan((), (), (), 0, 0, 0, None),
+        shared_limits=SharedLimits(max_depth=1, max_delegations=2, max_corpus_attempts=4, max_provider_attempts=14),
+        finalization=FinalizationPolicy(child_provider_attempts=5, finalization_attempts=2,
+                                        finalization_tool_choice="required"),
+    ).run("Compare supply interruptions across the two disclosures.", partitions=pairs,
+          root_delegation_groups=tuple((pair,) for pair in pairs), delegation_first=True)
+
+    first, second = (step.delegation.child for step in trace.steps[:2])
+    assert first.budget_stop == "finalization_attempt_limit" and second.stop_reason == "finished"
+    assert [step.phase for step in first.steps] == ["investigation", "capture", "finalization", "finalization"]
+    assert all(step.finding_validation[0].code == "model_type" for step in first.steps[-2:])
+    assert first.steps[2].finalization_reason == "corpus_attempt_limit"
+    for child, client in zip((first, second), sessions[1:]):
+        assert client.requests[1]["toolConfig"]["toolChoice"] == {"tool": {"name": "submit_findings"}}
+        assert child.steps[1].accepted_finding_refs == child.steps[1].acknowledged_finding_refs == ("s1",)
+        assert child.findings[0].evidence[0].quote == QUOTE
+    assert trace.cited_chunk_ids == tuple(sorted(chunk.chunk_id for chunk in chunks))
+    assert trace.shared_budget.corpus_attempts == 4 and trace.shared_budget.finding_submission_attempts == 2
+
+
+@pytest.mark.parametrize("failure", ["envelope", "record", "native", "native_input", "repeated"])
+def test_progressive_capture_recovers_once_without_relaxing_validation(snapshot, monkeypatch, failure):
+    from evidenceroute.research.rlm.bedrock import BedrockRootClient
+
+    corpus, (_, new, _) = snapshot
+    pair = SectionTarget(new, RISK)
+    chunk = corpus.read_chunks(new, RISK).items[0]
+    draft = _span_draft(chunk)
+    malformed = tool("submit_findings", findings={}) if failure == "envelope" else tool(
+        "submit_findings", findings=[_span_draft(chunk, span="0:1")],
+    )
+    rejected = converse_reply(malformed, "bad")
+    if failure == "native":
+        rejected.update(stopReason="malformed_tool_use", output={"message": {"role": "assistant", "content": []}})
+    elif failure == "native_input":
+        rejected["output"]["message"]["content"][0]["toolUse"]["input"] = []
+    repeated = failure == "repeated"
+    retry = converse_reply(malformed if repeated else tool("submit_findings", findings=[draft]), "retry")
+    parent_finish = _synthesize() if repeated else _synthesize("d1")
+    child_finish = _synthesize() if repeated else _synthesize("s1")
+    sessions = stub_bedrock(monkeypatch, [
+        [converse_reply(delegate(pair), "assign"), converse_reply(parent_finish, "finish")],
+        [converse_reply(tool("get_spans", chunk_id=chunk.chunk_id, span_ids=[draft["evidence"][0]["span_id"]]), "read"),
+         rejected, retry, converse_reply(child_finish, "finish")],
+    ])
+    trace = RecursiveResearch(
+        corpus, lambda _: BedrockRootClient.from_env(disable_retries=True),
+        discovery_scan=CorpusScan((), (), (), 0, 0, 0, None),
+        shared_limits=SharedLimits(max_depth=1, max_delegations=1, max_provider_attempts=10),
+        finalization=FinalizationPolicy(child_provider_attempts=6, finalization_attempts=2),
+    ).run("Review supply interruptions.", partitions=(pair,))
+
+    child = trace.steps[0].delegation.child
+    assert child.stop_reason == "finished" and len(sessions[1].requests) == 4
+    assert [step.phase for step in child.steps[1:3]] == ["capture", "capture"]
+    assert len(child.findings) == (0 if repeated else 1)
+    assert trace.cited_chunk_ids == (() if repeated else (chunk.chunk_id,))
+    if failure in {"native", "native_input"}:
+        assert sessions[1].requests[1]["messages"] == sessions[1].requests[2]["messages"]
+    else:
+        code = "invalid_submission" if failure == "envelope" else "unacknowledged_span"
+        assert child.steps[1].finding_validation[0].code == code
+        assert sessions[1].requests[2]["messages"][-1]["content"][0]["toolResult"]["toolUseId"] == "bad"
+
+
+def test_investigation_retry_cannot_spend_the_held_capture_attempt(snapshot):
+    corpus, (old, new, _) = snapshot
+    pairs = (SectionTarget(old, RISK), SectionTarget(new, RISK))
+    chunk = corpus.read_chunks(old, RISK).items[0]
+    draft = _span_draft(chunk)
+    root = Transport(
+        message("delegate_research", delegate(*pairs)["arguments"]),
+        message("finish_research", {"synthesis": {"cite_refs": ["d1"]}}, ident="finish"),
+    )
+    child = Transport(
+        message("get_spans", {"chunk_id": chunk.chunk_id, "span_ids": [draft["evidence"][0]["span_id"]]}),
+        ProviderTransportError("retry", retryable=True),
+        message("submit_findings", {"findings": [draft]}, ident="capture"),
+        message("finish_research", {"synthesis": {"cite_refs": ["s1"]}}, ident="finish"),
+    )
+    trace = RecursiveResearch(
+        corpus, lambda inv: ClaudeRootClient(child if inv.depth else root, config=ClaudeConfig(max_retries=1),
+                                            wait=lambda _: pytest.fail("Capture allowance must block the retry")),
+        discovery_scan=CorpusScan((), (), (), 0, 0, 0, None),
+        shared_limits=SharedLimits(max_depth=1, max_delegations=1, max_provider_attempts=9),
+        finalization=FinalizationPolicy(child_provider_attempts=5, finalization_attempts=2),
+    ).run("Compare supply interruptions.", partitions=pairs)
+
+    investigation, recovery = (call[0] for call in child.calls[1:3])
+    assert investigation["messages"] == recovery["messages"]
+    assert recovery["tool_choice"]["name"] == "submit_findings"
+    child_trace = trace.steps[0].delegation.child
+    assert child_trace.steps[1].error["code"] == child_trace.steps[2].recovery == "capture_attempt_reserved"
+    assert child_trace.steps[2].accepted_finding_refs == ("s1",)
+    assert trace.cited_chunk_ids == (chunk.chunk_id,)
+    assert trace.shared_budget.provider_attempts == 6
+
+
 def test_incremental_submission_retains_valid_items_independently_and_deduplicates(snapshot):
     corpus, (old, new, _) = snapshot
     pair = SectionTarget(new, RISK)

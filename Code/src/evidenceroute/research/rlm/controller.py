@@ -362,6 +362,7 @@ class RootController:
         replay_reason = None
         capture_turn_used = False
         capture_next = False
+        capture_deferred = False
         comparison_fallback = None
         conclusion_correction = None
         tool_limit = self._limits.max_tool_calls
@@ -375,6 +376,7 @@ class RootController:
             offered_tools = tools
             assignment_stage = None
             capture_turn = False
+            capture_candidates = {}
             turn_tool_limit = tool_limit
             if _recursive is not None:
                 budget = _recursive.budget
@@ -390,7 +392,7 @@ class RootController:
                 turn_tool_limit = tool_limit
                 tool_slots = tool_limit - calls
                 reinvestigation_exhausted = not tool_slots and tool_limit < self._limits.max_tool_calls
-                corpus_slots = budget.limits.max_corpus_attempts - budget.corpus_attempts
+                corpus_slots = budget.corpus_slots
                 can_delegate = (allocation is not None or unassigned) and _recursive.can_delegate(initial_assignment=unassigned)
                 if finalization_reason is None and (allocation is not None or unassigned or reinvestigation_exhausted):
                     if allocation is not None and not allocation.investigation_left:
@@ -407,6 +409,7 @@ class RootController:
                         finalization_reason = "reserved_local_decisions"
                 if allocation is not None:
                     allocation.finalizing = finalization_reason is not None
+                    allocation.capture_held = False
                     if allocation.finalizing and not allocation.finalization_left:
                         stop, budget_stop = "budget_exhausted", "finalization_attempt_limit"
                         break
@@ -459,9 +462,6 @@ class RootController:
                         f"reported-token headroom, {deadline - model_start:.0f}s remaining. "
                         f"{allocation.finalization_left} attempt(s) reserved for this invocation's finish."
                     )
-                    if not unassigned and not (_recursive.capture_reserved and not _recursive.capture_attempted
-                                               and not capture_turn_used):
-                        notice += " Finish once the evidence is sufficient."
                 if _recursive.delegation_first:
                     if not unassigned:
                         assignment_stage = "synthesis"
@@ -470,44 +470,55 @@ class RootController:
                         notice += f" Report that {len(_recursive.unassigned_groups)} admitted group(s) had no attempt."
                     else:
                         assignment_stage = "assignment"
-                    set_finish = getattr(self._model, "set_finish_allowed", None)
-                    if callable(set_finish):
-                        set_finish(assignment_stage != "assignment")
-                capture_pending = _recursive.capture_reserved and not _recursive.capture_attempted and not capture_turn_used
                 force = getattr(self._model, "set_required_tool", None)
                 if callable(force):
                     force(None)
-                if capture_pending and not finalization_reason:
-                    capture_turn = (capture_next or allocation.investigation_left <= 1
-                                    or tool_slots <= 1 or corpus_slots <= 1
-                                    or self._limits.max_iterations - iteration <= allocation.finalization_left)
-                    set_finish = getattr(self._model, "set_finish_allowed", None)
-                    if callable(set_finish):
-                        set_finish(False)
+                if _recursive.capture_reserved and not finalization_reason:
+                    decision_slots = min(allocation.investigation_left,
+                                         self._limits.max_iterations - iteration + 1 - allocation.finalization_left)
+                    read_slots = min(tool_slots, corpus_slots)
+                    if read_slots:
+                        evidence_step = steps[-1] if pending is not None else replayed_observation
+                        capture_candidates = _recursive.capture_candidates(evidence_step.operations if evidence_step else ())
+                    unread = len(_recursive.untried_sources - capture_candidates.keys())
+                    # Give an unread source one turn to join this capture when both can fit.
+                    defer = unread and not capture_deferred and min(decision_slots, read_slots) > 1
+                    capture_turn = bool(capture_candidates) and (capture_next or not defer)
                     if capture_turn:
+                        capture_deferred = False
                         offered_tools = [tool for tool in tools if tool["name"] == SUBMIT_FINDINGS]
                         turn_tool_limit = min(tool_limit, calls + 1)
                         if callable(force):
                             force(SUBMIT_FINDINGS)
+                        _recursive.start_capture(capture_candidates)
                         notice = (
-                            "Evidence capture. Record atomic observations supported by the acknowledged spans from "
-                            "each filing. Capture a supported infrastructure risk with its uncertainty even when "
-                            "the AI link, another year, or novelty is unresolved. A passage about market demand alone "
-                            "supports only a demand observation. Capture both years separately when a risk is shared. "
-                            "Use an empty list if the excerpts support no "
-                            "meaningful observation for this research topic. Comparison follows in a separate turn."
+                            "Evidence capture. Use submit_findings for atomic observations supported by delivered spans. "
+                            "Review these sources " + observation_json(sorted(capture_candidates, key=lambda pair: (
+                                pair.document_id, pair.section_id
+                            ))) + ". Include each supported source. An empty list is valid when the excerpts support no "
+                            "meaningful scoped observation."
                         )
-                        locators = _recursive.capture_locators()
-                        if locators:
-                            notice += (" Acknowledged chunk/span locators by year (latest tool results can supply more): "
-                                       + observation_json(locators))
-                    else:
-                        turn_tool_limit = min(tool_limit - 1, calls + max(0, corpus_slots - 1))
+                        if _recursive.compact_comparative:
+                            notice += (" Capture a supported infrastructure risk even when its AI link, another year, "
+                                       "or novelty is unresolved. Record the uncertainty separately. A passage about "
+                                       "demand alone supports only a demand observation.")
+                    elif decision_slots > 1 and read_slots > 1 and _recursive.can_capture_more():
+                        allocation.capture_held = True
+                        turn_tool_limit = min(tool_limit - 1, calls + corpus_slots - 1)
                         notice += " One local tool slot and one investigation turn are reserved for evidence capture."
-                elif _recursive.capture_reserved:
-                    set_finish = getattr(self._model, "set_finish_allowed", None)
-                    if callable(set_finish):
-                        set_finish(True)
+                        if capture_candidates:
+                            capture_deferred = True
+                            turn_tool_limit = min(turn_tool_limit, calls + unread)
+                            offered_tools = [tool for tool in offered_tools if tool["name"] in {
+                                "get_spans", "get_chunk", "read_chunks",
+                            }]
+                            notice += " " + _recursive.source_read_notice()
+                finish_allowed = assignment_stage != "assignment" and not capture_candidates
+                if finish_allowed and allocation is not None and not finalization_reason:
+                    notice += " Finish once the evidence is sufficient."
+                set_finish = getattr(self._model, "set_finish_allowed", None)
+                if callable(set_finish):
+                    set_finish(finish_allowed)
                 notify = getattr(self._model, "set_research_budget_notice", None)
                 if callable(notify) and (allocation is not None or _recursive.delegation_first):
                     notify(notice)
@@ -525,6 +536,7 @@ class RootController:
             )
             steps.append(step)
             capture_turn_used |= capture_turn
+            capture_next = False
             prior = steps[-2] if pending is not None else replayed_observation
             recovering = False
             try:
@@ -535,16 +547,20 @@ class RootController:
                 code = str(exc)
                 step.error = {"code": code}
                 prepare_replay = getattr(self._model, "prepare_request_replay", None)
-                recovering = code == "investigation_token_headroom" and callable(prepare_replay) and prepare_replay()
+                recovering = (code in {"investigation_token_headroom", "capture_attempt_reserved"}
+                              and iteration < self._limits.max_iterations
+                              and callable(prepare_replay) and prepare_replay())
                 if not recovering:
                     budget_stop = code
                     stop = "deadline" if code == "deadline" else "budget_exhausted"
                     break
-                finalization_reason = code
+                if code == "investigation_token_headroom":
+                    finalization_reason = code
             except Exception as exc:
                 timed_out = self._clock() >= deadline
                 allocation = _recursive.budget.active_allocation if _recursive is not None else None
-                prepare_recovery = getattr(self._model, "prepare_truncation_recovery", None)
+                prepare_recovery = getattr(self._model, "prepare_capture_recovery" if capture_turn
+                                           else "prepare_truncation_recovery", None)
                 recovering = (
                     not timed_out and iteration < self._limits.max_iterations
                     and allocation is not None and allocation.finalization_left > 0
@@ -554,7 +570,8 @@ class RootController:
                     step.error = {"code": "model_error", "message": type(exc).__name__}
                     stop = "deadline" if timed_out else "model_error"
                     break
-                step.error = {"code": "truncated_response"}
+                attempts = getattr(self._model, "last_attempts", ())
+                step.error = {"code": (attempts[-1].error if attempts else None) or "truncated_response"}
             finally:
                 step.model_seconds = self._clock() - model_start
                 # Provider clients can report attempts and decline to credit an
@@ -579,10 +596,9 @@ class RootController:
                 pending = None
                 replay_reason = step.error["code"]
                 if finalization_reason is None and step.assignment_stage != "assignment":
-                    if _recursive is not None and _recursive.capture_reserved and not capture_turn_used:
-                        capture_next = True
-                    else:
-                        finalization_reason = "truncated_response"
+                    capture_next = bool(_recursive and _recursive.capture_candidates(prior.operations if prior else ()))
+                    if not capture_next:
+                        finalization_reason = replay_reason
                 continue
             replayed_observation = None
             replay_reason = None
@@ -622,9 +638,7 @@ class RootController:
                 break
 
             if isinstance(action, (_FinishAction, _ReferenceFinishAction)):
-                if _recursive is not None and _recursive.capture_reserved and not finalization_reason and (
-                    capture_turn or (not _recursive.capture_attempted and not capture_turn_used)
-                ):
+                if capture_candidates:
                     capture_next = True
                     pending = self._feedback(step, "capture_required", "Use submit_findings, with an empty list if needed.")
                     continue
@@ -737,7 +751,7 @@ class RootController:
                 pending = self._feedback(step, "capture_only", "Use submit_findings in the reserved turn.")
                 continue
             if calls >= turn_tool_limit:
-                if _recursive is not None and _recursive.capture_reserved and not capture_turn_used:
+                if _recursive is not None and turn_tool_limit < tool_limit:
                     capture_next = True
                     pending = self._feedback(step, "capture_reserved", "The remaining tool slot is reserved for findings.")
                     continue
@@ -745,15 +759,17 @@ class RootController:
                 self._feedback(step, "tool_call_limit", "Tool call budget exhausted.")
                 stop = "tool_call_limit"
                 break
-            if _recursive is not None and not _recursive.allow_investigation_tool(
+            if _recursive is not None and not capture_turn and not _recursive.allow_investigation_tool(
                 action.name, action.arguments, turn_tool_limit - calls,
             ):
                 step.outcome = "skipped"
-                pending = self._feedback(step, "year_read_reserved", _recursive.year_read_notice())
+                pending = self._feedback(step, "source_read_reserved", _recursive.source_read_notice())
                 continue
             calls += 1
             pending = self._execute_tool(step, action, deadline, coverage, _recursive,
                                          initial_assignment=step.assignment_stage == "assignment")
+            if capture_turn:
+                _recursive.complete_capture(capture_candidates, step)
             if self._clock() >= deadline:
                 stop = "deadline"
                 break
@@ -817,7 +833,7 @@ class RootController:
                                                                            else self._limits.max_response_bytes)
                                                    if recursive and recursive.compact_generic_reads else None,
                                                    adjacent_bytes=(batch_share if batch_share is not None else self._limits.max_response_bytes)
-                                                   if recursive and recursive.capture_reserved else None)
+                                                   if recursive and recursive.capture_reserved and recursive.compact_comparative else None)
         operation.tool_seconds = self._clock() - started
         delegation = operation.delegation
         operation.outcome = ("rejected" if result.arguments is None or
@@ -862,7 +878,7 @@ class RootController:
             if step.phase == "finalization":
                 operation.outcome = "rejected"
                 self._feedback(operation, "finalization_only", "Call finish_research using delivered evidence.")
-            elif step.phase == "capture" and (len(batch.calls) != 1 or call.name != SUBMIT_FINDINGS):
+            elif step.phase == "capture":
                 operation.outcome = "rejected"
                 self._feedback(operation, "capture_only", "Submit findings in a single call.")
             elif mixed:
@@ -945,7 +961,7 @@ class RootController:
                 action.name, action.arguments, tool_limit - calls,
             ):
                 operation.outcome = "skipped"
-                self._feedback(operation, "year_read_reserved", recursive.year_read_notice())
+                self._feedback(operation, "source_read_reserved", recursive.source_read_notice())
                 return calls
             self._execute_tool(operation, action, deadline, coverage, recursive, initial_assignment=initial_assignment,
                                batch_share=batch_share)

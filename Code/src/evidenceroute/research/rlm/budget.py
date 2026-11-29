@@ -56,6 +56,7 @@ class ProviderAllocation:
     investigation_left: int
     finalization_left: int
     finalizing: bool = False
+    capture_held: bool = False
 
 
 @dataclass(frozen=True)
@@ -90,6 +91,7 @@ class SharedBudget:
         self.released_child_provider_slots = 0
         self.finding_submission_attempts = 0
         self.initial_delegations_left = self.initial_partitions_left = 0
+        self.protect_initial_reads = self.protect_initial_capture = False
         self.finalization = finalization
         self.active_allocation: ProviderAllocation | None = None
         self._root_allocation: ProviderAllocation | None = None
@@ -164,6 +166,8 @@ class SharedBudget:
                 raise BudgetExceeded("finalization_attempt_limit")
             if not allocation.finalizing and not allocation.investigation_left:
                 raise BudgetExceeded("investigation_attempt_limit")
+            if not allocation.finalizing and allocation.capture_held and allocation.investigation_left == 1:
+                raise BudgetExceeded("capture_attempt_reserved")
         policy = self.finalization
         if allocation is not None and policy and estimated_tokens is not None and (
             policy.root_token_headroom or policy.child_token_headroom
@@ -185,9 +189,17 @@ class SharedBudget:
         )
         self.reported_tokens += sum(v for v in counters if v is not None)
 
+    @property
+    def corpus_slots(self) -> int:
+        """Corpus capacity available before the next whole-group assignments."""
+        held = self.initial_partitions_left if self.protect_initial_reads else 0
+        if self.protect_initial_capture:
+            held += self.initial_delegations_left
+        return max(0, self.limits.max_corpus_attempts - self.corpus_attempts - held)
+
     def start_corpus_attempt(self, *, finding_submission: bool = False) -> None:
         self.check_work()
-        if self.corpus_attempts >= self.limits.max_corpus_attempts:
+        if not self.corpus_slots:
             raise BudgetExceeded("corpus_attempt_limit")
         self.corpus_attempts += 1
         self.finding_submission_attempts += finding_submission

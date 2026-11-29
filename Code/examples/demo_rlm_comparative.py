@@ -89,10 +89,10 @@ def _offline_factory(corpus, plan, *, compact=False, fail_amd_finish=False):
             submit = {"type": "tool", "name": "submit_findings", "arguments": {"findings": findings}}
             if fail_amd_finish:
                 bad = {"type": "synthesis", "synthesis": {"cite_refs": ["s8"]}}
-                return ScriptedModelClient([*reads, reads[0], submit, bad, bad])
+                return ScriptedModelClient([*reads, submit, bad, bad])
             assessments = [{"ref": f"s{i}", "risk_category": "general_infrastructure", "entailment": "supports"}
                            for i in (1, 2)]
-            return ScriptedModelClient([*reads, reads[0], submit, {"type": "synthesis", "synthesis": {
+            return ScriptedModelClient([*reads, submit, {"type": "synthesis", "synthesis": {
                 "comparisons": [{"risk": comparison["risk"], "relationship": "same", "assessments": assessments}],
             }}])
         return ScriptedModelClient([*reads, {"type": "finish", "answer": "The underlying risk appears in both years.",

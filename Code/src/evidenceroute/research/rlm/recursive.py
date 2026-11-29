@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 
 from dataclasses import asdict, dataclass
 from time import monotonic
@@ -26,7 +26,8 @@ from evidenceroute.research.rlm.environment import CorpusEnvironment
 from evidenceroute.research.rlm.findings import (
     MAX_FINDINGS, MAX_FINDINGS_PER_SUBMISSION, AnalysisStatus, EvidenceDraft, Finding, FindingDraft, FindingEvidence,
     FindingValidationError, FindingValidationIssue, PartitionCoverage, SpanEvidenceDraft, SpanFindingDraft,
-    CaptureFindings, SubmitFindings, finding_schema_issues, partition_status, render_findings, unsupported_assertion,
+    CaptureFindings, ComparativeCaptureFindings, SubmitFindings, finding_schema_issues, partition_status,
+    render_findings, unsupported_assertion,
 )
 from evidenceroute.research.rlm.synthesis import Conclusion, SourceOperand, render_conclusion, resolve_conclusions
 from evidenceroute.research.rlm.scoped import ScopedCorpus
@@ -155,6 +156,12 @@ class RecursiveResearch:
                 raise ValueError("Initial groups must fit the shared delegation and depth limits.")
             budget.initial_delegations_left = len(groups)
             budget.initial_partitions_left = len(partitions)
+            if budget.finalization is not None and (
+                (self.comparative_capture and self.comparison_scan is not None)
+                or (self.discovery_scan is not None and self.comparison_scan is None)
+            ):
+                budget.protect_initial_reads = budget.limits.max_corpus_attempts >= len(partitions)
+                budget.protect_initial_capture = budget.limits.max_corpus_attempts >= len(partitions) + len(groups)
         invocation = Invocation(run_id or uuid4().hex, f"{_id_prefix}root", None, 0, question, None, partitions, required_operands)
         return self._invoke(invocation, budget, [], budget.deadline, groups)
 
@@ -314,13 +321,13 @@ class RecursiveSession:
         }
         self.prior_refs: dict[str, str] = {}
         self.compact_comparative = runner.comparative_capture and runner.comparison_scan is not None
-        self.capture_reserved = self.compact_comparative and invocation.depth > 0 and budget.active_allocation is not None
-        self.capture_attempted = False
-        self._year_by_document = {
-            pair.document_id: runner.corpus.get_filing(pair.document_id).fiscal_year for pair in authorized
-        } if self.capture_reserved else {}
-        years = set(self._year_by_document.values())
-        self.pending_year_reads = years if len(years) > 1 else set()
+        self.capture_reserved = (bool(authorized) and invocation.depth > 0 and budget.active_allocation is not None
+                                 and (self.compact_comparative or self.compact_generic_reads))
+        self.untried_sources = authorized if self.capture_reserved else set()
+        self.capture_spans: dict[SectionTarget, set[tuple[str, str]]] = {}
+        self.capture_seen: dict[SectionTarget, set[tuple[str, str]]] = {}
+        self.capture_recovery_used: set[SectionTarget] = set()
+        self.capture_repair: set[SectionTarget] = set()
         self.reference_synthesis = bool(invocation.required_operands) or self.compact_comparative or runner.discovery_scan is not None or (
             invocation.depth == 0 and runner.comparison_scan is not None
         )
@@ -342,16 +349,47 @@ class RecursiveSession:
     def compact_generic_reads(self) -> bool:
         return self.runner.discovery_scan is not None and self.runner.comparison_scan is None
 
-    def capture_locators(self) -> dict[int, list[str]]:
-        locators: dict[int, list[str]] = {}
-        for (document, _section, _text), (chunk, span) in self.delivered_span_text.items():
-            year = self._year_by_document.get(document)
-            if year is None:
-                continue
-            entries = locators.setdefault(year, [])
-            if len(entries) < 6:
-                entries.append(f"{chunk}/{span}")
-        return locators
+    @staticmethod
+    def _capture_locators(step: ToolTrace) -> Iterable[tuple[SectionTarget, str, str]]:
+        if step.delivery_error or not (step.observation or {}).get("ok"):
+            return
+        spans = step.observation.get("span_ids", {})
+        for ref in step.evidence:
+            for span in spans.get(ref.chunk_id, ()):
+                yield SectionTarget(ref.document_id, ref.section_id), ref.chunk_id, span
+
+    def capture_candidates(self, pending: Iterable[ToolTrace]) -> dict[SectionTarget, set[tuple[str, str]]]:
+        """Plan from the request's evidence. Only acknowledged spans can validate a submission."""
+        if not self.capture_reserved or len(self.retained_findings) >= MAX_FINDINGS:
+            return {}
+        locators = {source: spans.copy() for source, spans in self.capture_spans.items()}
+        for operation in pending:
+            for source, chunk, span in self._capture_locators(operation):
+                locators.setdefault(source, set()).add((chunk, span))
+        captured = self.submitted_sources()
+        return {
+            source: spans for source, spans in locators.items()
+            if source not in captured and source not in self.capture_recovery_used
+            and (source in self.capture_repair or spans - self.capture_seen.get(source, set()))
+        }
+
+    def start_capture(self, candidates: dict[SectionTarget, set[tuple[str, str]]]) -> None:
+        self.capture_recovery_used.update(candidates.keys() & self.capture_seen.keys())
+        self.capture_seen.update(candidates)
+        self.capture_repair.update(candidates)
+
+    def complete_capture(self, candidates: Iterable[SectionTarget], step: ToolTrace) -> None:
+        if not step.error and not step.finding_validation:
+            self.capture_repair.difference_update(candidates)
+
+    def can_capture_more(self) -> bool:
+        return len(self.retained_findings) < MAX_FINDINGS and bool(
+            set(self.invocation.partitions or ()) - self.submitted_sources() - self.capture_recovery_used
+        )
+
+    def submitted_sources(self) -> set[SectionTarget]:
+        return {SectionTarget(item.source.document_id, item.source.section_id)
+                for finding in self.submitted_findings.values() for item in finding.evidence}
 
     def generic_findings_ready(self) -> bool:
         """Submitted findings cover every assigned document-section pair. Reads do not count."""
@@ -359,36 +397,37 @@ class RecursiveSession:
         if (self.invocation.depth == 0 or not partitions or self.compact_comparative
                 or self.runner.comparison_scan is not None):
             return False
-        covered = {
-            (item.source.document_id, item.source.section_id)
-            for finding in self.submitted_findings.values() for item in finding.evidence
-        }
-        return {(pair.document_id, pair.section_id) for pair in partitions} <= covered
+        return set(partitions) <= self.submitted_sources()
 
     def allow_investigation_tool(self, name: str, arguments: dict, local_slots: int) -> bool:
-        """Protect an original-text read opportunity for each resolved year."""
-        if not self.pending_year_reads or name == SUBMIT_FINDINGS:
+        """Spend protected slots on a first citable read attempt for each source."""
+        if not self.untried_sources:
             return True
-        year = None
+        source = None
         if name in {"get_spans", "get_chunk"} and isinstance(arguments.get("chunk_id"), str):
             try:
-                chunk = self.runner.corpus.get_chunk(arguments["chunk_id"])
+                chunk = self.runner.corpus.get_chunk(arguments["chunk_id"].strip())
             except KeyError:
                 pass
             else:
-                if SectionTarget(chunk.document_id, chunk.section_id) in self.invocation.partitions:
-                    year = chunk.fiscal_year
-        elif name in {"read_chunks", "get_section"} and isinstance(arguments.get("document_id"), str):
-            year = self._year_by_document.get(arguments["document_id"])
-        if year in self.pending_year_reads:
-            self.pending_year_reads.remove(year)
+                source = SectionTarget(chunk.document_id, chunk.section_id)
+        elif name == "read_chunks" and isinstance(arguments.get("document_id"), str):
+            document_id = arguments["document_id"].strip()
+            section_id = arguments.get("section_id")
+            if isinstance(section_id, str):
+                source = SectionTarget(document_id, section_id.strip())
+            elif section_id is None:
+                sources = [pair for pair in self.invocation.partitions if pair.document_id == document_id]
+                if len(sources) == 1:
+                    source = sources[0]
+        if source in self.untried_sources and self.budget.corpus_slots:
+            self.untried_sources.remove(source)
             return True
-        corpus_slots = self.budget.limits.max_corpus_attempts - self.budget.corpus_attempts - 1
-        return min(local_slots, corpus_slots) > len(self.pending_year_reads)
+        return min(local_slots, self.budget.corpus_slots) > len(self.untried_sources)
 
-    def year_read_notice(self) -> str:
-        years = ", ".join(f"FY{year}" for year in sorted(self.pending_year_reads))
-        return f"Use the remaining investigation read slots for original text in {years}."
+    def source_read_notice(self) -> str:
+        sources = sorted(self.untried_sources, key=lambda pair: (pair.document_id, pair.section_id))
+        return f"Use the remaining investigation read slots to retrieve original chunks or spans from {observation_json(sources)}."
 
     def can_delegate(self, *, initial_assignment: bool = False) -> bool:
         if self.invocation.depth and len(self.invocation.partitions or ()) <= 1:
@@ -450,13 +489,16 @@ class RecursiveSession:
         }
 
     def finding_schema(self) -> dict:
+        schema = SubmitFindings
+        if self.capture_reserved:
+            schema = ComparativeCaptureFindings if self.compact_comparative else CaptureFindings
         return {
             "name": SUBMIT_FINDINGS,
             "description": f"Retain up to {MAX_FINDINGS_PER_SUBMISSION} supported findings per call, "
                            f"up to {MAX_FINDINGS} unique local findings per invocation. "
                            "Supply a claim, analysis status and acknowledged chunk/span IDs. "
                            "Use returned sN references in finish_research; citations and source details are derived.",
-            "input_schema": (CaptureFindings if self.capture_reserved else SubmitFindings).model_json_schema(),
+            "input_schema": schema.model_json_schema(),
         }
 
     @staticmethod
@@ -542,7 +584,6 @@ class RecursiveSession:
             issues.append(issue)
             receipts.append({"index": index, "status": "rejected", "code": issue.code, "path": issue.path})
 
-        self.capture_attempted |= bool(accepted) or not drafts
         share = min(cap, batch_share) if batch_share is not None else cap
         for count in range(len(receipts), -1, -1):
             content = observation_json({"ok": True, "result": {
@@ -815,6 +856,10 @@ class RecursiveSession:
                     for span in spans:
                         key = (chunk.document_id, chunk.section_id, chunk.text[slice(*offsets[span])])
                         self.delivered_span_text.setdefault(key, (chunk_id, span))
+            if self.capture_reserved:
+                for source, chunk_id, span in self._capture_locators(step):
+                    self.untried_sources.discard(source)
+                    self.capture_spans.setdefault(source, set()).add((chunk_id, span))
         elif step.delegation.child is not None:
             offered = set(step.delegation.offered_finding_ids)
             findings = [finding for finding in step.delegation.child.transferable_findings if finding.finding_id in offered]

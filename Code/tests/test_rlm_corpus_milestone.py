@@ -163,7 +163,7 @@ def test_native_capture_is_reserved_and_independent_records_survive(corpus, term
                 {"ref": "s1", "risk_category": "general_infrastructure", "entailment": "nonmention"}, good,
             ]},
         ]}})]
-    children = NativeScript([*reads, reads[0], capture, *finishes])
+    children = NativeScript([*reads, capture, reads[0], *finishes])
     root_synthesis = {"cite_refs": ["d1", "d2"]}
     if not terminal_failure:
         root_synthesis["comparisons"] = [{
@@ -183,11 +183,11 @@ def test_native_capture_is_reserved_and_independent_records_survive(corpus, term
     assert result.usage.unused_capture_reservations == 0
     assert len(result.acknowledged_child_findings) == 2 and len(result.citations) == 2
     assert {item.source.fiscal_year for finding in result.acknowledged_child_findings for item in finding.evidence} == {2023, 2024}
-    assert children.requests[3]["toolConfig"]["toolChoice"] == {"tool": {"name": "submit_findings"}}
+    assert children.requests[2]["toolConfig"]["toolChoice"] == {"tool": {"name": "submit_findings"}}
     assert "new_findings" not in json.dumps(children.requests[4]["toolConfig"])
-    assert children.requests[4]["messages"][-1]["content"][0]["toolResult"]["toolUseId"] == "turn-4"
+    assert children.requests[3]["messages"][-1]["content"][0]["toolResult"]["toolUseId"] == "turn-3"
     diagnostic = result.diagnostics[1]
-    capture_issues = diagnostic["decisions"][3]["operations"][0]["finding_validation"]
+    capture_issues = diagnostic["decisions"][2]["operations"][0]["finding_validation"]
     assert {issue["code"] for issue in capture_issues} == {"mixed_finding_scope", "cross_year_claim"}
     if terminal_failure:
         assert children.requests[4]["messages"] == children.requests[5]["messages"]
@@ -326,12 +326,7 @@ def test_capture_replays_exact_amd_evidence(corpus, monkeypatch, case):
     profile = PROFILE if case == "abstain" else QUALITY
     plan = _plan(corpus, ("AMD",))
     spec = DiscoverySpec.from_intent(plan.intent, DISCOVERY_PHRASES)
-    search = [("search_chunks", {"query": "power water shortages", "filters": {"fiscal_years": [year]}})
-              for year in (2024, 2023)]
     mechanisms = (() if case == "abstain" else _AMD_MECHANISMS[1:] if case == "later_only" else _AMD_MECHANISMS)
-    followup = _span_calls(mechanisms) + search
-    if case == "later_only":
-        followup.append(("list_candidates", asdict(plan.groups[0].targets[0])))
     drafts = [{
         "claim": "Potential power or water shortages could limit customers' data-center expansion.",
         "analysis_status": "analyzed",
@@ -348,7 +343,12 @@ def test_capture_replays_exact_amd_evidence(corpus, monkeypatch, case):
     finishes = [("finish_research", {"synthesis": synthesis})]
     if case == "failed_finish":
         finishes = [("truncated", {}), ("finish_research", {"synthesis": {"cite_refs": ["s8"]}})]
-    child = NativeScript([_span_calls(_AMD_LIVE_READS), followup, ("submit_findings", {"findings": drafts}), *finishes])
+    child_actions = [_span_calls(_AMD_LIVE_READS), ("submit_findings", {"findings": []})]
+    if mechanisms:
+        followup = _span_calls(mechanisms)
+        child_actions.extend([followup if len(followup) > 1 else followup[0],
+                              ("submit_findings", {"findings": drafts})])
+    child = NativeScript([*child_actions, *finishes])
     root = NativeScript([_assign(plan.groups[0]), ("finish_research", {"synthesis": {
         "cite_refs": [f"d{i}" for i in range(1, len(drafts) + 1)],
     }})])
@@ -356,9 +356,9 @@ def test_capture_replays_exact_amd_evidence(corpus, monkeypatch, case):
         child if invocation.depth else root, config=BedrockConfig(model="offline"),
     ), profile)
     result = execute_corpus_research(plan, runner, limits=_limits(1, 1, profile), discovery=spec, detailed_trace=True)
-    capture = child.requests[2]
+    capture = child.requests[1]
     assert capture["toolConfig"]["toolChoice"] == {"tool": {"name": "submit_findings"}}
-    assert capture["messages"][:len(child.requests[1]["messages"])] == child.requests[1]["messages"]
+    assert capture["messages"][:len(child.requests[0]["messages"])] == child.requests[0]["messages"]
     assert "AI link, another year, or novelty is unresolved" in capture["system"][0]["text"]
     assert "no meaningful scoped observation" in json.dumps(capture["toolConfig"]["tools"])
     initial_prompt = child.requests[0]["messages"][0]["content"][0]["text"]
@@ -374,6 +374,11 @@ def test_capture_replays_exact_amd_evidence(corpus, monkeypatch, case):
             assert any(record.get("spans", {}).get(span) == chunk.text[slice(*passage_spans(chunk.text)[span])]
                        and record.get("source", {}).get("chunk_id") == key for record in content)
     assert result.usage.accepted_submissions == len(drafts) and result.usage.rejected_submission_records == 0
+    assert result.usage.finding_submission_attempts == (2 if mechanisms else 1)
+    if mechanisms:
+        assert child.requests[3]["toolConfig"]["toolChoice"] == {"tool": {"name": "submit_findings"}}
+    else:
+        assert len(child.requests) == 3
     checkpoint = create_checkpoint(corpus, result)
     report = verification_report(checkpoint)
     assert report["assignment_evidence"][0]["retained_findings"] == len(drafts)
@@ -401,7 +406,8 @@ def test_quality_preserves_a_read_for_the_other_year_and_enforces_overall_budget
     spec = (DiscoverySpec.from_intent(plan.intent, PHRASES) if have_hints else
             DiscoverySpec.from_intent(plan.intent, ("no matching lexical hypothesis",), expand_context=False))
     first = _span_calls(_AMD_LIVE_READS[:3] + _AMD_MECHANISMS[1:])
-    child = NativeScript([first, first, *_span_calls(_AMD_MECHANISMS[:1]), ("submit_findings", {"findings": []}),
+    child = NativeScript([first, first, ("submit_findings", {"findings": []}), *_span_calls(_AMD_MECHANISMS[:1]),
+                          ("submit_findings", {"findings": []}),
                           ("finish_research", {"synthesis": {}})])
     root = NativeScript([_assign(plan.groups[0]), ("finish_research", {"synthesis": {}})])
     runner = _runner(corpus, lambda invocation: BedrockRootClient(child if invocation.depth else root,
@@ -414,10 +420,10 @@ def test_quality_preserves_a_read_for_the_other_year_and_enforces_overall_budget
     assert result.execution_status == "finished"
     assert bool(sum(len(row.candidates) for row in result.scan.sections)) is have_hints
     decisions = result.diagnostics[1]["decisions"]
-    assert decisions[1]["operations"][-1]["error"] == "year_read_reserved"
-    assert decisions[2]["operations"][0]["tool"] == "get_spans"
-    assert decisions[3]["phase"] == "capture"
-    assert result.usage.corpus_attempts == 9
+    assert all(op["error"] == "source_read_reserved" for op in decisions[1]["operations"])
+    assert decisions[2]["phase"] == decisions[4]["phase"] == "capture"
+    assert decisions[3]["operations"][0]["tool"] == "get_spans"
+    assert result.usage.corpus_attempts == 7
 
 
 def test_amazon_and_alphabet_positive_controls_and_outstanding_verification(corpus, tmp_path):
@@ -578,8 +584,7 @@ def test_stabilized_live_alphabet_batch_and_amazon_capture(corpus, pressure):
     } for cid in (_LIVE_AMAZON[1][0], _LIVE_AMAZON[3][0])]
     # The original Amazon response submitted an empty list. The scripted
     # positive control selects two directly supported atomic observations.
-    followup = [("search_chunks", {"query": "semiconductor supplier dependence", "limit": 1})] * 4
-    amazon = NativeScript([_span_calls(_LIVE_AMAZON), followup,
+    amazon = NativeScript([_span_calls(_LIVE_AMAZON),
                            ("submit_findings", {"findings": amazon_findings}),
                            ("finish_research", {"synthesis": {"cite_refs": ["s1", "s2"]}})])
     root = NativeScript([[_assign(groups["GOOGL"]), _assign(groups["AMZN"])],
@@ -603,9 +608,9 @@ def test_stabilized_live_alphabet_batch_and_amazon_capture(corpus, pressure):
     if pressure:
         assert alphabet["omitted_finding_ids"]
     assert set(amzn["acknowledged_finding_ids"]) == set(amzn["offered_finding_ids"])
-    capture = amazon.requests[2]
-    assert "Capture both years separately" in capture["system"][0]["text"]
-    assert "Acknowledged chunk/span locators by year" in capture["system"][0]["text"]
+    capture = amazon.requests[1]
+    assert capture["toolConfig"]["toolChoice"] == {"tool": {"name": "submit_findings"}}
+    assert all(pair.document_id in capture["system"][0]["text"] for pair in groups["AMZN"].targets)
     results = [block["toolResult"]["content"][0]["json"]["result"]
                for message in capture["messages"] for block in message["content"]
                if "toolResult" in block and block["toolResult"]["content"][0]["json"].get("ok")]
@@ -666,7 +671,7 @@ def test_comparison_retries_long_label_and_preserves_general_assessment(corpus):
         return ("finish_research", {"synthesis": {"cite_refs": ["s1", "s2"], "comparisons": [
             {"risk": label, "relationship": "more_specific", "assessments": assessments},
         ]}})
-    child = NativeScript([reads * 2, reads[0], ("submit_findings", {"findings": drafts}),
+    child = NativeScript([reads * 2, ("submit_findings", {"findings": drafts}), reads[0],
                           finish("Data center risk " * 12), finish("Power and water availability")])
     root = NativeScript([_assign(plan.groups[0]), ("finish_research", {"synthesis": {"cite_refs": ["d1", "d2"]}})])
     runner = _runner(corpus, lambda invocation: BedrockRootClient(child if invocation.depth else root,
@@ -684,7 +689,9 @@ def test_comparison_retries_long_label_and_preserves_general_assessment(corpus):
 def test_one_year_verification_accepts_uncertainty_and_guards_modality(corpus):
     plan = _plan(corpus, ("GOOGL",))
     item = _LIVE_ALPHABET[1]
+    earlier = corpus.read_chunks(plan.groups[0].targets[0].document_id, "item_1a", limit=1).items[0]
     child = NativeScript([*_span_calls(((item[0], item[1]),)),
+                          ("get_spans", {"chunk_id": earlier.chunk_id, "span_ids": ["0:1"]}),
                           ("submit_findings", {"findings": [{
                               "claim": item[2], "analysis_status": "analyzed",
                               "evidence": [{"chunk_id": item[0], "span_id": item[1][0]}],
