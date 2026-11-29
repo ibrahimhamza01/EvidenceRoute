@@ -2,10 +2,10 @@
 
 ## Overview
 
-Standard RAG retrieves SEC filing passages and generates answers
-with citations linked to retrieved chunk IDs.
+Standard RAG retrieves SEC filing passages and generates
+grounded answers with citations linked to original chunk IDs.
 
-Corpus:
+The full-v1 corpus contains:
 - 25 companies
 - Fiscal years 2022–2024
 - 75 Form 10-K filings
@@ -19,26 +19,53 @@ From the repository root:
     source Code/.venv/bin/activate
     export PYTHONPATH=Code/src
 
-## Offline Standard RAG
+## Offline execution
 
-    python Code/scripts/run_standard_rag.py --question "What semiconductor supply chain risks are reported?" --top-k 5 --provider mock
+    python Code/scripts/run_standard_rag.py \
+      --question "What export control risks does NVIDIA disclose?" \
+      --ticker NVDA --year 2024 \
+      --retrieval bm25 --provider mock --top-k 5
 
-Mock mode tests the pipeline and citations without making an LLM API request.
-It does not generate a factual synthesis of SEC evidence.
+Mock mode validates retrieval, citation handling and pipeline
+integration without contacting an LLM service.
 
-## Company Filtering
+## Retrieval methods
 
-    python Code/scripts/run_standard_rag.py --question "What supply chain risks does NVIDIA report?" --ticker NVDA --top-k 5 --provider mock
+Supported methods:
+- bm25: lexical retrieval.
+- hybrid: BM25 and dense retrieval with reciprocal rank fusion.
+- hybrid-rerank: hybrid retrieval followed by cross-encoder reranking.
 
-## Gemini Generation
+Offline hybrid integration:
 
-Set GEMINI_API_KEY in the environment without committing credentials.
+    python Code/scripts/run_standard_rag.py \
+      --question "What export control risks does NVIDIA disclose?" \
+      --retrieval hybrid --embedder hashing --provider mock
 
-    python Code/scripts/run_standard_rag.py --question "What supply chain risks does NVIDIA report?" --ticker NVDA --provider gemini
+The hashing embedder is an integration-testing substitute,
+not a semantic embedding model.
 
-## Python Integration
+Semantic retrieval uses BAAI/bge-small-en-v1.5 by default.
+Indexes are stored locally and excluded from Git.
 
-The reusable function is:
+## Claude Sonnet 4.6
+
+New live research workflows use Claude Sonnet 4.6.
+
+Configure ANTHROPIC_API_KEY in the environment.
+ANTHROPIC_BASE_URL is optional for compatible shared endpoints.
+ANTHROPIC_MODEL defaults to claude-sonnet-4-6.
+
+Never commit API credentials.
+
+    python Code/scripts/run_standard_rag.py \
+      --question "What export control risks does NVIDIA disclose?" \
+      --ticker NVDA --year 2024 \
+      --retrieval bm25 --provider claude
+
+Live requests may incur API charges.
+
+## Python integration
 
     from evidenceroute.research.pipeline import run_standard_rag
 
@@ -50,51 +77,72 @@ The reusable function is:
         filters=filters,
     )
 
-The function returns a ResearchResponse with an answer, citations,
-strategy, and verification status.
+The existing generate_rag_answer interface remains available.
 
-The optional metrics_callback receives RAGMetrics containing
-retrieval latency, generation latency, total latency, request status,
-evidence count, and citation count.
+ResearchResponse preserves answer text, strategy, citations
+and verification status.
 
-## Benchmarking
+## Observability and execution limits
 
-The runner uses the reviewed benchmark merged in Issue #18:
+The CLI reports retrieval and generation latency, request
+status, evidence counts, citation counts, model name,
+available token usage and logical LLM calls.
 
+Default execution limits:
+- 8 logical LLM calls
+- 32,000 reported cumulative tokens
+- 180 seconds execution budget
+- 60 seconds LLM request timeout
+- 2,048 maximum output tokens per request
+- 1 SDK retry
+
+Limits are configurable through CLI arguments.
+
+Token and elapsed-time checks prevent subsequent calls
+after exhaustion; they do not forcibly interrupt active
+operations or guarantee a hard total-token ceiling.
+
+## Reviewed benchmark
+
+The benchmark reuses:
 - data/benchmark/questions.csv
 - data/benchmark/gold_evidence.csv
+- Shared evidence-group evaluation metrics
 
-Retrieval metrics reuse the shared evidence-group evaluation functions.
-Overlapping chunks within one evidence group count as alternative evidence.
+    python Code/scripts/benchmark_standard_rag.py \
+      --split dev --retrieval bm25 --top-k 5 \
+      --output /tmp/rag_dev_results.json
 
-Run the development split:
+Development results using 41 reviewed questions:
 
-    python Code/scripts/benchmark_standard_rag.py --split dev --top-k 5
+| Metric | Result |
+| --- | ---: |
+| Recall@5 | 0.4382 |
+| Precision@5 | 0.1463 |
+| MRR@5 | 0.3707 |
+| Full evidence coverage | 0.3415 |
+| Mean retrieval latency | 134.11 ms |
 
-The runner reports recall, precision, MRR, full evidence coverage,
-and retrieval latency.
+Overlapping gold chunks are treated as alternative evidence
+within the same evidence group.
 
-Only approved, answerable questions with complete verified evidence
-are included. Retrieval metrics do not establish answer correctness.
+These results measure retrieval, not factual answer quality.
 
-## Handoff to Agentic RAG
+## Agentic RAG
 
-Ibrahim can reuse:
-1. The SEC corpus and shared retrieval interfaces.
-2. run_standard_rag() as a baseline workflow.
-3. ResearchResponse for consistent output schemas.
-4. Citation validation and abstention behavior.
-5. RAGMetrics for observability.
-6. The benchmark runner for future comparisons.
+The LangGraph research workflow reuses the corpus, retrieval
+interfaces, citation validation, abstention and execution
+budget components.
 
-Agentic RAG should preserve original SEC chunk IDs and source URLs
-when performing additional retrieval or reasoning steps.
+See [Agentic RAG](agentic-rag.md).
 
-## Known Limitations
+## Validation status and limitations
 
-- BM25 may miss semantically related evidence.
-- Mock responses do not establish factual correctness.
-- Valid citation IDs do not prove that the cited passage supports a claim.
-- Gemini requires API credentials and network access.
-- Claude integration requires confirmed provider configuration.
-- Canonical corpus hashes must be checked independently.
+- BM25 full-corpus integration validated.
+- Hashing-based hybrid integration validated.
+- Claude client validated using mocked SDK responses.
+- Live Claude execution awaits provider credentials.
+- Full semantic indexing and reranking validation remain pending.
+- Valid citation IDs do not establish factual entailment.
+- Local corpus checksum regression failures remain unresolved.
+- Mock responses do not establish answer correctness.

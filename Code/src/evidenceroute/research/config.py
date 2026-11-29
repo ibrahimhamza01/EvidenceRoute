@@ -65,3 +65,17 @@ class StandardRAGConfig(BaseModel):
             tickers=self.tickers,
             fiscal_years=self.fiscal_years,
         )
+
+
+class AgenticRAGConfig(StandardRAGConfig):
+    """Configuration for bounded agentic SEC research."""
+
+    top_k: int = Field(default=5, ge=1, le=20, strict=True)
+
+    max_rounds: int = Field(
+        default=3, ge=1, le=5, strict=True
+    )
+
+    max_tool_calls: int = Field(
+        default=24, ge=1, strict=True
+    )

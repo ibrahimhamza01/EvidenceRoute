@@ -12,7 +12,7 @@ export PYTHONPATH=Code/src
 export SEC_USER_AGENT="EvidenceRoute Academic Research your-real-email@university.edu"
 ```
 
-Use your real contact address for SEC requests. For live Gemini generation, set `GEMINI_API_KEY` and optionally `GEMINI_MODEL` as described in the [Standard RAG guide](docs/standard-rag.md#gemini-configuration). Do not put credentials in source code.
+Use your real contact address for SEC requests. For legacy Issue #5 Gemini generation, set `GEMINI_API_KEY` and optionally `GEMINI_MODEL` as described in the [Standard RAG guide](docs/standard-rag.md#gemini-configuration). Do not put credentials in source code.
 
 ## Download, process and validate
 
@@ -71,7 +71,9 @@ Real-filing regressions require original HTML; corpus integration tests require 
 
 ## Detailed guides
 
-- [Full-corpus Standard RAG — Issue #15](docs/full-corpus-standard-rag.md): CLI, metrics, benchmarking and Agentic RAG handoff.
+- [Agentic RAG — Issue #15](docs/agentic-rag.md): LangGraph planning, SEC tools, research loops, execution budgets and evaluation.
+
+- [Full-corpus Standard RAG — Issue #15](docs/full-corpus-standard-rag.md): CLI, Claude integration, execution budgets and benchmarking.
 
 - [Ingestion](docs/ingestion.md): acquisition, parsing, financial statements, Item 1C, chunking, audits, hashes and S3 integrity.
 - [Hybrid retrieval — Issue #4](docs/retrieval.md): BM25, embeddings, Qdrant, RRF, filtering, reproducible indexes and tests.
@@ -85,3 +87,16 @@ The reviewed full-corpus benchmark (65 questions, 142 evidence passages) is in `
 PYTHONPATH=Code/src python Code/scripts/validate_benchmark.py --benchmark data/benchmark/questions.csv --gold data/benchmark/gold_evidence.csv --processed-dir data/processed/full-v1
 PYTHONPATH=Code/src python Code/scripts/train_routers.py --questions data/benchmark/questions.csv --out-dir Code/results/routing_full --seed 42
 ```
+
+
+## Full-corpus research workflows
+
+New Issue #15 live workflows use Claude Sonnet 4.6.
+
+    python Code/scripts/run_standard_rag.py --question "NVIDIA export risks" --provider mock
+
+    python Code/scripts/run_agentic_rag.py --question "Compare NVIDIA and AMD risks" --provider mock
+
+Configure ANTHROPIC_API_KEY for live Claude execution.
+See the full-corpus Standard RAG and Agentic RAG guides
+for configuration, benchmarks and validation limitations.
