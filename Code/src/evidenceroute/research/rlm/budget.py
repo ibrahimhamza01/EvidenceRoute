@@ -91,6 +91,7 @@ class SharedBudget:
         self.released_child_provider_slots = 0
         self.finding_submission_attempts = 0
         self.initial_delegations_left = self.initial_partitions_left = 0
+        self.initial_optional_partitions_left = 0
         self.protect_initial_reads = self.protect_initial_capture = False
         self.finalization = finalization
         self.active_allocation: ProviderAllocation | None = None
@@ -192,7 +193,7 @@ class SharedBudget:
     @property
     def corpus_slots(self) -> int:
         """Corpus capacity available before the next whole-group assignments."""
-        held = self.initial_partitions_left if self.protect_initial_reads else 0
+        held = self.initial_partitions_left - self.initial_optional_partitions_left if self.protect_initial_reads else 0
         if self.protect_initial_capture:
             held += self.initial_delegations_left
         return max(0, self.limits.max_corpus_attempts - self.corpus_attempts - held)
@@ -204,11 +205,14 @@ class SharedBudget:
         self.corpus_attempts += 1
         self.finding_submission_attempts += finding_submission
 
-    def reserve_child(self, depth: int, partitions: int, *, initial_assignment: bool = False) -> int:
+    def reserve_child(
+        self, depth: int, partitions: int, *, initial_assignment: bool = False, optional_partitions: int = 0,
+    ) -> int:
         self.check_child(depth, partitions, initial_assignment=initial_assignment)
         if initial_assignment:
             self.initial_delegations_left -= 1
             self.initial_partitions_left -= partitions
+            self.initial_optional_partitions_left -= optional_partitions
         self.delegated_invocations += 1
         self.partition_assignments += partitions
         return self.delegated_invocations

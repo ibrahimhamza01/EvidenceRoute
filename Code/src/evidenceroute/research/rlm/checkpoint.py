@@ -98,7 +98,7 @@ def _sum_usage(entries: Iterable[CorpusUsage]) -> CorpusUsage:
 
 
 class ResearchCheckpoint(_CheckpointModel):
-    version: Literal[1, 2, 3, 4]
+    version: Literal[1, 2, 3, 4, 5]
     corpus_identity: Annotated[str, Field(pattern=r"^sha256:[a-f0-9]{64}$")]
     plan: ResearchPlan
     runs: tuple[CheckpointRun, ...] = Field(min_length=1, max_length=MAX_CHECKPOINT_RUNS)
@@ -346,6 +346,9 @@ def save_checkpoint(path: Path | str, checkpoint: ResearchCheckpoint) -> None:
         outcome = {"invocation": {"required_operands"}, "conclusions": True,
                    "withheld_conclusions": True, "acknowledged_local_finding_ids": True}
         exclude["runs"] = {"__all__": {"coverage": {"invocations": {"__all__": outcome}}}}
+    if checkpoint.version < 5:
+        exclude.setdefault("plan", {})["additional_locations"] = True
+        exclude.setdefault("runs", {}).setdefault("__all__", {}).setdefault("coverage", {})["optional_targets"] = True
     if checkpoint.discovery_cache is None:
         exclude["discovery_cache"] = True
     payload = checkpoint.model_dump_json(exclude=exclude).encode("utf-8")

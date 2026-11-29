@@ -87,10 +87,11 @@ class ResearchCoverage:
     missing_requirements: tuple[MissingRequirement, ...]
     invocations: tuple[InvocationOutcome, ...]
     rejected_delegations: tuple[tuple[str, str | None], ...]
+    optional_targets: tuple[SectionTarget, ...] = ()
 
     @property
     def required_target_count(self) -> int:
-        return len(self.targets) + len(self.missing_requirements)
+        return len(self.targets) + len(self.missing_requirements) - len(self.optional_targets)
 
 
 @dataclass
@@ -244,7 +245,7 @@ def aggregate_research_trees(
         visit(trace.invocation, trace)
 
     return ResearchCoverage(_target_coverage(corpus, access, admitted), plan.missing_requirements,
-                            tuple(outcomes), tuple(rejected))
+                            tuple(outcomes), tuple(rejected), plan.optional_targets)
 
 
 def _target_coverage(corpus: CorpusEnvironment, access: dict[SectionTarget, _Access],
@@ -297,4 +298,4 @@ def merge_research_coverage(
             seen.used.update(row.used_finding_ids)
             seen.spans.update(row.delivered_span_ids)
     return ResearchCoverage(_target_coverage(corpus, access, admitted), plan.missing_requirements,
-                            tuple(invocations.values()), tuple(rejected))
+                            tuple(invocations.values()), tuple(rejected), plan.optional_targets)

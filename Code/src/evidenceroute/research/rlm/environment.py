@@ -238,6 +238,11 @@ class CorpusEnvironment:
         page = _page(chunks, offset, limit)
         return Page(tuple(c.model_copy() for c in page.items), page.total, page.next_offset)
 
+    def first_unread_chunk_offset(self, document_id: str, section_id: str, seen: set[str]) -> int | None:
+        """Locate the first unseen chunk in section order without reading text."""
+        return next((offset for offset, chunk in enumerate(self._section_chunks[document_id, section_id])
+                     if chunk.chunk_id not in seen), None)
+
     def search_chunks(
         self, query: str, *, filters: ChunkFilter | None = None,
         offset: int = 0, limit: int = MAX_CHUNK_ROWS,

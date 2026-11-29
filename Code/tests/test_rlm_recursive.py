@@ -31,7 +31,7 @@ QUOTE = "Supply interruptions affect operations."
 
 
 @pytest.fixture
-def snapshot(tmp_path):
+def snapshot(tmp_path, request):
     records, sections, chunks = [], [], []
     for offset, (ticker, year) in enumerate([("NVDA", 2023), ("NVDA", 2024), ("OTHER", 2024)], start=1):
         cik = "0001045810" if ticker == "NVDA" else "0000000002"
@@ -46,11 +46,12 @@ def snapshot(tmp_path):
         records.append(filing.model_dump(mode="json", exclude_none=True))
         selected = [
             Section(document_id=filing.document_id, section_id=section_id, section_name=name,
-                    source_url=filing.source_url, text=f"{QUOTE} There are other risk details.")
+                    source_url=filing.source_url,
+                    text=getattr(request, "param", {}).get((ticker, year, section_id), f"{QUOTE} There are other risk details."))
             for section_id, name in ((RISK, "Risk Factors"), (BUSINESS, "Business"))
         ]
         sections.extend(selected)
-        chunks.extend(chunk_sections(selected, filing, max_chars=40, overlap_chars=0))
+        chunks.extend(chunk_sections(selected, filing, max_chars=160 if hasattr(request, "param") else 40, overlap_chars=0))
     manifest = tmp_path / "filings_manifest.csv"
     with manifest.open("w", newline="", encoding="utf-8") as handle:
         writer = csv.DictWriter(handle, fieldnames=list(records[0]))
@@ -2308,6 +2309,162 @@ def test_investigation_retry_cannot_spend_the_held_capture_attempt(snapshot):
     assert child_trace.steps[2].accepted_finding_refs == ("s1",)
     assert trace.cited_chunk_ids == (chunk.chunk_id,)
     assert trace.shared_budget.provider_attempts == 6
+
+
+@pytest.mark.parametrize("snapshot", [{
+    ("NVDA", 2024, BUSINESS): "We use contract manufacturers to assemble our products.",
+    ("NVDA", 2024, RISK): "We use contract manufacturers to assemble our products.",
+    ("OTHER", 2024, BUSINESS): "We use contract manufacturers when our own capacity is limited.",
+    ("OTHER", 2024, RISK): "We rely on River Works for contract manufacturing during the first quarter.",
+    ("NVDA", 2023, RISK): "We rely on River Works for contract manufacturing with critical components.",
+}], indirect=True)
+@pytest.mark.parametrize("case", ["complement", "empty", "wrong_read", "partition_limit"])
+def test_adaptive_scope_recovers_within_filing_and_keeps_bindings(snapshot, tmp_path, case):
+    from evidenceroute.research.rlm.checkpoint import CheckpointError, create_checkpoint, load_checkpoint, save_checkpoint
+    from evidenceroute.research.rlm.corpus_research import CorpusLimits, execute_corpus_research
+    from evidenceroute.research.rlm.discovery import DiscoverySpec
+    from evidenceroute.research.rlm.planning import ResearchIntent
+    from evidenceroute.research.rlm.synthesis import SourceOperand
+
+    corpus, (outside, left, right) = snapshot
+    question = "How do the two issuers describe contract manufacturing in their FY2024 filings?"
+    # The structured source can also carry a literal reporting period. It must survive expansion.
+    period = None
+    if case == "empty":
+        period = "first quarter"
+        question = f"{question} Include the {period} relationship."
+    intent = ResearchIntent(
+        question=question, company_selection="explicit", companies=("NVDA", "OTHER"), fiscal_years=(2024,),
+        section_ids=(BUSINESS,), objective="review", topic="Contract manufacturing", comprehensive=True,
+        inferred_fields=("section_ids",), scope_notes="Business is a provisional location.",
+        required_operands=(SourceOperand(ticker="NVDA", filing_year=2024, section_id=BUSINESS),
+                           SourceOperand(ticker="OTHER", filing_year=2024, section_id=BUSINESS, period_text=period)),
+    )
+    plan = resolve_research_plan(intent, corpus)
+    alternate = corpus.read_chunks(right, RISK).items[0]
+    recovered = case in {"empty", "complement"}
+    cap = 2 if case == "partition_limit" else 4
+    spec = DiscoverySpec.from_intent(intent, ("contract manufacturers", "contract manufacturing", "River Works"))
+    tools_used = []
+
+    class Investigator(ScriptedModelClient):
+        def next_action(self, question, tools, observation, *, remaining_seconds):
+            if len(tools) == 1 and tools[0]["name"] == "get_spans":
+                properties = tools[0]["input_schema"]["properties"]
+                chunk, = properties["chunk_id"]["enum"]
+                spans = properties["span_ids"]["items"]["enum"]
+                tools_used.append((chunk, spans))
+                if case == "wrong_read":
+                    chunk = corpus.read_chunks(outside, RISK).items[0].chunk_id
+                return tool("get_spans", chunk_id=chunk, span_ids=spans)
+            return super().next_action(question, tools, observation, remaining_seconds=remaining_seconds)
+
+    def factory(invocation):
+        if invocation.depth:
+            doc = invocation.partitions[0].document_id
+            original = corpus.read_chunks(doc, BUSINESS).items[0]
+            draft = _span_draft(original, claim="Contract manufacturers provide manufacturing capacity.")
+            actions = [tool("get_spans", chunk_id=original.chunk_id, span_ids=[draft["evidence"][0]["span_id"]]),
+                       tool("submit_findings", findings=[] if doc == right and case == "empty" else [draft])]
+            if doc == right and recovered:
+                actions.append(tool("submit_findings", findings=[_span_draft(
+                    alternate, claim="The issuer relies on River Works during the first quarter.",
+                )]))
+            return Investigator([*actions, _synthesize()])
+        assignments = [
+            delegate(*(pair for pair in invocation.partitions if pair.document_id == doc)) for doc in (left, right)
+        ]
+        ref = "d3" if case == "complement" else "d2"
+        bindings = [
+            {"ref": "d1", "ticker": "NVDA", "filing_year": 2024, "section_id": BUSINESS},
+            {"ref": ref, "ticker": "OTHER", "filing_year": 2024, "section_id": RISK if recovered else BUSINESS,
+             "period_text": period},
+        ]
+        return ScriptedModelClient([*assignments, {"type": "synthesis", "synthesis": {"conclusions": [{
+            "statement": "Both issuers describe contract manufacturing relationships.",
+            "disposition": "answered", "bindings": bindings,
+        }]}}])
+
+    runner = RecursiveResearch(
+        corpus, factory, local_limits=RootLimits(max_iterations=6, max_tool_calls=6),
+        shared_limits=SharedLimits(max_depth=1, max_delegations=2, max_partitions=cap, max_provider_attempts=16),
+        finalization=FinalizationPolicy(child_provider_attempts=6, finalization_attempts=2),
+    )
+    limits = CorpusLimits(max_batches=1, max_provider_attempts=16, max_reported_tokens=60_000,
+                         max_corpus_attempts=32, max_delegations=2, max_partitions=cap,
+                         deadline_seconds=90.0, max_scan_chunks=48, max_scan_pages=24)
+    result = execute_corpus_research(plan, runner, limits=limits, discovery=spec, _adapt_inferred_scope=True)
+
+    assert result.plan.required_target_count == result.coverage.required_target_count == 2
+    assert result.plan.intent.fiscal_years == (2024,)
+    assert [operand.period_text for operand in result.plan.intent.required_operands] == [None, period]
+    assert all(operand.section_id is None for operand in result.plan.intent.required_operands)
+    assert result.plan.optional_targets == (() if cap == 2 else (SectionTarget(right, RISK),))
+    assert {row.pair.document_id for row in result.scope_probe.sections} == {left, right}
+    assert result.usage.lexical_chunks_scanned <= 48 and result.usage.lexical_pages_read <= 24
+    turns = [step for inv in result.diagnostics for step in inv["decisions"] if step["phase"] == "recovery"]
+    if cap == 2:
+        assert not turns and not tools_used
+    else:
+        turn, = turns
+        assert tools_used[0][0] == alternate.chunk_id
+        reason = "missing_source" if case == "empty" else "complementary_evidence"
+        assert turn["evidence_recovery"]["reason"] == reason
+        assert turn["operations"][0]["error"] == ("evidence_recovery_only" if case == "wrong_read" else None)
+    assert result.answer_disposition == "answered"
+    assert (alternate.chunk_id in {ref.chunk_id for ref in result.answer_citations}) is recovered
+    path = tmp_path / "adaptive.json"
+    checkpoint = create_checkpoint(corpus, result)
+    save_checkpoint(path, checkpoint)
+    reloaded = load_checkpoint(path, corpus)
+    assert reloaded.version == 5 and reloaded.plan == result.plan
+    assert reloaded.publication.answer_citations == result.answer_citations
+    if case == "complement":
+        checkpoint_data = json.loads(path.read_text())
+        checkpoint_data["plan"]["additional_locations"][0]["document_id"] = outside
+        path.write_text(json.dumps(checkpoint_data))
+        with pytest.raises(CheckpointError, match="canonical original scope"):
+            load_checkpoint(path, corpus)
+
+
+def test_empty_capture_with_no_lexical_candidates_recovers_an_unread_chunk_in_the_named_section(snapshot):
+    from evidenceroute.research.rlm.corpus_research import CorpusLimits, execute_corpus_research
+    from evidenceroute.research.rlm.discovery import DiscoverySpec
+    from evidenceroute.research.rlm.planning import ResearchIntent
+
+    corpus, (_, new, _) = snapshot
+    pair = SectionTarget(new, RISK)
+    first, second = corpus.read_chunks(new, RISK).items
+    initial = _span_draft(first)
+    fresh = _span_draft(second, claim="The examined passage provides other risk details.")
+    intent = ResearchIntent(
+        question="What does Item 1A say about risks?", company_selection="explicit", companies=("NVDA",),
+        fiscal_years=(2024,), section_ids=(RISK,), objective="review", topic="Specific risk",
+        comprehensive=False, inferred_fields=(),
+    )
+    plan = resolve_research_plan(intent, corpus)
+    scripts = (
+        [delegate(pair), _synthesize("d1")],
+        [tool("get_spans", chunk_id=first.chunk_id, span_ids=[initial["evidence"][0]["span_id"]]),
+         tool("submit_findings", findings=[]),
+         tool("read_chunks", document_id=new, section_id=RISK, limit=1, offset=1),
+         tool("submit_findings", findings=[fresh]), _synthesize("s1")],
+    )
+    runner = RecursiveResearch(
+        corpus, lambda inv: ScriptedModelClient(scripts[inv.depth]), local_limits=RootLimits(max_iterations=6),
+        shared_limits=SharedLimits(max_depth=1, max_delegations=1, max_partitions=1, max_provider_attempts=10),
+        finalization=FinalizationPolicy(child_provider_attempts=6, finalization_attempts=2),
+    )
+    result = execute_corpus_research(plan, runner, _recover_evidence=True,
+        discovery=DiscoverySpec.from_intent(intent, ("a phrase absent from all excerpts",)),
+        limits=CorpusLimits(max_batches=1, max_provider_attempts=10, max_reported_tokens=60_000,
+                            max_corpus_attempts=32, max_delegations=1, max_partitions=1, deadline_seconds=90.0),
+    )
+    assert not result.scan.sections[0].candidates and result.scope_probe is None
+    assert result.plan.resolved_targets == (pair,) and result.usage.corpus_attempts == 4
+    recovery = next(step for step in result.diagnostics[1]["decisions"] if step["phase"] == "recovery")
+    assert recovery["evidence_recovery"]["offset"] == 1
+    assert result.answer_citations[0].chunk_id == second.chunk_id
 
 
 def test_incremental_submission_retains_valid_items_independently_and_deduplicates(snapshot):

@@ -10,6 +10,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from evidenceroute.research.rlm.adaptive_scope import ScopeProbe, adapt_inferred_scope
 from evidenceroute.research.rlm.budget import BudgetUsage, SharedBudget, SharedLimits
 from evidenceroute.research.rlm.comparison import Comparison, render_comparative_scope, render_comparisons
 from evidenceroute.research.rlm.discovery import CorpusScan, DiscoverySpec, discover_research_plan, scan_research_plan
@@ -114,6 +115,7 @@ class CorpusResearchResult:
     answer_disposition: AnswerDisposition | None = None
     published_conclusions: tuple[PublishedConclusion, ...] = ()
     response: ResearchResponse | None = None
+    scope_probe: ScopeProbe | None = None
 
     @property
     def group_counts(self) -> dict[str, int]:
@@ -214,6 +216,8 @@ def _diagnostics(node: ExecutionTrace, detailed: bool) -> dict:
         if detailed:
             decision.update(model_seconds=step.model_seconds, requested_tool_count=step.provider_tool_request_count,
                             offered_tool_names=step.offered_tool_names)
+        if step.evidence_recovery is not None:
+            decision["evidence_recovery"] = asdict(step.evidence_recovery)
         if step.finding_validation and not step.operations:
             decision["finding_validation"] = [asdict(issue) for issue in step.finding_validation]
         decisions.append(decision)
@@ -244,6 +248,7 @@ def execute_corpus_research(
     scan_terms: tuple[str, ...] | None = None, root_guidance: str | None = None,
     detailed_trace: bool = False, discovery: DiscoverySpec | None = None, _deadline: float | None = None,
     _target_companies: tuple[str, ...] | None = None, _cached_scan: CorpusScan | None = None,
+    _adapt_inferred_scope: bool = False, _recover_evidence: bool = False,
 ) -> CorpusResearchResult:
     """Run a resolved plan, settling one bounded tree before admitting the next."""
     if runner.comparison_scan is not None or runner.discovery_scan is not None:
@@ -260,6 +265,26 @@ def execute_corpus_research(
     if _deadline is not None:
         deadline = min(deadline, _deadline)
     run_id = uuid4().hex
+    scan_deadline = min(deadline, started + limits.scan_deadline_seconds)
+    scan_pages = limits.max_scan_pages if limits.max_scan_pages is not None else limits.max_scan_chunks
+    scope_probe = None
+    scope_seeds = {}
+    if _adapt_inferred_scope and review_discovery and _target_companies is None:
+        def assignments(schedule):
+            return {group.ticker: index for index, groups in enumerate(schedule) for group in groups}
+
+        def fits(primary: ResearchPlan, candidate: ResearchPlan) -> bool:
+            if len(candidate.resolved_targets) > limits.max_partitions:
+                return False
+            baseline, _ = _schedule(primary, runner, max_groups)
+            proposed, _ = _schedule(candidate, runner, max_groups)
+            new_batches = assignments(proposed)
+            return all(new_batches.get(ticker) == index for ticker, index in assignments(baseline).items())
+
+        plan, scope_probe, scope_seeds = adapt_inferred_scope(
+            plan, runner.corpus, discovery, max_chunks=limits.max_scan_chunks // 4,
+            max_pages=scan_pages // 4, deadline=scan_deadline, clock=clock, fits=fits,
+        )
     work_plan = plan
     if _target_companies is not None:
         selected_companies = set(_target_companies)
@@ -272,7 +297,10 @@ def execute_corpus_research(
     pending.update(dict.fromkeys(set(plan.requested_companies) - set(work_plan.requested_companies), "not_selected"))
     scheduled = {group.ticker: number for number, groups in enumerate(schedule, 1) for group in groups}
     scan = None
-    remaining_seconds = deadline - clock()
+    remaining_scan_seconds = (scan_deadline - clock() if scope_probe
+                              else min(limits.scan_deadline_seconds, deadline - clock()))
+    probe_pages = scope_probe.pages if scope_probe else 0
+    probe_chunks = scope_probe.chunks if scope_probe else 0
 
     def tree_limits(groups: tuple[CompanyPartition, ...]) -> SharedLimits:
         if comparative and runner.comparative_capture:
@@ -289,9 +317,9 @@ def execute_corpus_research(
     reused_scan = scan_allowed and _cached_scan is not None
     if reused_scan:
         scan = _cached_scan
-    elif scan_allowed and (comparative or review_discovery) and remaining_seconds > 0:
-        options = dict(max_chunks=limits.max_scan_chunks, max_pages=limits.max_scan_pages,
-                       deadline_seconds=min(limits.scan_deadline_seconds, remaining_seconds), clock=clock)
+    elif scan_allowed and (comparative or review_discovery) and remaining_scan_seconds > 0:
+        options = dict(max_chunks=limits.max_scan_chunks - probe_chunks,
+                       max_pages=scan_pages - probe_pages, deadline_seconds=remaining_scan_seconds, clock=clock)
         if discovery is not None:
             scan = discover_research_plan(runner.corpus, work_plan, discovery, **options)
         else:
@@ -302,6 +330,11 @@ def execute_corpus_research(
             runner.comparison_scan = scan
         else:
             runner.discovery_scan = scan
+    if review_discovery and (_recover_evidence or plan.additional_locations is not None):
+        if scan is None:
+            runner = copy(runner)
+        runner._evidence_plan = plan
+        runner._scope_seeds = scope_seeds
 
     if comparative and runner.comparative_capture and scan is not None:
         rank: dict[str, list[int]] = {}
@@ -420,9 +453,12 @@ def execute_corpus_research(
                         estimates.append(attempt.estimated_tokens)
     usage = CorpusUsage(**used, attempts_with_missing_usage=sum(b.usage.attempts_with_missing_usage for b in batches),
                         estimated_tokens=sum(estimates), attempts_with_missing_estimate=used["provider_attempts"] - len(estimates),
-                        lexical_pages_read=scan.pages_read if scan and not reused_scan else 0,
-                        lexical_metadata_reads=scan.metadata_reads if scan and not reused_scan else 0,
-                        lexical_chunks_scanned=sum(row.scanned_chunks for row in scan.sections) if scan and not reused_scan else 0,
+                        lexical_pages_read=probe_pages + (scan.pages_read if scan and not reused_scan else 0),
+                        lexical_metadata_reads=(scope_probe.metadata_reads if scope_probe else 0)
+                        + (scan.metadata_reads if scan and not reused_scan else 0),
+                        lexical_chunks_scanned=probe_chunks + (
+                            sum(row.scanned_chunks for row in scan.sections) if scan and not reused_scan else 0
+                        ),
                         finding_submission_attempts=sum(b.usage.finding_submission_attempts for b in batches),
                         accepted_submissions=accepted_submissions, rejected_submission_records=rejected_submissions,
                         unused_capture_reservations=unused_reservations, elapsed_seconds=clock() - started)
@@ -479,4 +515,4 @@ def execute_corpus_research(
                                 tuple(diagnostics), stop,
                                 "finished" if finished else "incomplete", "incomplete" if incomplete else "unverified",
                                 answer, compact_comparative, answer_citations, publication_state, disposition, published,
-                                response)
+                                response, scope_probe)

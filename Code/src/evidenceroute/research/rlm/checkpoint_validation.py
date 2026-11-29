@@ -25,10 +25,12 @@ from evidenceroute.schemas import Chunk
 if TYPE_CHECKING:
     from evidenceroute.research.rlm.checkpoint import CheckpointRun, ResearchCheckpoint
 
-CHECKPOINT_VERSIONS = (1, 2, 3, 4)
+CHECKPOINT_VERSIONS = (1, 2, 3, 4, 5)
 
 
 def checkpoint_version(plan: ResearchPlan, runs: tuple[CheckpointRun, ...], verified: bool = False) -> int:
+    if plan.additional_locations is not None:
+        return 5
     if plan.intent.required_operands or any(
         node.conclusions or node.withheld_conclusions for run in runs for node in run.coverage.invocations
     ):
@@ -151,7 +153,8 @@ def _validate_coverage(
 ) -> tuple[dict[str, InvocationOutcome], dict[str, Finding]]:
     coverage = run.coverage
     _require(tuple(row.pair for row in coverage.targets) == plan.resolved_targets
-             and coverage.missing_requirements == plan.missing_requirements,
+             and coverage.missing_requirements == plan.missing_requirements
+             and coverage.optional_targets == plan.optional_targets,
              "Checkpoint coverage differs from the original plan denominator.")
     nodes = {node.invocation.invocation_id: node for node in coverage.invocations}
     _require(len(nodes) == len(coverage.invocations), "Checkpoint contains duplicate invocation IDs.")
@@ -368,7 +371,7 @@ def _validate_assignments(run: CheckpointRun, plan: ResearchPlan,
                         and node.delegation_status in {"finished", "incomplete"}
                         and (not (node.findings or node.forwarded_findings) or node.findings_acknowledged_by_parent)]
         status = ("completed" if first.stop_reason == "finished" else "failed") if first else "unassigned"
-        rows = [targets[pair] for pair in tick_scope]
+        rows = [targets[pair] for pair in tick_scope if pair not in run.coverage.optional_targets]
         failed = {entry for row in rows for entry in row.failed_invocation_ids}
         access_status = ("complete" if rows and all(row.status == "complete" for row in rows)
                          else "partial" if any(row.status != "none" for row in rows) else "none")
@@ -389,7 +392,7 @@ def _validate_assignments(run: CheckpointRun, plan: ResearchPlan,
     expected = "finished" if run.batches and all(group.pending_reason is None for group in run.groups) else "incomplete"
     _require(run.execution_status == expected and (
         run.research_status == "incomplete" or expected == "finished"
-        and all(row.status == "complete" for row in run.coverage.targets)),
+        and all(row.status == "complete" for row in run.coverage.targets if row.pair not in run.coverage.optional_targets)),
         "Checkpoint marks incomplete coverage or execution as complete.")
 
 
@@ -402,7 +405,11 @@ def validate_checkpoint(checkpoint: ResearchCheckpoint, corpus: CorpusEnvironmen
              "Checkpoint version does not match its research or verification history.")
     _require(checkpoint.corpus_identity == corpus.snapshot_identity, "Checkpoint corpus identity does not match the loaded snapshot.")
     plan = checkpoint.plan
-    _require(plan == resolve_research_plan(plan.intent, corpus), "Checkpoint plan differs from its canonical original scope.")
+    try:
+        canonical_plan = resolve_research_plan(plan.intent, corpus, additional_locations=plan.additional_locations)
+    except ValueError as exc:
+        raise CheckpointError("Checkpoint plan differs from its canonical original scope.") from exc
+    _require(plan == canonical_plan, "Checkpoint plan differs from its canonical original scope.")
     _require(not (checkpoint.discovery and checkpoint.scan_terms), "Checkpoint has conflicting discovery policies.")
     if checkpoint.scan_terms or checkpoint.discovery and plan.intent.objective == "year_over_year":
         _require(plan.intent.objective == "year_over_year" and len(set(plan.intent.fiscal_years)) == 2,

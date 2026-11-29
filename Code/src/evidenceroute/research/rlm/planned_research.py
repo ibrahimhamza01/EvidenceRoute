@@ -166,6 +166,7 @@ def execute_research_plan(
 
     coverage = aggregate_research_coverage(runner.corpus, plan, trace)
     by_pair = {target.pair: target for target in coverage.targets}
+    optional = set(coverage.optional_targets)
     root_delegations = {}
     for outcome in coverage.invocations:
         if trace is not None and outcome.invocation.parent_id == trace.invocation.invocation_id:
@@ -190,7 +191,7 @@ def execute_research_plan(
             assignment_status = "unassigned"
         else:
             assignment_status = "completed" if first.stop_reason == "finished" else "failed"
-        targets = [by_pair[pair] for pair in pairs]
+        targets = [by_pair[pair] for pair in pairs if pair not in optional]
         status = "none"
         if targets and all(target.status == "complete" for target in targets) and ticker not in unresolved:
             status = "complete"

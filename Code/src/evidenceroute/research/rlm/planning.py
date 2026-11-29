@@ -114,14 +114,29 @@ class ResearchPlan:
     requested_companies: tuple[str, ...]
     groups: tuple[CompanyPartition, ...]
     missing_requirements: tuple[MissingRequirement, ...]
+    additional_locations: tuple[SectionTarget, ...] | None = None
 
     @property
     def resolved_targets(self) -> tuple[SectionTarget, ...]:
         return tuple(target for group in self.groups for target in group.targets)
 
     @property
+    def required_targets(self) -> tuple[SectionTarget, ...]:
+        if self.additional_locations is None:
+            return self.resolved_targets
+        primary = {}
+        for target in self.resolved_targets:
+            primary.setdefault(target.document_id, target)
+        return tuple(primary.values())
+
+    @property
+    def optional_targets(self) -> tuple[SectionTarget, ...]:
+        required = set(self.required_targets)
+        return tuple(target for target in self.resolved_targets if target not in required)
+
+    @property
     def required_target_count(self) -> int:
-        return len(self.resolved_targets) + len(self.missing_requirements)
+        return len(self.required_targets) + len(self.missing_requirements)
 
     def delegation_shortfalls(self, limits: SharedLimits) -> tuple[str, ...]:
         """Check structural limits for one child per resolved group in one run."""
@@ -155,7 +170,10 @@ def _name_key(name: str) -> str:
     return " ".join(name.casefold().split())
 
 
-def resolve_research_plan(intent: ResearchIntent, corpus: CorpusEnvironment) -> ResearchPlan:
+def resolve_research_plan(
+    intent: ResearchIntent, corpus: CorpusEnvironment, *,
+    additional_locations: tuple[SectionTarget, ...] | None = None,
+) -> ResearchPlan:
     """Resolve required company/year/section slots against the snapshot inventory."""
     by_company_year: dict[tuple[str, int], list[Filing]] = defaultdict(list)
     tickers: dict[str, set[str]] = defaultdict(set)
@@ -167,9 +185,17 @@ def resolve_research_plan(intent: ResearchIntent, corpus: CorpusEnvironment) -> 
 
     years = sorted(set(intent.fiscal_years))
     inferred_sections = intent.objective == "review" and "section_ids" in intent.inferred_fields
+    adaptive = additional_locations is not None
+    if adaptive and (not inferred_sections or any(operand.section_id is not None for operand in intent.required_operands)):
+        raise ValueError("Adaptive locations require inferred review sections and filing-level operands.")
+    alternate = {pair.document_id: pair.section_id for pair in additional_locations or ()}
+    if additional_locations and len(alternate) != len(additional_locations):
+        raise ValueError("Use at most one additional location per filing.")
+    accepted: list[SectionTarget] = []
     section_ids = list(dict.fromkeys(section.lower() for section in intent.section_ids))
     if not inferred_sections:
         section_ids.sort()
+    missing_sections = section_ids[:1] if adaptive else section_ids
     selected = set()
     missing = []
     unresolved = set()
@@ -185,7 +211,7 @@ def resolve_research_plan(intent: ResearchIntent, corpus: CorpusEnvironment) -> 
             unresolved.add(selector)
             reason = "ambiguous_company" if candidates else "unknown_company"
             missing.extend(MissingRequirement(selector, year, section, reason, candidate_tickers=candidates)
-                           for year in years for section in section_ids)
+                           for year in years for section in missing_sections)
 
     groups = []
     for ticker in sorted(selected):
@@ -196,21 +222,34 @@ def resolve_research_plan(intent: ResearchIntent, corpus: CorpusEnvironment) -> 
                 reason = "ambiguous_filing" if filings else "missing_filing"
                 document_ids = tuple(sorted(filing.document_id for filing in filings))
                 missing.extend(MissingRequirement(ticker, year, section, reason, document_ids=document_ids)
-                               for section in section_ids)
+                               for section in missing_sections)
                 continue
             document_id = filings[0].document_id
             available = {section.section_id for section in _items(
                 lambda **page: corpus.list_sections(document_id, **page)
             )}
+            other = alternate.get(document_id)
+            if other is not None:
+                if other not in available or other in section_ids:
+                    raise ValueError("An additional location must be a distinct section in the requested filing.")
+                accepted.append(SectionTarget(document_id, other))
             for section in section_ids:
                 if section in available:
                     targets.append(SectionTarget(document_id, section))
+                elif adaptive:
+                    if section == section_ids[0] and other is None and not available.intersection(section_ids):
+                        missing.append(MissingRequirement(ticker, year, section, "missing_section", document_ids=(document_id,)))
                 elif (not inferred_sections or not available.intersection(section_ids)
                       or any((operand.ticker, operand.filing_year, operand.section_id) == (ticker, year, section)
                              for operand in intent.required_operands)):
                     missing.append(MissingRequirement(ticker, year, section, "missing_section",
                                                       document_ids=(document_id,)))
+            if other is not None:
+                targets.append(accepted[-1])
         groups.append(CompanyPartition(ticker, intent.question, tuple(targets)))
 
+    if set(accepted) != set(additional_locations or ()):
+        raise ValueError("An additional location lies outside the resolved filing scope.")
     missing.sort(key=lambda entry: (entry.company, entry.fiscal_year, entry.section_id))
-    return ResearchPlan(intent, tuple(sorted(selected | unresolved)), tuple(groups), tuple(missing))
+    return ResearchPlan(intent, tuple(sorted(selected | unresolved)), tuple(groups), tuple(missing),
+                        tuple(accepted) if adaptive else None)

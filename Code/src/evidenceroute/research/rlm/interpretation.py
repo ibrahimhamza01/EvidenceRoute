@@ -291,6 +291,7 @@ class InterpretationOutcome:
     explanation: str | None = None
     intent: ResearchIntent | None = None
     discovery: DiscoverySpec | None = None
+    section_selection: Literal["explicit", "risk_factors_default", "inferred"] | None = None
 
 
 class InterpretationBudget(EstimatedTokenBudget):
@@ -696,4 +697,5 @@ class BedrockIntentInterpreter(BedrockRootClient):
                     ValidationIssue("discovery_phrases", "discovery_phrase", "non_lexical_phrase")
                 ) from None
             raise _InvalidInterpretation(ValidationIssue("discovery_phrases", "discovery_phrase", "invalid_value")) from None
-        return InterpretationOutcome("ready", "interpreted", intent=intent, discovery=spec)
+        return InterpretationOutcome("ready", "interpreted", intent=intent, discovery=spec,
+                                     section_selection=requirements.section_selection)

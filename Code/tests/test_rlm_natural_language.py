@@ -202,6 +202,7 @@ def test_explicit_multiple_sections_are_preserved(corpus):
                   question="What foreign exchange risks did Apple disclose in FY2024 Items 7 and 8?")
     assert result.plan.intent.section_ids == ("item_7", "item_8")
     assert result.plan.intent.inferred_fields == () and result.plan.intent.scope_notes is None
+    assert result.research.scope_probe is None and result.plan.optional_targets == ()
     assert {target.section_id for target in result.plan.resolved_targets} == {"item_7", "item_8"}
     assert result.plan.missing_requirements == ()
 
@@ -881,7 +882,7 @@ def test_single_source_response_uses_the_shared_contract(corpus):
 
 
 @pytest.mark.parametrize("cap", [2, 4])
-def test_inferred_sections_are_alternatives_within_the_partition_allowance(corpus, cap):
+def test_redundant_inferred_sections_do_not_spend_spare_partitions(corpus, cap):
     data = _comparison(
         companies=["AAPL"], fiscal_years=[2023, 2024], section_selection="inferred",
         section_ids=["item_7", "item_8"], topic="Net sales", phrases=["net sales"],
@@ -893,11 +894,11 @@ def test_inferred_sections_are_alternatives_within_the_partition_allowance(corpu
         research_factory=_scripted_factory(corpus, [], statement="Both filings discuss net sales."),
         question="How did Apple discuss net sales in its FY2023 and FY2024 filings?",
     )
-    assert result.plan.intent.section_ids == (("item_7",) if cap == 2 else ("item_7", "item_8"))
+    assert result.plan.intent.section_ids == ("item_7",)
     assert result.interpretation.outcome.intent.section_ids == ("item_7", "item_8")
     assert {op.section_id for op in result.plan.intent.required_operands} == {None}
     assert result.research.answer_disposition == "answered"
-    assert result.usage.partition_assignments == cap
+    assert result.plan.optional_targets == () and result.usage.partition_assignments == 2
 
 
 def test_non_ai_cross_year_comparison_uses_the_generic_executor(corpus):

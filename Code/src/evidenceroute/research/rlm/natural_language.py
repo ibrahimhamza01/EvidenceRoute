@@ -57,39 +57,6 @@ class QuestionResearchResult:
                                 verification_status="not_checked")
 
 
-def _fit_inferred_sections(plan: ResearchPlan, runner: RecursiveResearch, limits: CorpusLimits,
-                           max_groups: int) -> ResearchPlan:
-    """Drop lower-priority section alternatives when needed to keep each filing in scope."""
-    intent = plan.intent
-    if intent.objective != "review" or "section_ids" not in intent.inferred_fields or len(intent.section_ids) < 2:
-        return plan
-    cap = min(limits.max_partitions, runner.shared_limits.max_partitions)
-    together = bool(intent.required_operands) and len(plan.groups) <= max_groups
-    section_ids = set(intent.section_ids)
-    required = {operand.section_id for operand in intent.required_operands}
-    original_documents = {pair.document_id for pair in plan.resolved_targets}
-
-    def fits() -> bool:
-        sizes = [sum(pair.section_id in section_ids for pair in group.targets) for group in plan.groups]
-        return (sum(sizes) if together else max(sizes, default=0)) <= cap
-
-    for section in reversed(intent.section_ids):
-        if fits():
-            break
-        if section not in required and {
-            pair.document_id for pair in plan.resolved_targets if pair.section_id in section_ids - {section}
-        } == original_documents:
-            section_ids.remove(section)
-    omitted = [section for section in intent.section_ids if section not in section_ids]
-    if not omitted or not section_ids:
-        return plan
-    bounded = intent.model_copy(update={
-        "section_ids": tuple(section for section in intent.section_ids if section in section_ids),
-        "scope_notes": f"{intent.scope_notes} Alternate sections outside the partition allowance: {', '.join(omitted)}.",
-    })
-    return resolve_research_plan(bounded, runner.corpus)
-
-
 def generate_rlm_answer(
     question: str, runner: RecursiveResearch, *, limits: CorpusLimits,
     interpretation_limits: InterpretationLimits | None = None,
@@ -137,8 +104,7 @@ def research_question(
         outcome = interpreter.interpret(question, runner.corpus, budget=budget, limits=caps)
         if outcome.intent is not None:
             try:
-                resolved = resolve_research_plan(outcome.intent, runner.corpus)
-                plan = _fit_inferred_sections(resolved, runner, limits, max_groups)
+                plan = resolve_research_plan(outcome.intent, runner.corpus)
             except Exception:
                 raise ClaudeModelError("plan_resolution_failed") from None
         if clock() >= budget.deadline:
@@ -175,7 +141,8 @@ def research_question(
         scoped_runner.child_guidance = "\n".join(filter(None, (runner.child_guidance, child_extra)))
         root_guidance = (
             "Requested fiscal years " + ", ".join(map(str, sorted(set(plan.intent.fiscal_years)))) + ". "
-            "Requested filing sections " + ", ".join(sorted(set(plan.intent.section_ids))) + ". "
+            + ("Suggested filing sections " if outcome.section_selection == "inferred" else "Requested filing sections ")
+            + ", ".join(plan.intent.section_ids[:1] if outcome.section_selection == "inferred" else plan.intent.section_ids) + ". "
             + ("The question requires every requested source. Unread section text does not by itself make supported evidence insufficient."
                if plan.intent.comprehensive else "The question requests a bounded, evidence-based answer.")
         )
@@ -197,7 +164,9 @@ def research_question(
         result = execute_corpus_research(
             plan, scoped_runner, limits=remaining, max_groups=max_groups, discovery=outcome.discovery,
             root_guidance=root_guidance, detailed_trace=detailed_trace, _deadline=deadline,
+            _adapt_inferred_scope=outcome.section_selection == "inferred", _recover_evidence=True,
         )
+        plan = result.plan
     research_usage = result.usage if result else CorpusUsage(
         provider_attempts=0, reported_tokens=0, attempts_with_missing_usage=0,
         estimated_tokens=0, attempts_with_missing_estimate=0, corpus_attempts=0, delegated_invocations=0,

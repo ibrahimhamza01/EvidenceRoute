@@ -19,7 +19,9 @@ Python pages through the filing and section metadata without search. Company sel
 
 Each company group keeps its resolved fiscal years and the original question together. The [live semantic review](#reading-the-report) shows why that matters. Independently choosing excerpts for each year can make different topics look like a change in disclosure. A shared group lets the analyst check the same risk in each filing. Even matched excerpts need adequate coverage before making an absence claim.
 
-The plan stays host-side. `execute_research_plan` validates provider reservations and admits whole groups in ticker order within the group, shared, and root limits. Unresolved groups and groups outside those limits retain a pending reason. Comprehensive plans default to delegation-first execution. Admission reserves enough root decisions for one assignment per group and enough shared delegation and partition slots for every admitted group. The full plan remains the reporting denominator. Provider, token, and time limits can still stop execution after admission.
+The plan stays host-side. `execute_research_plan` validates provider reservations and admits whole groups in ticker order within the group, shared, and root limits. Unresolved groups and groups outside those limits retain a pending reason. Comprehensive plans default to delegation-first execution. Admission reserves enough root decisions for one assignment per group and enough shared delegation and partition slots for every admitted group. The required scope remains the reporting denominator. Provider, token, and time limits can still stop execution after admission.
+
+For an inferred generic review, [adaptive scope](#reliability-phase-2--adaptive-scope-and-evidence-recovery) keeps a filing-level requirement and can authorize an additional evidence location. Bounded indexed probes guide that decision before the selected locations enter ordinary discovery.
 
 ### Bounded recursive execution
 
@@ -1490,7 +1492,28 @@ Each valid finding is retained as soon as it passes the existing scope and span 
 
 The scripted comparative replay requests capture on the first turn after its initial evidence batch. It tests an abstention with no extra capture and a second opportunity when different excerpts arrive. Mocked Converse tests exercise malformed submissions, an exhausted child finish, sibling corpus reservations, and parent selection of the retained evidence. Run them with `PYTHONPATH=Code/src python -m pytest -q Code/tests/test_rlm*.py`. The acceptance checkpoints can also be replayed offline with `Code/examples/run_rlm_experiment.py replay`.
 
-Capture needs usable source text and remaining decision, tool, token, and time allowances. A protected read can fail or turn up irrelevant text. The model can still abstain or misinterpret an excerpt, and provenance checks establish source and wording. The saved live reports were inspected offline. Post-change live answer quality, token usage and latency remain unmeasured.
+Capture needs usable source text and remaining decision, tool, token, and time allowances. A protected read can fail or turn up irrelevant text. The model can still abstain or misinterpret an excerpt, and provenance checks establish source and wording.
+
+### Phase 1 live results at `7f616df`
+
+The two acceptance reports under `.rlm-runs/acceptance-7f616df/` are single Bedrock Claude Sonnet 4.5 trials on full-v1. Usage below includes interpretation for q042. Assessments are model-reported.
+
+| Run | Attempts | Reported tokens | Elapsed | Evidence outcome |
+| --- | ---: | ---: | ---: | --- |
+| `comparative-amd` | 10 | 55,470 | 27.07 s | Two capture turns retained one finding per fiscal year. The root cited both power and water constraint passages. The child assessed the mechanism as shared across the years, with AI specificity unresolved. |
+| `q042` | 13 | 69,506 | 42.00 s | Two capture turns retained six intermediate findings across the two investigators. Both children finished. The root published an unverified comparison and four answer citations. The comparison covered NVIDIA's fabless strategy and Intel's selective use of external foundries. Both assignments were confined to Item 1, so Intel's Item 1A disclosure of TSMC dependence was outside the authorized scope. |
+
+## Reliability phase 2 — adaptive scope and evidence recovery
+
+The q042 report exposed a scope failure. The model's inferred Item 1 was treated as both the search location and the binding constraint. The host now treats an inferred section as a starting location. A conclusion still needs a finding from every required filing or explicitly named section, with any literal reporting-period anchor present in the bound quote.
+
+For generic questions with inferred sections, Python uses the existing BM25 index to request a small result page from the first suggested section and another from the remaining indexed locations in each resolved filing. Other suggested sections are candidates in that second probe. An alternative needs a comparable relevance score and additional discovery-phrase coverage. At most one extra section per filing can be admitted when the partition allowance and existing group assignments can accommodate it. One further indexed page can refine the selected alternative's span hints. Probes use up to one quarter of the existing lexical chunk and page allowances and share the scan deadline with ordinary discovery. The report's `scope_probe` records relevance, new phrases, decisions, and probe usage. Coverage reports identify which locations are optional. The required denominator counts one filing for inferred scope and each named section for explicit scope.
+
+A protected investigator can use one host-selected recovery read when the existing allowance can also fit capture. The host prioritizes sources that lack a topical finding matching the requested filing, section, and literal period. If those sources have findings, it can retrieve from an authorized complementary section with additional lexical evidence. Recovery requests exact chunk and span IDs, or one unread chunk from an authorized section when lexical candidates are exhausted. The controller checks the arguments before dispatch. The ensuing capture uses the existing acknowledged-evidence checks and immediately retains any valid finding. The report records the recovery reason and locator.
+
+The saved q042 interpretation replayed through mocked Converse with its recorded limits. Five probe pages returned 40 chunks and selected Intel Item 1A as the sole additional location. The recovery turn delivered Intel's TSMC manufacturing passage from chunk `1a2e74118ced76be22cc80ab`, and the root bound it alongside NVIDIA Item 1 evidence. The resulting version 5 checkpoint round-tripped. Earlier checkpoint versions still replay their recorded scope and evidence. The specialized two-year comparison uses its established scope and capture policy.
+
+Run the offline checks with `PYTHONPATH=Code/src python -m pytest -q Code/tests/test_rlm*.py`. The cases cover explicit scope, partition and scan allowances, complementary reads, empty capture recovery, out-of-scope requests, and exact checkpoint replay. Bounded lexical probes can miss paraphrases or passages below the indexed page. Recovery can end with an evidence gap when time, tools, provider capacity, or usable text run out. Phase 2 live performance and answer quality remain unmeasured.
 
 ## Ongoing engineering record
 

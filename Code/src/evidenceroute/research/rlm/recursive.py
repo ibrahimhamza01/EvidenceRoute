@@ -17,12 +17,13 @@ from evidenceroute.research.rlm.comparison import (
     CompactAssessment, CompactComparisonDraft, Comparison, _has_ai_context, render_comparisons,
     ranked_cross_year_pairs, resolve_comparison, resolve_reference_comparison,
 )
-from evidenceroute.research.rlm.discovery import CandidatePageRequest, CorpusScan, _section_query_terms
+from evidenceroute.research.rlm.discovery import Candidate, CandidatePageRequest, CorpusScan, _section_query_terms
 from evidenceroute.research.rlm.controller import (
     ExecutionTrace, RootController, RootLimits, RootModelClient, ToolTrace, _FinishAction, _ReferenceSynthesis,
 )
 from evidenceroute.research.rlm.coverage import CoverageReport, ResearchScope, SectionTarget
 from evidenceroute.research.rlm.environment import CorpusEnvironment
+from evidenceroute.research.rlm.evidence_recovery import RecoveryRead, choose_recovery
 from evidenceroute.research.rlm.findings import (
     MAX_FINDINGS, MAX_FINDINGS_PER_SUBMISSION, AnalysisStatus, EvidenceDraft, Finding, FindingDraft, FindingEvidence,
     FindingValidationError, FindingValidationIssue, PartitionCoverage, SpanEvidenceDraft, SpanFindingDraft,
@@ -30,6 +31,7 @@ from evidenceroute.research.rlm.findings import (
     render_findings, unsupported_assertion,
 )
 from evidenceroute.research.rlm.synthesis import Conclusion, SourceOperand, render_conclusion, resolve_conclusions
+from evidenceroute.research.rlm.planning import ResearchPlan
 from evidenceroute.research.rlm.scoped import ScopedCorpus
 from evidenceroute.research.rlm.spans import passage_spans
 from evidenceroute.research.rlm.tools import (
@@ -115,6 +117,8 @@ class RecursiveResearch:
         self.child_guidance = child_guidance
         self.comparison_scan = comparison_scan
         self.discovery_scan = discovery_scan
+        self._evidence_plan: ResearchPlan | None = None
+        self._scope_seeds: dict[SectionTarget, tuple[Candidate, ...]] = {}
         self._prior_findings: tuple[Finding, ...] = ()
         if max_root_reinvestigation_calls is not None and (
             type(max_root_reinvestigation_calls) is not int or max_root_reinvestigation_calls < 0
@@ -156,12 +160,15 @@ class RecursiveResearch:
                 raise ValueError("Initial groups must fit the shared delegation and depth limits.")
             budget.initial_delegations_left = len(groups)
             budget.initial_partitions_left = len(partitions)
+            if self._evidence_plan is not None:
+                budget.initial_optional_partitions_left = len(set(self._evidence_plan.optional_targets).intersection(partitions))
+            required_reads = len(partitions) - budget.initial_optional_partitions_left
             if budget.finalization is not None and (
                 (self.comparative_capture and self.comparison_scan is not None)
-                or (self.discovery_scan is not None and self.comparison_scan is None)
+                or ((self.discovery_scan is not None or self._evidence_plan is not None) and self.comparison_scan is None)
             ):
-                budget.protect_initial_reads = budget.limits.max_corpus_attempts >= len(partitions)
-                budget.protect_initial_capture = budget.limits.max_corpus_attempts >= len(partitions) + len(groups)
+                budget.protect_initial_reads = budget.limits.max_corpus_attempts >= required_reads
+                budget.protect_initial_capture = budget.limits.max_corpus_attempts >= required_reads + len(groups)
         invocation = Invocation(run_id or uuid4().hex, f"{_id_prefix}root", None, 0, question, None, partitions, required_operands)
         return self._invoke(invocation, budget, [], budget.deadline, groups)
 
@@ -232,6 +239,9 @@ class RecursiveResearch:
                 prompt += "\nInvestigation guidance: " + "\n".join(lines)
         if partitions is not None:
             prompt += "\nAuthorized partitions: " + observation_json([vars(pair) for pair in partitions])
+        if session.optional_targets:
+            optional = [pair for pair in partitions if pair in session.optional_targets]
+            prompt += "\nOptional evidence locations in the assigned filings: " + observation_json(optional)
         if self.discovery_scan is not None and not session.delegation_first:
             shortlist = self.discovery_scan.shortlist(partitions or (), include_identity=False)
             prompt += (
@@ -323,12 +333,16 @@ class RecursiveSession:
         self.compact_comparative = runner.comparative_capture and runner.comparison_scan is not None
         self.capture_reserved = (bool(authorized) and invocation.depth > 0 and budget.active_allocation is not None
                                  and (self.compact_comparative or self.compact_generic_reads))
-        self.untried_sources = authorized if self.capture_reserved else set()
+        evidence_plan = runner._evidence_plan
+        self.optional_targets = set(evidence_plan.optional_targets).intersection(authorized) if evidence_plan else set()
+        self.untried_sources = authorized - self.optional_targets if self.capture_reserved else set()
         self.capture_spans: dict[SectionTarget, set[tuple[str, str]]] = {}
         self.capture_seen: dict[SectionTarget, set[tuple[str, str]]] = {}
         self.capture_recovery_used: set[SectionTarget] = set()
         self.capture_repair: set[SectionTarget] = set()
-        self.reference_synthesis = bool(invocation.required_operands) or self.compact_comparative or runner.discovery_scan is not None or (
+        self.recovery_used = False
+        self.recovery_capture: dict[SectionTarget, set[tuple[str, str]]] = {}
+        self.reference_synthesis = bool(invocation.required_operands) or self.compact_comparative or self.compact_generic_reads or (
             invocation.depth == 0 and runner.comparison_scan is not None
         )
         self.generic_root = invocation.depth == 0 and runner.comparison_scan is None
@@ -347,7 +361,9 @@ class RecursiveSession:
 
     @property
     def compact_generic_reads(self) -> bool:
-        return self.runner.discovery_scan is not None and self.runner.comparison_scan is None
+        return self.runner.comparison_scan is None and (
+            self.runner.discovery_scan is not None or self.runner._evidence_plan is not None
+        )
 
     @staticmethod
     def _capture_locators(step: ToolTrace) -> Iterable[tuple[SectionTarget, str, str]]:
@@ -367,13 +383,19 @@ class RecursiveSession:
             for source, chunk, span in self._capture_locators(operation):
                 locators.setdefault(source, set()).add((chunk, span))
         captured = self.submitted_sources()
-        return {
+        candidates = {
             source: spans for source, spans in locators.items()
             if source not in captured and source not in self.capture_recovery_used
             and (source in self.capture_repair or spans - self.capture_seen.get(source, set()))
         }
+        for source, spans in self.recovery_capture.items():
+            if spans & locators.get(source, set()):
+                candidates.setdefault(source, spans)
+        return candidates
 
     def start_capture(self, candidates: dict[SectionTarget, set[tuple[str, str]]]) -> None:
+        for source in candidates:
+            self.recovery_capture.pop(source, None)
         self.capture_recovery_used.update(candidates.keys() & self.capture_seen.keys())
         self.capture_seen.update(candidates)
         self.capture_repair.update(candidates)
@@ -390,6 +412,61 @@ class RecursiveSession:
     def submitted_sources(self) -> set[SectionTarget]:
         return {SectionTarget(item.source.document_id, item.source.section_id)
                 for finding in self.submitted_findings.values() for item in finding.evidence}
+
+    @property
+    def recovery_available(self) -> bool:
+        return (self.capture_reserved and self.runner._evidence_plan is not None
+                and not self.recovery_used and len(self.retained_findings) < MAX_FINDINGS)
+
+    def recovery_read(self, pending: Iterable[ToolTrace], *, urgent: bool) -> RecoveryRead | None:
+        if not self.recovery_available:
+            return None
+        plan = self.runner._evidence_plan
+        partitions = self.invocation.partitions or ()
+        filings = {pair.document_id: self.runner.corpus.get_filing(pair.document_id) for pair in partitions}
+        operands = list(plan.intent.required_operands)
+        for pair in partitions:
+            if pair in self.optional_targets:
+                continue
+            filing = filings[pair.document_id]
+            if not any((operand.ticker, operand.filing_year) == (filing.ticker, filing.fiscal_year)
+                       and operand.section_id in (None, pair.section_id) for operand in operands):
+                operands.append(SourceOperand(
+                    ticker=filing.ticker, filing_year=filing.fiscal_year,
+                    section_id=pair.section_id if plan.additional_locations is None else None,
+                ))
+        sources = []
+        for operand in operands:
+            pairs = tuple(pair for pair in partitions if
+                          (filings[pair.document_id].ticker, filings[pair.document_id].fiscal_year)
+                          == (operand.ticker, operand.filing_year)
+                          and operand.section_id in (None, pair.section_id))
+            if pairs:
+                sources.append((operand, pairs))
+        candidates = dict(self.runner._scope_seeds)
+        scan = self.runner.discovery_scan
+        if scan is not None:
+            for row in scan.sections:
+                if row.pair in partitions:
+                    candidates[row.pair] = tuple(dict.fromkeys((*candidates.get(row.pair, ()), *row.candidates)))
+        seen = {chunk: spans.copy() for chunk, spans in self.direct_spans.items()}
+        for operation in pending:
+            for _, chunk, span in self._capture_locators(operation):
+                seen.setdefault(chunk, set()).add(span)
+        phrases = scan.terms if scan else tuple(dict.fromkeys(
+            term for pair in partitions for candidate in candidates.get(pair, ()) for term in candidate.terms
+        ))
+        return choose_recovery(
+            self.runner.corpus, tuple(sources), candidates, self.optional_targets,
+            tuple(self.submitted_findings.values()) + tuple(self.delivered_findings.values()),
+            seen, self.untried_sources, urgent=urgent, phrases=phrases,
+            attempted_chunks=self.direct_ids,
+        )
+
+    def record_recovery(self, read: RecoveryRead, step: ToolTrace) -> None:
+        for source, chunk, span in self._capture_locators(step):
+            if source == read.pair and span not in self.direct_spans.get(chunk, ()):
+                self.recovery_capture.setdefault(source, set()).add((chunk, span))
 
     def generic_findings_ready(self) -> bool:
         """Submitted findings cover every assigned document-section pair. Reads do not count."""
@@ -420,6 +497,8 @@ class RecursiveSession:
                 sources = [pair for pair in self.invocation.partitions if pair.document_id == document_id]
                 if len(sources) == 1:
                     source = sources[0]
+        if source in self.optional_targets:
+            source = next((pair for pair in self.untried_sources if pair.document_id == source.document_id), source)
         if source in self.untried_sources and self.budget.corpus_slots:
             self.untried_sources.remove(source)
             return True
@@ -629,7 +708,8 @@ class RecursiveSession:
             self.runner._validate_partitions(pairs)
             if self.runner.clock() >= deadline:
                 raise BudgetExceeded("deadline")
-            number = self.budget.reserve_child(depth, len(pairs), initial_assignment=initial_assignment)
+            number = self.budget.reserve_child(depth, len(pairs), initial_assignment=initial_assignment,
+                                               optional_partitions=len(self.optional_targets.intersection(pairs)))
         except BudgetExceeded as exc:
             return reject(str(exc), "Shared budget does not permit this delegation.")
         except (KeyError, ValueError):
@@ -829,6 +909,18 @@ class RecursiveSession:
             keys = operands or {SectionTarget(source.document_id, source.section_id)}
             (primary if keys - covered else detail).append(finding)
             covered.update(keys)
+        if self.runner._evidence_plan and self.runner._evidence_plan.additional_locations is not None:
+            def location(finding: Finding) -> SectionTarget:
+                source = finding.evidence[0].source
+                return SectionTarget(source.document_id, source.section_id)
+
+            represented = {location(finding) for finding in primary}
+            complementary, redundant = [], []
+            for finding in detail:
+                pair = location(finding)
+                (redundant if pair in represented else complementary).append(finding)
+                represented.add(pair)
+            return (*primary, *complementary, *redundant)
         return (*primary, *detail)
 
     def record_delivery(self, step: ToolTrace) -> None:
@@ -858,7 +950,10 @@ class RecursiveSession:
                         self.delivered_span_text.setdefault(key, (chunk_id, span))
             if self.capture_reserved:
                 for source, chunk_id, span in self._capture_locators(step):
-                    self.untried_sources.discard(source)
+                    if source in self.optional_targets:
+                        self.untried_sources = {pair for pair in self.untried_sources if pair.document_id != source.document_id}
+                    else:
+                        self.untried_sources.discard(source)
                     self.capture_spans.setdefault(source, set()).add((chunk_id, span))
         elif step.delegation.child is not None:
             offered = set(step.delegation.offered_finding_ids)
