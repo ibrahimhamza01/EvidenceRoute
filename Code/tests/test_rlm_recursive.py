@@ -3065,6 +3065,115 @@ def test_coordinated_continuation_reopens_only_the_missing_scope(snapshot, monke
     assert {ref.chunk_id for ref in resumed.publication.answer_citations} == {chunk.chunk_id for chunk in chunks}
 
 
+@pytest.mark.parametrize("snapshot", [{
+    ("NVDA", 2023, BUSINESS): "Storage revenue fell 10% in 2023 due to lower orders.",
+    ("NVDA", 2024, BUSINESS): ("Storage revenue fell from $5 billion in 2023 to $3 billion in 2024, down 40%. "
+                               "The decrease was due to weaker demand."),
+}], indirect=True)
+def test_coordinated_information_requires_values_and_repairs_exact_support(snapshot, monkeypatch, tmp_path):
+    from evidenceroute.research.rlm.bedrock import BedrockRootClient
+    from evidenceroute.research.rlm.checkpoint import create_checkpoint, load_checkpoint, save_checkpoint
+    from evidenceroute.research.rlm.corpus_research import CorpusLimits, execute_corpus_research
+    from evidenceroute.research.rlm.discovery import DiscoverySpec
+    from evidenceroute.research.rlm.planning import InformationRequirement, ResearchIntent
+    from evidenceroute.research.rlm.spans import passage_spans
+
+    corpus, (old, new, _) = snapshot
+    question = "How did NVDA's Storage revenue change from 2023 to 2024, and what reason did it give in each report?"
+    intent = ResearchIntent(question=question, topic="Storage revenue and reasons", company_selection="explicit",
+                            companies=("NVDA",), fiscal_years=(2023, 2024), section_ids=(BUSINESS,),
+                            objective="review", comprehensive=True, inferred_fields=(),
+                            information_requirements=(InformationRequirement(kind="change", subject="Storage revenue"),))
+    plan = resolve_research_plan(intent, corpus)
+    prior, current = (corpus.read_chunks(doc, BUSINESS).items[0] for doc in (old, new))
+    metric_span, reason_span = passage_spans(current.text)
+    prior_reason = _span_draft(prior, claim=prior.text)
+    duplicate = {**prior_reason, "analysis_status": "incomplete", "uncertainty": "Limited to this passage."}
+    value = _span_draft(current, claim="Storage revenue fell from $5 billion in 2023 to $3 billion in 2024, down 40%.",
+                        span=metric_span)
+    wrong_span = {**value, "evidence": [{"chunk_id": current.chunk_id, "span_id": reason_span}]}
+    reason = _span_draft(current, claim="Storage revenue fell in 2024 due to weaker demand.", span=metric_span)
+    reason["evidence"].append({"chunk_id": current.chunk_id, "span_id": reason_span})
+    weak = {"statement": "Storage revenue fell in 2023 due to lower orders and in 2024 due to weaker demand.",
+            "disposition": "answered", "refs": ["d2", "d3"]}
+    full = {"statement": value["claim"] + " " + weak["statement"],
+            "disposition": "answered", "refs": ["d1", "d2", "d3"]}
+    sessions = stub_bedrock(monkeypatch, [
+        [converse_reply(tool("submit_findings", findings=[prior_reason, duplicate, reason, wrong_span],
+                             sufficiency="sufficient"), "initial"),
+         converse_reply(tool("submit_findings", findings=[value], sufficiency="sufficient"), "repair")],
+        [converse_reply(tool("synthesize_research", conclusions=[weak]), "weak"),
+         converse_reply(tool("synthesize_research", conclusions=[full]), "complete")],
+    ])
+    runner = ResearchRunner(corpus, lambda _: BedrockRootClient.from_env(disable_retries=True),
+                            shared_limits=SharedLimits(max_depth=1, max_delegations=1, max_partitions=2),
+                            finalization=FinalizationPolicy(child_provider_attempts=3, finalization_attempts=2))
+    result = execute_corpus_research(
+        plan, runner, limits=CorpusLimits(max_batches=1, max_provider_attempts=8, max_reported_tokens=40_000,
+                                         max_corpus_attempts=6, max_delegations=1, max_partitions=2, deadline_seconds=90.0),
+        discovery=DiscoverySpec.from_intent(intent, ("storage revenue", "orders", "demand")), detailed_trace=True,
+    )
+    assert result.answer_disposition == "answered", (result.errors, result.synthesis)
+    assert [item.disposition for item in result.synthesis.conclusions] == ["partial", "answered"]
+    assert [item.code for item in result.synthesis.issues] == ["missing_information"]
+    assert [row.slot.requirement.kind for row in result.synthesis.information] == ["change", "explanation", "explanation"]
+    assert all(row.gap is None for row in result.synthesis.information)
+    assert result.usage.accepted_submissions == 3 and result.usage.rejected_submission_records == 1
+    assert result.usage.corpus_attempts == 4 and result.usage.provider_attempts == 4
+    repair = str(sessions[0].requests[1]["messages"])
+    assert "rejected_claim_for_repair" in repair and value["claim"] in repair and metric_span in repair
+    assert [len(session.requests) for session in sessions] == [2, 2]
+    checkpoint = create_checkpoint(corpus, result)
+    assert checkpoint.version == 7
+    path = tmp_path / "information-checkpoint.json"
+    save_checkpoint(path, checkpoint)
+    assert load_checkpoint(path, corpus).publication.answer_disposition == "answered"
+
+
+@pytest.mark.parametrize("snapshot", [{
+    ("NVDA", 2024, BUSINESS): "The company launched the storage division in March. Storage revenue was $80 million in 2024.",
+}], indirect=True)
+def test_planned_claim_repair_retrieves_and_binds_unread_excerpt(snapshot, monkeypatch):
+    from evidenceroute.research.rlm.bedrock import BedrockRootClient
+    from evidenceroute.research.rlm.corpus_research import CorpusLimits, execute_corpus_research
+    from evidenceroute.research.rlm.planning import ResearchIntent
+    from evidenceroute.research.rlm.spans import passage_spans
+
+    corpus, (_, document_id, _) = snapshot
+    question = "What was NVDA's storage revenue in 2024?"
+    plan = resolve_research_plan(ResearchIntent(question=question, topic="Storage revenue", company_selection="explicit",
+                                               companies=("NVDA",), fiscal_years=(2024,), section_ids=(BUSINESS,),
+                                               objective="review", comprehensive=False, inferred_fields=()), corpus)
+    chunk = corpus.read_chunks(document_id, BUSINESS).items[0]
+    wrong, exact = passage_spans(chunk.text)
+    claim = "Storage revenue was $80 million in 2024."
+    sessions = stub_bedrock(monkeypatch, [
+        [converse_reply(tool("get_spans", chunk_id=chunk.chunk_id, span_ids=[wrong]), "read-wrong"),
+         converse_reply(tool("submit_findings", findings=[_span_draft(chunk, span=wrong, claim=claim)]), "reject"),
+         converse_reply(tool("submit_findings", findings=[_span_draft(chunk, span=exact, claim=claim)]), "repair")],
+        [converse_reply(tool("synthesize_research", conclusions=[
+            {"statement": claim, "disposition": "answered", "refs": ["d1"]},
+        ]), "answer")],
+    ])
+    runner = ResearchRunner(corpus, lambda _: BedrockRootClient.from_env(disable_retries=True),
+                            finalization=FinalizationPolicy(child_provider_attempts=4, finalization_attempts=1))
+    result = execute_corpus_research(
+        plan, runner, limits=CorpusLimits(max_batches=1, max_provider_attempts=6, max_reported_tokens=30_000,
+                                         max_corpus_attempts=4, max_delegations=1, max_partitions=1, deadline_seconds=90.0,
+                                         max_scan_pages=0),
+        detailed_trace=True,
+    )
+    assert result.answer_disposition == "answered", (result.errors, result.synthesis)
+    assert [len(session.requests) for session in sessions] == [3, 1]
+    assert result.usage.corpus_attempts == 4 and result.usage.rejected_submission_records == 1
+    found, = result.root_selected_inherited_findings
+    assert [(item.span_id, item.quote) for item in found.evidence] == [(exact, claim)]
+    reads = [step["evidence_recovery"] for node in result.diagnostics for step in node["decisions"]
+             if "evidence_recovery" in step]
+    assert len(reads) == 1 and reads[0]["reason"] == "claim_support" and exact in reads[0]["spans"]
+    assert claim in str(sessions[0].requests[-1]["messages"])
+
+
 def test_coordinated_comparison_preserves_year_local_capture_and_verifiable_pairs(snapshot, monkeypatch):
     from evidenceroute.research.rlm.bedrock import BedrockRootClient
     from evidenceroute.research.rlm.checkpoint import create_checkpoint

@@ -11,6 +11,7 @@ from evidenceroute.research.rlm.coverage import SectionTarget
 from evidenceroute.research.rlm.discovery import Candidate
 from evidenceroute.research.rlm.environment import CorpusEnvironment
 from evidenceroute.research.rlm.findings import Finding
+from evidenceroute.research.rlm.obligations import InformationSlot
 from evidenceroute.research.rlm.spans import passage_spans
 from evidenceroute.research.rlm.synthesis import SourceOperand, distinct_operand_support
 
@@ -18,7 +19,7 @@ from evidenceroute.research.rlm.synthesis import SourceOperand, distinct_operand
 @dataclass(frozen=True)
 class RecoveryRead:
     pair: SectionTarget
-    reason: Literal["missing_source", "complementary_evidence"]
+    reason: Literal["missing_source", "complementary_evidence", "missing_information", "claim_support"]
     chunk_id: str | None = None
     spans: tuple[str, ...] = ()
     offset: int = 0
@@ -75,6 +76,45 @@ def evidence_ready(
             return False
         matched_findings[operand] = {finding.finding_id for finding in supported}
     return distinct_operand_support(tuple(operand for operand, _ in sources), matched_findings)
+
+
+def information_read(
+    corpus: CorpusEnvironment, slots: tuple[InformationSlot, ...], partitions: tuple[SectionTarget, ...],
+    candidates: dict[SectionTarget, tuple[Candidate, ...]], seen: dict[str, set[str]],
+    *, delivered_text: set[tuple[str, str, str]] | None = None,
+) -> RecoveryRead | None:
+    """Rank exact excerpts in the existing authorized shortlist, including adjacent context."""
+    best = None
+    for pair in partitions:
+        requirements = tuple(slot for slot in slots if pair in slot.locations)
+        if not requirements:
+            continue
+        for hit in candidates.get(pair, ()):
+            chunk = corpus.get_chunk(hit.chunk_id)
+            if (chunk.document_id, chunk.section_id) != (pair.document_id, pair.section_id):
+                continue
+            spans = tuple(passage_spans(chunk.text).items())
+            known = seen.get(hit.chunk_id, set())
+            if delivered_text:
+                known = known | {span for span, bounds in spans
+                                 if (pair.document_id, pair.section_id, chunk.text[slice(*bounds)]) in delivered_text}
+            for index, (span, (start, end)) in enumerate(spans):
+                windows = [(span,)]
+                if index + 1 < len(spans) and spans[index + 1][1][0] - end <= 8:
+                    windows.append((span, spans[index + 1][0]))
+                for locators in windows:
+                    if all(s in known for s in locators):
+                        continue
+                    bounds = spans[index + len(locators) - 1][1]
+                    text = chunk.text[start:bounds[1]]
+                    ranks = [slot.rank(text, chunk.fiscal_year) for slot in requirements]
+                    direct = [rank for rank in ranks if rank[0]]
+                    if not direct:
+                        continue
+                    priority = (len(direct), max(direct), -len(locators))
+                    if best is None or priority > best[0]:
+                        best = priority, RecoveryRead(pair, "missing_information", chunk.chunk_id, locators)
+    return best[1] if best else None
 
 
 def choose_recovery(

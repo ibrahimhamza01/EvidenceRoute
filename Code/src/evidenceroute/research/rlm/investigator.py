@@ -48,7 +48,7 @@ def observe_attempt(step: StepTrace, model, elapsed: float) -> None:
     step.provider_tool_request_count = getattr(model, "last_tool_request_count", 0)
 
 
-def _packet(pending: list[ToolTrace], session, candidates) -> tuple[str, set[tuple[str, str]]]:
+def _packet(pending: list[ToolTrace], session, candidates, missing=(), repair_draft=None) -> tuple[str, set[tuple[str, str]]]:
     cap = session.runner.local_limits.max_response_bytes
     packet = {"observations": [], "retained": [], "acknowledged_spans": []}
     included = set()
@@ -81,6 +81,22 @@ def _packet(pending: list[ToolTrace], session, candidates) -> tuple[str, set[tup
                 packet["acknowledged_spans"].pop()
             else:
                 included.add(locator)
+    if missing:
+        packet["unresolved_information"] = []
+        for slot in missing:
+            row = slot.requirement.model_dump(exclude_defaults=True)
+            if slot.source is not None:
+                row["source"] = slot.source.model_dump(exclude_none=True)
+            packet["unresolved_information"].append(row)
+            if len(observation_json(packet).encode("utf-8")) > cap:
+                packet["unresolved_information"].pop()
+                break
+        if not packet["unresolved_information"]:
+            packet.pop("unresolved_information")
+    if repair_draft:
+        packet["rejected_claim_for_repair"] = repair_draft.claim
+        if len(observation_json(packet).encode("utf-8")) > cap:
+            packet.pop("rejected_claim_for_repair")
     # Retained claims are useful working state. Excerpts and native conversation history stay in the ledger.
     for alias, item in session.submitted_findings.items():
         packet["retained"].append({"ref": alias, "claim": item.claim})
@@ -152,6 +168,25 @@ def run_investigator(controller, question, scope, session) -> ExecutionTrace:
         slots = min(limits.max_tool_calls - calls, budget.corpus_slots)
         if not provider_left or not slots:
             break
+        repair_read = None
+        repair_draft = None
+        if session.claim_repairs:
+            recovery = session.claim_repair_read()
+            if recovery is not None:
+                read, repair_draft = recovery
+                if set(read.spans) <= session.direct_spans.get(read.chunk_id, set()):
+                    session.recovery_capture[read.pair] = {(read.chunk_id, span) for span in read.spans}
+                    repair_read = read
+                elif slots >= 2:
+                    before = len(pending)
+                    read_host([(read.tool, read.arguments, read)], iteration, "recovery")
+                    if len(pending) > before:
+                        session.record_recovery(read, pending[-1])
+                        slots -= 1
+                    else:
+                        repair_draft = None
+                else:
+                    repair_draft = None
         candidates = session.capture_candidates(pending)
         if not candidates and repair:
             candidates = repair
@@ -166,9 +201,10 @@ def run_investigator(controller, question, scope, session) -> ExecutionTrace:
                     slots -= 1
         retained = tuple(session.submitted_findings.values()) + tuple(session.delivered_findings.values())
         represented = ledger.represented(requested, retained)
+        missing = session.information_gaps()
         phase = Phase.CAPTURE if candidates else Phase.EXPLORE
         if not candidates and (
-            (represented and session.capture_sufficiency == "sufficient")
+            (represented and not missing and session.capture_sufficiency == "sufficient")
             or (provider_left == 1 and slots < 2)
         ):
             phase = Phase.RETURN
@@ -184,7 +220,7 @@ def run_investigator(controller, question, scope, session) -> ExecutionTrace:
             break
         if not capture and (provider_left == 1 or slots < 2):
             break
-        packet, included = _packet(pending, session, candidates)
+        packet, included = _packet(pending, session, candidates, missing, repair_draft)
         if capture:
             candidates = {pair: spans & included for pair, spans in candidates.items() if spans & included}
             if not candidates:
@@ -195,10 +231,14 @@ def run_investigator(controller, question, scope, session) -> ExecutionTrace:
         configure(model, "set_finish_allowed", False)
         configure(model, "set_research_budget_notice",
                   ("Record scoped observations from these filing sections " + observation_json(tuple(candidates))
-                   + ". Claims are local to one source. Empty findings are permitted."
-                   if capture else "Search authorized sources for unresolved evidence, or yield the retained findings."))
+                   + ". Prioritize unresolved information. Bind exact excerpts for every value, period and stated "
+                   "reason. A rejected claim is a draft. Resubmit it only if the excerpts support it. "
+                   "Claims are local to one source. Empty findings are permitted."
+                   if capture else "Search authorized sources for the unresolved information in the packet, "
+                   "or yield the retained findings if the remaining sources cannot help."))
         step = StepTrace(iteration, phase="capture" if capture else "investigation",
                          offered_tool_names=tuple(item["name"] for item in exposed),
+                         evidence_recovery=repair_read,
                          capture_sources=tuple(candidates))
         steps.append(step)
         began = clock()
@@ -269,7 +309,8 @@ def run_investigator(controller, question, scope, session) -> ExecutionTrace:
         ledger.retain(tuple(session.retained_findings.values()))
 
     report = coverage.report()
-    session.analysis_status = "analyzed" if session.capture_sufficiency == "sufficient" else "incomplete"
+    session.analysis_status = ("analyzed" if session.capture_sufficiency == "sufficient"
+                               and not session.information_gaps() else "incomplete")
     return ExecutionTrace(question, tuple(steps), calls, clock() - start, stop, report, None, (),
                           budget_stop=budget_stop, unused_capture_reservation=not capture_used,
                           settled_by_capture=capture_used and stop == "finished", **session.trace_fields(report))

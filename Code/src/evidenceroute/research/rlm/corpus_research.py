@@ -17,7 +17,7 @@ from evidenceroute.research.rlm.discovery import CorpusScan, DiscoverySpec, disc
 from evidenceroute.research.rlm.controller import ExecutionTrace
 from evidenceroute.research.rlm.coverage import SectionTarget
 from evidenceroute.research.rlm.coordination import SynthesisRecord, collect, synthesize
-from evidenceroute.research.rlm.obligations import ObligationLedger, ObligationProgress, compile_obligations
+from evidenceroute.research.rlm.obligations import ObligationLedger, ObligationProgress, compile_information, compile_obligations
 from evidenceroute.research.rlm.findings import Finding, FindingEvidence
 from evidenceroute.research.rlm.planned_research import (
     GroupOutcome, admit_company_groups, execute_research_plan, summarize_plan,
@@ -445,7 +445,8 @@ def execute_corpus_research(
     ledger = None
     if coordinated:
         runner = copy(runner)
-        ledger = ObligationLedger(compile_obligations(plan, runner.corpus))
+        obligations = compile_obligations(plan, runner.corpus)
+        ledger = ObligationLedger(obligations, information=compile_information(plan, obligations))
         ledger.retain(runner._prior_findings, prior=True)
         runner._ledger = ledger
     if coordinated or review_discovery and (_recover_evidence or plan.additional_locations is not None):
@@ -578,8 +579,7 @@ def execute_corpus_research(
 
     if coordinated:
         recorded = {item.finding_id: item for trace in traces for node in _walk(trace) for item in node.findings}
-        ledger.findings = {fid: item for fid, item in ledger.findings.items()
-                           if fid in ledger.prior_ids or fid in recorded}
+        ledger.findings = {fid: item for fid, item in ledger.findings.items() if fid in ledger.prior_ids}
         ledger.findings.update(recorded)
         token_room = min(runner.shared_limits.max_reported_tokens,
                          limits.max_reported_tokens - used["reported_tokens"])
@@ -599,7 +599,8 @@ def execute_corpus_research(
             for counter in used:
                 used[counter] += getattr(synthesis_usage, counter)
         else:
-            synthesis = SynthesisRecord(stop_reason="synthesis_not_admitted")
+            synthesis = SynthesisRecord(stop_reason="synthesis_not_admitted",
+                                        information=ledger.information_progress() if ledger.information else None)
     groups = tuple(CorpusGroupOutcome(ticker, scheduled.get(ticker), outcomes.get(ticker),
                                      pending.get(ticker, stop if scheduled.get(ticker, 0) > len(batches) else None))
                    for ticker in plan.requested_companies)
@@ -618,6 +619,10 @@ def execute_corpus_research(
                      for finding in child.findings
                      if finding.finding_id not in child.findings_acknowledged_by_parent)
     if synthesis is not None:
+        visible = {finding.finding_id for finding in ledger.distinct_findings()}
+        root_findings = tuple(finding for finding in root_findings if finding.finding_id in visible)
+        child_findings = tuple(finding for finding in child_findings if finding.finding_id in visible)
+        retained = tuple(finding for finding in retained if finding.finding_id in visible)
         selected = tuple(ledger.findings[fid] for fid in synthesis.selected)
     root_comparisons = (synthesis.comparisons if synthesis is not None else
                         tuple(item for trace in traces if trace.stop_reason == "finished" for item in trace.comparisons))
@@ -675,7 +680,7 @@ def execute_corpus_research(
         incomplete = not finished or unresolved_comparisons or any(result.answer_status == "incomplete" for result in results)
     else:
         incomplete = (not finished or unresolved_comparisons or synthesis.stop_reason != "finished" or
-                      any(row.gap is not None for row in ledger.progress()))
+                      any(row.gap is not None for row in (*ledger.progress(), *(synthesis.information or ()))))
         if synthesis.stop_reason not in {"finished", "no_evidence"}:
             finished = False
             if stop == "schedule_completed":

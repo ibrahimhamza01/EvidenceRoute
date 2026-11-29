@@ -124,7 +124,9 @@ def _run(corpus, transport, *, question=QUESTION, research_factory=None, clock=N
 
 def test_inventory_and_original_question_reach_one_forced_structured_request(corpus):
     data = _structured(companies=["GOOGL", "Alphabet Inc."], topic="Data center risk",
-                       phrases=["data center", "technical infrastructure"])
+                       phrases=["data center", "technical infrastructure"],
+                       information_requirements=[{"kind": "description", "subject": "data center risk",
+                                                  "periods": ["FY2024"]}])
     transport = MockTransport([_interpretation(data)])
     result = _run(corpus, transport, question="What data center risk did Google disclose in FY2024?", max_batches=0)
     outcome = result.interpretation.outcome
@@ -135,6 +137,8 @@ def test_inventory_and_original_question_reach_one_forced_structured_request(cor
     assert outcome.intent.inferred_fields == ("section_ids",)
     assert outcome.intent.scope_notes == "No filing section was specified. This plan is limited to Item 1A (Risk Factors)."
     assert outcome.discovery.phrases == ("data center", "technical infrastructure")
+    requirement, = outcome.intent.information_requirements
+    assert (requirement.kind, requirement.subject, requirement.periods) == ("description", "data center risk", ("FY2024",))
     assert len(transport.requests) == 1
     payload, _ = transport.requests[0]
     assert payload["toolConfig"]["toolChoice"] == {"tool": {"name": "interpret_research_question"}}
@@ -250,7 +254,7 @@ def test_blocked_questions_have_explicit_outcomes(corpus, data, question, status
     (_structured(extra_field="private provider content"), ValidationIssue(
         "requirements", "schema", "extra_forbidden",
         "company_selection, companies, fiscal_years, section_selection, section_ids, inferred_fields, "
-        "topic, scope_notes, required_operands",
+        "topic, scope_notes, required_operands, information_requirements",
     )),
     (_structured(fiscal_years=[2023], inferred_fields=["fiscal_years"], scope_notes="Use the latest snapshot year."),
      ValidationIssue("requirements.fiscal_years", "inconsistent_requirements", "invalid_inferred_years")),

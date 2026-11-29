@@ -13,7 +13,7 @@ from evidenceroute.research.rlm.comparison import Comparison, ResolvedReferenceA
 from evidenceroute.research.rlm.corpus_research import CorpusUsage
 from evidenceroute.research.rlm.coverage import SectionTarget
 from evidenceroute.research.rlm.environment import CorpusEnvironment
-from evidenceroute.research.rlm.findings import MAX_FINDINGS, Finding, FindingEvidence
+from evidenceroute.research.rlm.findings import MAX_FINDINGS, Finding, FindingEvidence, unsupported_amount
 from evidenceroute.research.rlm.planning import ResearchPlan, resolve_research_plan
 from evidenceroute.research.rlm.research_coverage import InvocationOutcome, _Access, _target_coverage
 from evidenceroute.research.rlm.synthesis import validate_conclusion
@@ -25,10 +25,12 @@ from evidenceroute.schemas import Chunk
 if TYPE_CHECKING:
     from evidenceroute.research.rlm.checkpoint import CheckpointRun, ResearchCheckpoint
 
-CHECKPOINT_VERSIONS = (1, 2, 3, 4, 5, 6)
+CHECKPOINT_VERSIONS = (1, 2, 3, 4, 5, 6, 7)
 
 
 def checkpoint_version(plan: ResearchPlan, runs: tuple[CheckpointRun, ...], verified: bool = False) -> int:
+    if any(run.synthesis is not None and run.synthesis.information is not None for run in runs):
+        return 7
     if any(run.synthesis is not None for run in runs):
         return 6
     if plan.additional_locations is not None:
@@ -332,7 +334,7 @@ def _validate_results(run: CheckpointRun, plan: ResearchPlan, canonical: _Canoni
 
 
 def _validate_coordinated(run, plan, canonical, known: dict[str, Finding]) -> None:
-    from evidenceroute.research.rlm.obligations import compile_obligations, required_for_answer
+    from evidenceroute.research.rlm.obligations import ObligationLedger, compile_information, compile_obligations, required_for_answer
 
     record = run.synthesis
     scope = set(plan.resolved_targets)
@@ -372,6 +374,27 @@ def _validate_coordinated(run, plan, canonical, known: dict[str, Finding]) -> No
                                 required if conclusion.disposition == "answered" else (), tuple(scope))
         except ValueError as exc:
             raise CheckpointError(f"Invalid coordinated conclusion: {exc}") from exc
+    if record.information is not None:
+        obligations = tuple(row.obligation for row in run.obligations)
+        information = compile_information(plan, obligations)
+        ledger = ObligationLedger(obligations, findings=known, synthesis_acknowledged=acknowledged,
+                                  selected=selected, information=information)
+        expected = ledger.information_progress(record.conclusions)
+        _require(len(expected) == len(record.information) and all(
+            a.slot == b.slot and a.gap == b.gap and set(a.validated_findings) == set(b.validated_findings)
+            and set(a.synthesis_acknowledged) == set(b.synthesis_acknowledged)
+            and set(a.selected_findings) == set(b.selected_findings) for a, b in zip(expected, record.information)
+        ), "Checkpoint information progress disagrees with accepted evidence.")
+        _require(all(
+            slot.covered(tuple(known[b.finding_id] for b in conclusion.bindings), conclusion.statement)
+            for conclusion in record.conclusions if conclusion.disposition == "answered" for slot in information
+        ), "Checkpoint whole answer omits an information requirement.")
+        for conclusion in record.conclusions:
+            if conclusion.disposition != "insufficient_evidence":
+                quotes = tuple(item.quote for binding in conclusion.bindings for item in known[binding.finding_id].evidence)
+                _require(not any(unsupported_amount(text, quotes) for text in
+                                 (conclusion.statement, conclusion.qualification) if text),
+                         "Checkpoint conclusion asserts an unsupported quantity.")
     for row in run.obligations:
         permitted = set(row.obligation.locations)
         for chunk in row.retrieved_chunks:
@@ -471,6 +494,8 @@ def _validate_assignments(run: CheckpointRun, plan: ResearchPlan,
     expected = "finished" if run.batches and all(group.pending_reason is None for group in run.groups) else "incomplete"
     represented = (all(row.gap is None for row in run.obligations) if run.obligations is not None else
                    all(row.status == "complete" for row in run.coverage.targets if row.pair not in run.coverage.optional_targets))
+    if run.synthesis is not None:
+        represented &= all(row.gap is None for row in run.synthesis.information or ())
     synthesis_failed = run.synthesis is not None and run.synthesis.stop_reason not in {"finished", "no_evidence"}
     # Early v6 files recorded collection status here even when synthesis failed.
     accepted_statuses = {expected, "incomplete"} if synthesis_failed else {expected}

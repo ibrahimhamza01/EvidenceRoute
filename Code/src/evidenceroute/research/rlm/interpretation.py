@@ -14,7 +14,7 @@ from evidenceroute.research.rlm.budget import BudgetExceeded, EstimatedTokenBudg
 from evidenceroute.research.rlm.claude import ClaudeModelError
 from evidenceroute.research.rlm.discovery import DiscoveryPhrases, DiscoverySpec
 from evidenceroute.research.rlm.environment import CorpusEnvironment
-from evidenceroute.research.rlm.planning import ResearchIntent, _items, _name_key
+from evidenceroute.research.rlm.planning import InformationRequirement, ResearchIntent, _items, _name_key
 from evidenceroute.research.rlm.synthesis import SourceOperand
 from evidenceroute.research.rlm.tools import observation_json
 
@@ -44,6 +44,13 @@ A synthesis requiring more than eight sources is unsupported. Advice, forecasts,
 arbitrary calculations are unsupported. Return ambiguous or unsupported with a short public explanation as needed.
 
 For ready modes submit a topic, useful lexical discovery phrases, and any inferred fields and scope assumptions.
+For review and generic_synthesis, list the distinct information_requirements the answer must cover. Use a short
+subject or metric without issuer, filing, action or question words. Use related for a second entity or metric
+when the question asks how they are connected. Use value for a requested quantity, change for a quantitative
+comparison, explanation for a stated reason, relationship for a connection, and description for other facts.
+Use periods only for reporting periods explicitly attached to that fact, copying their text from the question.
+Separate a requested change from its explanation. Set per_source for facts requested from each filing or issuer.
+Set section_id only if the question assigns this part to an explicitly named section. Do not guess answer values.
 Leave section_ids out of inferred_fields. Use only the fields defined in the tool schema."""
 
 _CORRECTION = """
@@ -113,6 +120,7 @@ class _Requirements(BaseModel):
         default=(), max_length=32,
         description="Sources a generic synthesis conclusion must bind. Use [] unless mode is generic_synthesis.",
     )
+    information_requirements: tuple[InformationRequirement, ...] = Field(default=(), max_length=8)
 
 
 class _Interpretation(BaseModel):
@@ -197,7 +205,8 @@ def _normalize_inference(arguments: dict) -> None:
 def _permitted(path: str, code: str) -> str:
     if code == "extra_forbidden":
         fields = (_Interpretation.model_fields if path == "submission" else _Requirements.model_fields
-                  if path == "requirements" else _Operand.model_fields)
+                  if path == "requirements" else InformationRequirement.model_fields
+                  if path.startswith("requirements.information_requirements") else _Operand.model_fields)
         return ", ".join(fields)
     if code != "literal_error":
         return ""
@@ -216,6 +225,8 @@ def _field_path(location: tuple, *, extra: bool) -> str:
     if tail and type(tail[0]) is int and 0 <= tail[0] < 50:
         path += f"[{tail.pop(0)}]"
         if path.startswith("requirements.required_operands[") and tail and tail[0] in _Operand.model_fields:
+            path += "." + tail[0]
+        if path.startswith("requirements.information_requirements[") and tail and tail[0] in InformationRequirement.model_fields:
             path += "." + tail[0]
     return path
 

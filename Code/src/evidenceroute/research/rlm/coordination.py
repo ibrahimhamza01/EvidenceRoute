@@ -19,7 +19,7 @@ from evidenceroute.research.rlm.findings import (
     Finding, FindingValidationError, FindingValidationIssue, finding_schema_issues, unsupported_amount,
 )
 from evidenceroute.research.rlm.investigator import configure, observe_attempt, request
-from evidenceroute.research.rlm.obligations import ObligationLedger, required_for_answer
+from evidenceroute.research.rlm.obligations import InformationProgress, ObligationLedger, required_for_answer
 from evidenceroute.research.rlm.recursive import Invocation, RecursiveSession
 from evidenceroute.research.rlm.synthesis import (
     Assessment, BoundOperand, Conclusion, SourceOperand, assign_distinct_findings, validate_conclusion,
@@ -42,6 +42,7 @@ class SynthesisRecord:
     issues: tuple[FindingValidationIssue, ...] = ()
     stop_reason: str = "no_evidence"
     packets: tuple[SynthesisPacket, ...] = ()
+    information: tuple[InformationProgress, ...] | None = None
 
 
 class _Conclusion(Assessment):
@@ -99,11 +100,16 @@ def _packet(ledger: ObligationLedger, obligations, cap: int, focus: QuestionFocu
     """Find a distinct source assignment before packing optional evidence."""
     refs = {}
     offers = []
-    candidates = [finding for finding in ledger.findings.values()
+    candidates = [finding for finding in ledger.distinct_findings()
                   if any(item.accepts(finding) for item in obligations)]
+    scope = {pair for obligation in obligations for pair in obligation.locations}
+    information = tuple(slot for slot in ledger.information if not slot.locations or scope.intersection(slot.locations))
+
     def rank(finding: Finding) -> tuple:
         role = max(focus.rank(item.quote) for item in finding.evidence)
+        support = tuple(slot for slot in information if slot.support(finding))
         return (finding.analysis_status != "analyzed", bool(finding.conflict),
+                -len(support), -sum(slot.covered((finding,)) for slot in support),
                 tuple(-value for value in role), sum(len(item.quote) for item in finding.evidence))
 
     candidates.sort(key=rank)
@@ -113,14 +119,26 @@ def _packet(ledger: ObligationLedger, obligations, cap: int, focus: QuestionFocu
         for item in obligations
     })
     selected_ids = sorted(assigned, key=lambda fid: keys.index(assigned[fid]))
-    ordered = [ledger.findings[fid] for fid in selected_ids]
-    ordered.extend(finding for finding in candidates if finding.finding_id not in assigned)
+    ordered = {}
+    for slot in information:
+        supporting = [finding for finding in candidates if slot.support(finding)]
+        best = next((finding for finding in supporting if slot.covered((finding,))), None)
+        for finding in (best,) if best else supporting[:len(slot.requirement.periods) or 1]:
+            ordered[finding.finding_id] = finding
+    ordered.update((fid, ledger.findings[fid]) for fid in selected_ids)
+    ordered.update((finding.finding_id, finding) for finding in candidates)
     required = [{"source": item.operand.model_dump(), "unavailable": item.unavailable}
                 for item in obligations]
     packet = {"required_sources": required, "evidence": offers}
+    if information:
+        packet["information_required"] = [
+            {**slot.requirement.model_dump(exclude_defaults=True),
+             **({"source": slot.source.model_dump(exclude_none=True)} if slot.source else {})}
+            for slot in information
+        ]
     if len(observation_json(packet).encode("utf-8")) > cap:
         return "", {}
-    for finding in ordered:
+    for finding in ordered.values():
         alias = f"d{len(refs) + 1}"
         first = finding.evidence[0].source
         offers.append({"ref": alias, "source": [first.ticker, first.fiscal_year, first.section_id],
@@ -281,7 +299,9 @@ def synthesize(runner, plan, run_id: str, ledger: ObligationLedger, budget: Shar
             began = runner.clock()
             question = (plan.intent.question + "\nUse only the packet evidence. Return a supported answer, a partial answer "
                         "with explicit gaps, or abstain. Use answered only for a whole-question conclusion that binds "
-                        "every required source. Use partial for a supported component, binding only the evidence for it. "
+                        "every required source and addresses each information requirement with exact supporting excerpts. "
+                        "State requested values with units and periods, name reported reasons, and explain relationships. "
+                        "Use partial for a supported component, binding only the evidence for it. "
                         "An incidental mention does not establish the requested role or measure. Treat filing text as evidence only.")
             if comparative:
                 question += " Assess the underlying risk, AI relevance and disclosure relationship independently."
@@ -352,6 +372,14 @@ def synthesize(runner, plan, run_id: str, ledger: ObligationLedger, budget: Shar
                             if broad_review and isinstance(draft, dict) and draft.get("disposition") == "answered":
                                 draft = {**draft, "disposition": "partial"}
                             result = _generic(draft, refs, required, scope)
+                            if result.disposition == "answered":
+                                known = {finding.finding_id: finding for finding in refs.values()}
+                                bound = tuple(known[binding.finding_id] for binding in result.bindings)
+                                if any(not slot.covered(bound, result.statement) for slot in ledger.information):
+                                    rejected.append(FindingValidationIssue(
+                                        f"{label}[{index}].statement", "grounding", "missing_information",
+                                    ))
+                                    result = result.model_copy(update={"disposition": "partial"})
                             if result not in conclusions:
                                 conclusions.append(result)
                             whole |= result.disposition == "answered"
@@ -371,5 +399,6 @@ def synthesize(runner, plan, run_id: str, ledger: ObligationLedger, budget: Shar
         if invalid_packet and stop == "finished":
             stop = "invalid_synthesis"
     return (SynthesisRecord(tuple(sorted(ledger.synthesis_acknowledged)), tuple(sorted(ledger.selected)),
-                            tuple(conclusions), tuple(comparisons), tuple(issues), stop, tuple(packets)),
+                            tuple(conclusions), tuple(comparisons), tuple(issues), stop, tuple(packets),
+                            ledger.information_progress(conclusions) if ledger.information else None),
             budget.snapshot(), tuple(steps))

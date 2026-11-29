@@ -28,6 +28,19 @@ _IntentField = Literal[
 ]
 
 
+class InformationRequirement(BaseModel):
+    """One requested fact or relationship, before any evidence is retrieved."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", str_strip_whitespace=True)
+
+    kind: Literal["description", "value", "change", "explanation", "relationship"]
+    subject: Annotated[str, Field(min_length=1, max_length=100)]
+    related: Annotated[str, Field(min_length=1, max_length=100)] | None = None
+    periods: tuple[Annotated[str, Field(min_length=1, max_length=60)], ...] = Field(default=(), max_length=4)
+    section_id: _SectionID | None = None
+    per_source: StrictBool = False
+
+
 class IntentRequirements(BaseModel):
     """Structured interpretation supplied by a caller or an offline model stub."""
 
@@ -42,6 +55,7 @@ class IntentRequirements(BaseModel):
     comprehensive: StrictBool = Field(description="Whether answering requires all requested targets to be reviewed.")
     inferred_fields: tuple[_IntentField, ...] = Field(description="Mark inferred requirements. Use [] when all are explicit.")
     scope_notes: _Text | None = Field(default=None, description="Explain scope assumptions or uncertainty, if any.")
+    information_requirements: tuple[InformationRequirement, ...] = Field(default=(), max_length=8)
 
     @model_validator(mode="after")
     def check_scope(self) -> IntentRequirements:
@@ -65,6 +79,15 @@ class ResearchIntent(IntentRequirements):
             raise ValueError("Research question must be a non-blank string.")
         return question
 
+    @model_validator(mode="after")
+    def check_information_scope(self) -> ResearchIntent:
+        for item in self.information_requirements:
+            if item.section_id and (item.section_id not in self.section_ids or "section_ids" in self.inferred_fields):
+                raise ValueError("Use only explicitly requested sections to scope information requirements.")
+            if any(period.casefold() not in self.question.casefold() for period in item.periods):
+                raise ValueError("Information requirement periods must appear in the question.")
+        return self
+
 
 class IntentInterpreter(Protocol):
     def __call__(self, question: str, output_schema: dict, /) -> Mapping[str, object]:
@@ -86,9 +109,9 @@ def interpret_intent(question: str, interpreter: IntentInterpreter) -> ResearchI
         raise IntentInterpretationError("Research intent interpretation failed.") from None
     try:
         requirements = IntentRequirements.model_validate(raw)
+        return ResearchIntent(question=question, **requirements.model_dump())
     except ValidationError as exc:
         raise IntentInterpretationError(f"Invalid research intent. {validation_message(exc)}") from None
-    return ResearchIntent(question=question, **requirements.model_dump())
 
 
 @dataclass(frozen=True)

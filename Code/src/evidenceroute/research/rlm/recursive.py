@@ -24,12 +24,12 @@ from evidenceroute.research.rlm.controller import (
 )
 from evidenceroute.research.rlm.coverage import CoverageReport, ResearchScope, SectionTarget
 from evidenceroute.research.rlm.environment import CorpusEnvironment
-from evidenceroute.research.rlm.evidence_recovery import RecoveryRead, choose_recovery, evidence_ready
+from evidenceroute.research.rlm.evidence_recovery import RecoveryRead, choose_recovery, evidence_ready, information_read
 from evidenceroute.research.rlm.findings import (
     MAX_FINDINGS, MAX_FINDINGS_PER_SUBMISSION, AnalysisStatus, EvidenceDraft, Finding, FindingDraft, FindingEvidence,
     FindingValidationError, FindingValidationIssue, PartitionCoverage, SpanEvidenceDraft, SpanFindingDraft,
     CaptureFindings, ComparativeCaptureFindings, PlannedCaptureFindings, ScopedCaptureFindings, SubmitFindings, finding_schema_issues, partition_status,
-    render_findings, unsupported_amount, unsupported_assertion,
+    finding_signature, normalized_claim, render_findings, unsupported_amount, unsupported_assertion,
 )
 from evidenceroute.research.rlm.synthesis import Conclusion, SourceOperand, render_conclusion, resolve_conclusions
 from evidenceroute.research.rlm.planning import ResearchPlan
@@ -371,6 +371,8 @@ class RecursiveSession:
         self.capture_assessment = "assessment_missing"
         self.recovery_used = False
         self.recovery_capture: dict[SectionTarget, set[tuple[str, str]]] = {}
+        self.claim_repairs: dict[tuple[SectionTarget, str], tuple[SpanFindingDraft, str]] = {}
+        self.attempted_claim_repairs: set[tuple[SectionTarget, str]] = set()
         self.reference_synthesis = bool(invocation.required_operands) or self.compact_comparative or self.compact_generic_reads or (
             invocation.depth == 0 and runner.comparison_scan is not None
         )
@@ -398,6 +400,11 @@ class RecursiveSession:
     def focused_investigation(self) -> bool:
         return self.capture_reserved and self.runner._evidence_plan is not None
 
+    def information_gaps(self):
+        ledger = self.runner._ledger
+        retained = (*ledger.findings.values(), *self.submitted_findings.values(), *self.delivered_findings.values())
+        return ledger.unresolved(self.invocation.partitions or (), retained)
+
     @staticmethod
     def _capture_locators(step: ToolTrace) -> Iterable[tuple[SectionTarget, str, str]]:
         if step.delivery_error or not (step.observation or {}).get("ok"):
@@ -421,6 +428,8 @@ class RecursiveSession:
             for obligation in self.runner._ledger.for_scope(self.invocation.partitions or ()):
                 if not any(obligation.accepts(finding) for finding in retained):
                     captured.difference_update(obligation.locations)
+            for item in self.information_gaps():
+                captured.difference_update(item.locations)
             if self.capture_sufficiency == "needs_evidence":
                 captured.clear()
         candidates = {}
@@ -563,15 +572,19 @@ class RecursiveSession:
         scan = self.runner.comparison_scan or self.runner.discovery_scan
         if capacity <= 0 or scan is None:
             return []
-        partitions = set(self.invocation.partitions or ())
+        partitions = self.invocation.partitions or ()
         candidates = {row.pair: tuple(dict.fromkeys((*self.runner._scope_seeds.get(row.pair, ()), *row.candidates)))
                       for row in scan.sections if row.pair in partitions}
         reads = {}
+        missing = self.information_gaps()
         section_specific = len({item.operand.section_id for item in obligations
                                 if item.operand.section_id is not None}) > 1
         for obligation in obligations:
             pairs = tuple(pair for pair in obligation.locations if pair in partitions)
-            if self.runner.comparison_scan is not None:
+            direct = information_read(self.runner.corpus, missing, pairs, candidates, {})
+            if direct:
+                reads.setdefault(direct.chunk_id, []).extend(direct.spans)
+            elif self.runner.comparison_scan is not None:
                 hints = scan.shortlist(pairs, mechanism_hint=True)
                 chosen = next((row["infrastructure_mechanism_hint"] for row in hints
                                if row.get("infrastructure_mechanism_hint")), None)
@@ -620,6 +633,11 @@ class RecursiveSession:
         sources = self.evidence_sources()
         if managed:
             blocked = exclude or set()
+            missing = self.information_gaps()
+            read = information_read(self.runner.corpus, missing, partitions, candidates, seen,
+                                    delivered_text=set(self.delivered_span_text))
+            if read is not None:
+                return read
             sources = tuple((item.operand, tuple(pair for pair in item.locations if pair in partitions and pair not in blocked))
                             for item in self.runner._ledger.for_scope(partitions))
             sources = tuple((operand, pairs) for operand, pairs in sources if pairs)
@@ -631,9 +649,58 @@ class RecursiveSession:
             question=self.runner._evidence_plan.intent.question if self.runner._evidence_plan else self.invocation.question,
         )
 
+    def claim_repair_read(self) -> tuple[RecoveryRead, SpanFindingDraft] | None:
+        """Locate candidate support for one rejected record. Submission must validate again."""
+        ledger = self.runner._ledger
+        scan = self.runner.discovery_scan or self.runner.comparison_scan
+        for key, (draft, code) in tuple(self.claim_repairs.items()):
+            pair, _ = key
+            del self.claim_repairs[key]
+            self.attempted_claim_repairs.add(key)
+            local = tuple(item for item in ledger.information if pair in item.locations)
+            year = self.runner.corpus.get_filing(pair.document_id).fiscal_year
+            if local and not any(item.rank(draft.claim, year)[0] for item in local):
+                continue
+            original = {item.chunk_id: self.runner.corpus.get_chunk(item.chunk_id) for item in draft.evidence}
+            original_offsets = {chunk_id: passage_spans(chunk.text) for chunk_id, chunk in original.items()}
+            cited = tuple(original[item.chunk_id].text[slice(*original_offsets[item.chunk_id][item.span_id])]
+                          for item in draft.evidence)
+            candidates = next((row.candidates for row in scan.sections if row.pair == pair), ()) if scan else ()
+            chunks = tuple(dict.fromkeys((*original, *(item.chunk_id for item in candidates))))
+            best = None
+            for chunk_id in chunks:
+                chunk = self.runner.corpus.get_chunk(chunk_id)
+                if (chunk.document_id, chunk.section_id) != (pair.document_id, pair.section_id):
+                    continue
+                offsets = passage_spans(chunk.text)
+                for span, bounds in offsets.items():
+                    if any(item.chunk_id == chunk_id and item.span_id == span for item in draft.evidence):
+                        continue
+                    excerpt = chunk.text[slice(*bounds)]
+                    if code == "unsupported_amount":
+                        fits = not unsupported_amount(draft.claim, (*cited, excerpt))
+                    else:
+                        fits = not unsupported_assertion(draft.claim, (*cited, excerpt), (year,))
+                    if not fits:
+                        continue
+                    ranked = max((item.rank(excerpt, year) for item in local), default=(0, 0, 0))
+                    overlap = len(set(tokenize(draft.claim)).intersection(tokenize(excerpt)))
+                    priority = (ranked, chunk_id in original, overlap)
+                    if overlap and (best is None or priority > best[0]):
+                        context = [(item.span_id, offsets[item.span_id]) for item in draft.evidence
+                                   if item.chunk_id == chunk_id and item.span_id in offsets
+                                   and min(abs(offsets[item.span_id][0] - bounds[1]),
+                                           abs(bounds[0] - offsets[item.span_id][1])) <= 8]
+                        spans = tuple(sorted([(span, bounds), *context], key=lambda entry: entry[1]))
+                        best = (priority, RecoveryRead(pair, "claim_support", chunk_id,
+                                                       tuple(dict.fromkeys(key for key, _ in spans))))
+            if best is not None:
+                return best[1], draft
+        return None
+
     def record_recovery(self, read: RecoveryRead, step: ToolTrace) -> None:
         for source, chunk, span in self._capture_locators(step):
-            if source == read.pair and span not in self.direct_spans.get(chunk, ()):
+            if source == read.pair and (read.reason == "claim_support" or span not in self.direct_spans.get(chunk, ())):
                 self.recovery_capture.setdefault(source, set()).add((chunk, span))
 
     def generic_findings_ready(self) -> bool:
@@ -847,7 +914,13 @@ class RecursiveSession:
             if issue.code == "cross_year_claim":
                 receipt["repair"] = "Describe only what the cited filing reports. Compare years in synthesis."
             if issue.code == "unsupported_amount":
-                receipt["repair"] = "Select the span that states the amount and its unit, or remove the amount."
+                receipt["repair"] = "Select the span that states the quantity and its unit, or remove the quantity."
+            if (self.runner._ledger is not None and issue.path == f"{path}.claim"
+                    and issue.code in {"unsupported_amount", "unsupported_assertion"}):
+                if source := resolved_sources.get(index):
+                    key = (source, normalized_claim(draft.claim))
+                    if key not in self.attempted_claim_repairs:
+                        self.claim_repairs.setdefault(key, (draft, issue.code))
             receipts.append(receipt)
 
         if self.focused_investigation:
@@ -1415,8 +1488,6 @@ class RecursiveSession:
         if existing is not None:
             return existing
         count = len(self.retained_findings) + len(staged)
-        if count >= MAX_FINDINGS:
-            raise FindingValidationError(path, "limit", "finding_limit", f"At most {MAX_FINDINGS} local findings can be retained.")
         finding = Finding(
             finding_id=f"{self.invocation.invocation_id}:finding-{count + 1}",
             company_name=self.runner.corpus.get_filing(source.document_id).company_name,
@@ -1424,6 +1495,17 @@ class RecursiveSession:
             analysis_status=draft.analysis_status, coverage_status=partition_status(coverage, target),
             uncertainty=draft.uncertainty, conflict=draft.conflict,
         )
+        if self.runner._ledger is not None:
+            signature = finding_signature(finding)
+            for previous in (*self.retained_findings.values(), *staged.values()):
+                if finding_signature(previous) != signature:
+                    continue
+                if (previous.analysis_status == "analyzed" or finding.analysis_status != "analyzed") and (
+                    set(item.quote for item in finding.evidence) <= set(item.quote for item in previous.evidence)
+                ):
+                    return previous
+        if count >= MAX_FINDINGS:
+            raise FindingValidationError(path, "limit", "finding_limit", f"At most {MAX_FINDINGS} local findings can be retained.")
         staged[key] = finding
         return finding
 

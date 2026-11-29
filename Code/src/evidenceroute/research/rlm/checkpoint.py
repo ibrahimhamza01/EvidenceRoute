@@ -27,7 +27,7 @@ from evidenceroute.research.rlm.interpretation import InterpretationLimits
 from evidenceroute.research.rlm.natural_language import QuestionResearchResult
 from evidenceroute.research.rlm.publication import ResearchPublication, publish_coordinated, publish_research_findings
 from evidenceroute.research.rlm.coordination import SynthesisRecord
-from evidenceroute.research.rlm.obligations import ObligationProgress
+from evidenceroute.research.rlm.obligations import ObligationLedger, ObligationProgress, compile_information
 from evidenceroute.research.rlm.coverage import SectionTarget
 from evidenceroute.research.rlm.planning import CompanyPartition, ResearchPlan
 from evidenceroute.research.rlm.recursive import RecursiveResearch
@@ -108,7 +108,7 @@ def _sum_usage(entries: Iterable[CorpusUsage]) -> CorpusUsage:
 
 
 class ResearchCheckpoint(_CheckpointModel):
-    version: Literal[1, 2, 3, 4, 5, 6]
+    version: Literal[1, 2, 3, 4, 5, 6, 7]
     corpus_identity: Annotated[str, Field(pattern=r"^sha256:[a-f0-9]{64}$")]
     plan: ResearchPlan
     runs: tuple[CheckpointRun, ...] = Field(min_length=1, max_length=MAX_CHECKPOINT_RUNS)
@@ -130,10 +130,33 @@ class ResearchCheckpoint(_CheckpointModel):
     def citations(self) -> tuple[EvidenceRef, ...]:
         return tuple(sorted({ref for run in self.runs for ref in run.citations}, key=lambda ref: ref.chunk_id))
 
+    def _coordinated_record(self, run: CheckpointRun) -> SynthesisRecord:
+        record = run.synthesis
+        if record.information is not None:
+            return record
+        obligations = tuple(row.obligation for row in run.obligations)
+        information = compile_information(self.plan, obligations)
+        if not information:
+            return record
+        findings = {finding.finding_id: finding for entry in self.runs for node in entry.coverage.invocations
+                    for finding in node.findings}
+        recorded_ids = {fid for row in run.obligations for fid in row.validated_findings}
+        ledger = ObligationLedger(obligations, findings={fid: f for fid, f in findings.items() if fid in recorded_ids},
+                                  synthesis_acknowledged=set(record.acknowledged), selected=set(record.selected),
+                                  information=information)
+        conclusions = tuple(
+            item.model_copy(update={"disposition": "partial"})
+            if item.disposition == "answered" and any(
+                not slot.covered(tuple(findings[b.finding_id] for b in item.bindings), item.statement)
+                for slot in information
+            ) else item for item in record.conclusions
+        )
+        return replace(record, conclusions=conclusions, information=ledger.information_progress(conclusions))
+
     @property
     def publication(self) -> ResearchPublication:
         """Render original investigator evidence from the saved ledger, including continuations."""
-        coordinated = [run.synthesis for run in self.runs if run.synthesis is not None]
+        coordinated = [self._coordinated_record(run) for run in self.runs if run.synthesis is not None]
         if coordinated:
             if self.plan.intent.objective == "year_over_year":
                 records = {}
@@ -192,7 +215,12 @@ class ResearchCheckpoint(_CheckpointModel):
     @property
     def research_status(self) -> Literal["incomplete", "unverified"]:
         # A focused continuation alone cannot certify multi-run analytical completeness.
-        return self.runs[0].research_status if len(self.runs) == 1 else "incomplete"
+        if len(self.runs) != 1:
+            return "incomplete"
+        run = self.runs[0]
+        if run.synthesis is not None and any(row.gap for row in self._coordinated_record(run).information or ()):
+            return "incomplete"
+        return run.research_status
 
     @property
     def historical_usage(self) -> CorpusUsage:
@@ -284,6 +312,9 @@ def plan_continuation(checkpoint: ResearchCheckpoint, companies: tuple[str, ...]
         selected = {row.obligation.operand.ticker for row in coordinated.obligations
                     if row.gap is not None and row.obligation.locations}
         selected.update(group.ticker for group in checkpoint.assignments if group.pending_reason not in (None, "not_selected"))
+        gaps = {pair for row in checkpoint._coordinated_record(coordinated).information or () if row.gap is not None
+                for pair in row.slot.locations}
+        selected.update(group.ticker for group in plan.groups if gaps.intersection(group.targets))
     elif companies is None:
         completed = {group.ticker for run in checkpoint.runs if run.comparative_capture
                      for group in run.groups if group.outcome and group.outcome.assignment_status == "completed"}
@@ -322,8 +353,13 @@ def continue_research(
     locations = None
     if latest is not None and companies is None:
         scope = {pair for group in selection.groups for pair in group.targets}
-        locations = tuple(dict.fromkeys(pair for row in latest for pair in row.obligation.locations
-                                        if not row.validated_findings and pair in scope))
+        record = checkpoint._coordinated_record(checkpoint.runs[-1])
+        ledger = ObligationLedger(tuple(row.obligation for row in latest))
+        ledger.retain(checkpoint.findings)
+        gaps = [pair for row in record.information or () if row.gap == "no_responsive_evidence"
+                for pair in ledger.next_locations(row.slot) if pair in scope]
+        locations = tuple(dict.fromkeys([*gaps, *(pair for row in latest for pair in row.obligation.locations
+                                                  if not row.validated_findings and pair in scope)]))
     result = execute_corpus_research(
         checkpoint.plan, runner, limits=limits, max_groups=max_groups, discovery=checkpoint.discovery,
         scan_terms=checkpoint.scan_terms or None, root_guidance=goal, _target_companies=targets,

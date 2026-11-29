@@ -44,16 +44,27 @@ _CAUSAL = re.compile(r"\b(?:because|due to|attribut\w+ to|as a result of|driven 
 _MONEY = re.compile(r"(?P<currency>US\$|\$|USD)\s*(?P<number>\d[\d,]*(?:\.\d+)?)"
                     r"\s*(?P<scale>trillion|billion|million|thousand)?\b", re.IGNORECASE)
 _MONEY_SCALE = {"thousand": 1_000, "million": 1_000_000, "billion": 10**9, "trillion": 10**12}
+_PERCENT = re.compile(r"(?P<number>\d[\d,]*(?:\.\d+)?)\s*(?P<unit>%|percentage points?\b|percent\b)", re.I)
+_NUMBER = re.compile(r"\b(?P<number>\d[\d,]*(?:\.\d+)?)(?:\s+(?P<scale>trillion|billion|million|thousand))?\b", re.I)
+
+
+def quantities(text: str, *, include_counts: bool = False) -> frozenset[tuple[str, Decimal]]:
+    """Normalize explicit amounts and rates. Bare reporting years are scope, not values."""
+    amounts = {("currency", Decimal(match["number"].replace(",", ""))
+                * _MONEY_SCALE.get((match["scale"] or "").lower(), 1)) for match in _MONEY.finditer(text)}
+    amounts.update(("points" if "point" in match["unit"].lower() else "rate",
+                    Decimal(match["number"].replace(",", ""))) for match in _PERCENT.finditer(text))
+    if include_counts:
+        remainder = _PERCENT.sub(" ", _MONEY.sub(" ", text))
+        amounts.update(("count", Decimal(match["number"].replace(",", ""))
+                        * _MONEY_SCALE.get((match["scale"] or "").lower(), 1)) for match in _NUMBER.finditer(remainder)
+                       if match["scale"] or not _YEAR.fullmatch(match["number"]))
+    return frozenset(amounts)
 
 
 def unsupported_amount(text: str, excerpts: Iterable[str]) -> bool:
-    """Check literal dollar amounts. Equivalent scales and number formatting are allowed."""
-    def amounts(value: str) -> set[Decimal]:
-        return {Decimal(match["number"].replace(",", "")) * _MONEY_SCALE.get((match["scale"] or "").lower(), 1)
-                for match in _MONEY.finditer(value)}
-
-    requested = amounts(text)
-    return bool(requested and requested - set().union(*(amounts(quote) for quote in excerpts)))
+    requested = quantities(text)
+    return bool(requested and requested - set().union(*(quantities(quote) for quote in excerpts)))
 
 
 def unsupported_assertion(text: str, quotes: Iterable[str], filing_years: Iterable[int] = ()) -> bool:
@@ -222,6 +233,16 @@ class Finding:
     coverage_status: CoverageStatus
     uncertainty: str | None
     conflict: str | None
+
+
+def finding_signature(finding: Finding) -> tuple:
+    """Collapse repeated claims in one source while preserving different values and qualifications."""
+    source = finding.evidence[0].source
+    return (source.document_id, source.section_id, normalized_claim(finding.claim), normalized_claim(finding.conflict))
+
+
+def normalized_claim(text: str | None) -> str:
+    return " ".join((text or "").casefold().split()).rstrip(".")
 
 
 @dataclass(frozen=True)
