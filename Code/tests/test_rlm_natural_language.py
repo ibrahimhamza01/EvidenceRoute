@@ -752,6 +752,74 @@ def _comparison(**overrides):
     )
 
 
+@pytest.mark.parametrize("recover_after_unknown_field", [False, True])
+def test_missing_operands_recovered_through_native_interpretation(corpus, recover_after_unknown_field):
+    question = "How do Apple and Amazon describe foreign currency exposure in their FY2024 filings?"
+    data = _comparison(companies=["Apple Inc.", "AMZN"], fiscal_years=[2024], section_selection="inferred",
+                       section_ids=["item_7", "item_1a"], phrases=["foreign currency"])
+    if recover_after_unknown_field:
+        steps = [_interpretation(data | {"private extra": "private value"}), _interpretation(data)]
+    else:
+        steps = [_interpretation(data | {"question": question, "fiscal_years": [2024]})]
+    transport = MockTransport(steps)
+    result = _run(corpus, transport, question=question, max_batches=0)
+    report = result.interpretation
+    assert report.outcome.status == "ready"
+    assert report.outcome.intent.section_ids == ("item_7", "item_1a")
+    assert tuple((op.ticker, op.filing_year, op.section_id, op.period_text)
+                 for op in report.outcome.intent.required_operands) == (
+        ("AAPL", 2024, None, None), ("AMZN", 2024, None, None),
+    )
+    assert len(transport.requests) == (2 if recover_after_unknown_field else 1)
+    if recover_after_unknown_field:
+        assert report.validation_failures[0].issues == (ValidationIssue("submission", "schema", "extra_forbidden"),)
+        assert "private extra" not in str(transport.requests[1])
+        assert "private value" not in str(report)
+    else:
+        assert report.validation_failures == ()
+
+
+@pytest.mark.parametrize(("years", "sections", "expected"), [
+    ([2023, 2024], ["item_1"], ((2023, "item_1"), (2024, "item_1"))),
+    ([2024], ["item_1", "item_7"], ((2024, "item_1"), (2024, "item_7"))),
+    ([2023, 2024], ["item_1", "item_7"], ()),
+])
+def test_missing_operands_require_a_unique_comparison_axis(corpus, years, sections, expected):
+    data = _comparison(companies=["AAPL"], fiscal_years=years, section_selection="explicit", section_ids=sections,
+                       required_operands=[])
+    result = _run(corpus, MockTransport([_interpretation(data)]), max_provider_attempts=1, max_batches=0)
+    if expected:
+        assert tuple((op.filing_year, op.section_id) for op in result.plan.intent.required_operands) == expected
+    else:
+        assert result.plan is None
+        assert result.interpretation.validation_failures[0].issues[0].code == "operands_required"
+
+
+def test_conflicting_scope_echo_is_rejected_and_correction_cannot_adopt_it(corpus):
+    data = _comparison(companies=["AAPL", "AMZN"], fiscal_years=[2024])
+    first = data | {"companies": ["AAPL", "Unlisted Corp."]}
+    corrected = _comparison(companies=["AAPL", "Unlisted Corp."], fiscal_years=[2024])
+    result = _run(corpus, MockTransport([_interpretation(first), _interpretation(corrected)]), max_batches=0)
+    assert result.plan is None
+    assert [item.issues for item in result.interpretation.validation_failures] == [
+        (ValidationIssue("requirements.companies", "inconsistent_requirements", "conflicting_redundant_field"),),
+        (ValidationIssue("requirements.companies", "inconsistent_requirements", "correction_changed_scope"),),
+    ]
+    assert "Unlisted Corp." not in str(result.interpretation)
+
+
+def test_correction_can_reuse_valid_literal_period_operands(corpus):
+    scope = dict(companies=["AAPL"], fiscal_years=[2024], section_selection="explicit", section_ids=["item_7"])
+    first = _comparison(**scope, required_operands=[
+        {**_operand("AAPL", 2024, "item_7"), "period_text": period} for period in ("first quarter", "second quarter")
+    ]) | {"private extra": "private value"}
+    corrected = _comparison(**scope)
+    result = _run(corpus, MockTransport([_interpretation(first), _interpretation(corrected)]), max_batches=0,
+                  question="Compare first quarter and second quarter expenses in Apple's FY2024 Item 7.")
+    assert tuple(op.period_text for op in result.plan.intent.required_operands) == ("first quarter", "second quarter")
+    assert result.interpretation.correction_attempt == 2
+
+
 class RecordingClient(ScriptedModelClient):
     def __init__(self, decisions):
         super().__init__(decisions)

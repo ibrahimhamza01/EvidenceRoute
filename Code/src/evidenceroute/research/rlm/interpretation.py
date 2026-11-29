@@ -257,7 +257,9 @@ def _field_path(location: tuple, *, extra: bool) -> str:
     if root == "requirements" and tail and tail[0] in _Requirements.model_fields:
         path += "." + tail.pop(0)
     if tail and type(tail[0]) is int and 0 <= tail[0] < 50:
-        path += f"[{tail[0]}]"
+        path += f"[{tail.pop(0)}]"
+        if path.startswith("requirements.required_operands[") and tail and tail[0] in _Operand.model_fields:
+            path += "." + tail[0]
     return path
 
 
@@ -282,6 +284,28 @@ def _schema_issues(error: ValidationError) -> tuple[ValidationIssue, ...]:
 
 def _inconsistent(field: str, code: str) -> _InvalidInterpretation:
     return _InvalidInterpretation(ValidationIssue(field, "inconsistent_requirements", code))
+
+
+def _normalize_redundant_fields(arguments: dict, question: str) -> dict:
+    """Remove known echoes only when their canonical values agree exactly."""
+    normalized = arguments.copy()
+    requirements = arguments.get("requirements")
+    if isinstance(requirements, dict):
+        requirements = requirements.copy()
+        normalized["requirements"] = requirements
+    for container, prefix in ((normalized, ""), (requirements, "requirements.")):
+        if isinstance(container, dict) and "question" in container:
+            if container["question"] != question:
+                raise _inconsistent(prefix + "question", "conflicting_redundant_field")
+            del container["question"]
+    if isinstance(requirements, dict):
+        for name in _Requirements.model_fields:
+            if name not in normalized or name not in requirements:
+                continue
+            if json.dumps(normalized[name], sort_keys=True) != json.dumps(requirements[name], sort_keys=True):
+                raise _inconsistent(f"requirements.{name}", "conflicting_redundant_field")
+            del normalized[name]
+    return normalized
 
 
 @dataclass(frozen=True)
@@ -323,7 +347,7 @@ def _inventory(corpus: CorpusEnvironment, budget: InterpretationBudget) -> dict:
 _SCOPE_FIELDS = {
     name: TypeAdapter(_Requirements.model_fields[name].rebuild_annotation(),
                       config=ConfigDict(strict=True, str_strip_whitespace=True))
-    for name in ("objective", "company_selection", "companies", "fiscal_years",
+    for name in ("objective", "company_selection", "companies", "fiscal_years", "comprehensive",
                  "section_selection", "section_ids", "inferred_fields")
 }
 
@@ -365,6 +389,8 @@ def _scope_to_preserve(arguments: dict, latest_year: int, question: str, invento
         # The generic executor keeps objective review. The mode preserves the comparison.
         scope["objective"] = "review"
         scope["interpretation_mode"] = "generic_synthesis"
+    if mode in ("ai_infrastructure_comparison", "generic_synthesis") and not scope.get("comprehensive"):
+        scope.pop("comprehensive", None)
     operands = requirements.get("required_operands")
     if isinstance(operands, list):
         valid_operands = []
@@ -405,6 +431,9 @@ def _scope_to_preserve(arguments: dict, latest_year: int, question: str, invento
         kept = tuple(item for item in scope["required_operands"] if _operand_in_scope(item, scope, inventory, question))
         if kept:
             scope["required_operands"] = kept
+            scope["reuse_operands"] = len(kept) == len(operands) >= 2 and all(
+                _period_allowed(item.period_text, question) for item in valid_operands
+            )
         else:
             scope.pop("required_operands", None)
     return scope
@@ -470,12 +499,35 @@ def _exceeds_operand_capacity(requirements: _Requirements, inventory: dict) -> b
         return True
     if requirements.company_selection == "all" and len(inventory["companies"]) > 8:
         return True
-    if len({_name_key(company) for company in requirements.companies}) > 8:
+    if len(_canonical_selectors(requirements.companies, inventory)) > 8:
         return True
     if len(set(requirements.fiscal_years)) > 8:
         return True
     return (requirements.section_selection == "explicit"
             and len({section.lower() for section in requirements.section_ids}) > 8)
+
+
+def _derive_operands(
+    requirements: _Requirements, inventory: dict, sections: tuple[str, ...],
+) -> tuple[_Operand, ...]:
+    """Expand one comparison dimension without guessing how multiple dimensions pair."""
+    if requirements.company_selection != "explicit" or "fiscal_years" in requirements.inferred_fields:
+        return ()
+    companies = {}
+    for selector in requirements.companies:
+        key = _name_key(selector)
+        if not any(_name_key(row["ticker"]) == key for row in inventory["companies"]) and sum(
+            any(_name_key(name) == key for name in row["names"]) for row in inventory["companies"]
+        ) > 1:
+            return ()
+        company = _resolve_company(selector, inventory)
+        companies.setdefault(_name_key(company), company)
+    years = tuple(dict.fromkeys(requirements.fiscal_years))
+    locations = sections if requirements.section_selection == "explicit" else sections[:1]
+    if sum(len(axis) > 1 for axis in (companies, years, locations)) != 1:
+        return ()
+    return tuple(_Operand(ticker=company, filing_year=year, section_id=section)
+                 for company in companies.values() for year in years for section in locations)
 
 
 def _bound_operands(
@@ -515,15 +567,19 @@ def _bound_operands(
 
 def _preserve_scope(requirements: _Requirements, previous: dict, inventory: dict, mode: str) -> None:
     for field, original in previous.items():
-        if field in {"interpretation_mode", "required_operands"}:
+        if field in {"interpretation_mode", "required_operands", "reuse_operands", "comprehensive"}:
             continue
         corrected = getattr(requirements, field)
         if field == "companies":
             original = _canonical_selectors(original, inventory)
             corrected = _canonical_selectors(corrected, inventory)
         elif field == "section_ids":
-            original = {item.lower() for item in original}
-            corrected = {item.lower() for item in corrected}
+            if previous.get("section_selection") == "inferred":
+                original = tuple(dict.fromkeys(item.lower() for item in original))
+                corrected = tuple(dict.fromkeys(item.lower() for item in corrected))
+            else:
+                original = {item.lower() for item in original}
+                corrected = {item.lower() for item in corrected}
         elif field == "fiscal_years":
             original, corrected = set(original), set(corrected)
             if previous.get("objective") == "year_over_year" and len(original) == 1 and original <= corrected:
@@ -532,6 +588,8 @@ def _preserve_scope(requirements: _Requirements, previous: dict, inventory: dict
             raise _inconsistent(f"requirements.{field}", "correction_changed_scope")
     if previous.get("interpretation_mode") not in (None, mode):
         raise _inconsistent("mode", "correction_changed_scope")
+    if "comprehensive" in previous and previous["comprehensive"] != requirements.comprehensive:
+        raise _inconsistent("requirements.comprehensive", "correction_changed_scope")
     if "required_operands" in previous:
         original_operands = {_operand_identity(item, inventory) for item in previous["required_operands"]}
         corrected_operands = {_operand_identity(item, inventory) for item in requirements.required_operands}
@@ -584,6 +642,7 @@ class BedrockIntentInterpreter(BedrockRootClient):
                 self.validation_failures += (InterpretationValidationFailure(len(self.last_attempts), exc.issues),)
                 if correcting:
                     raise
+                _normalize_inference(arguments)
                 previous_scope = _scope_to_preserve(arguments, inventory["latest_fiscal_year"], question, inventory)
                 content["validation_feedback"] = exc.issues
             except ClaudeModelError as exc:
@@ -600,8 +659,9 @@ class BedrockIntentInterpreter(BedrockRootClient):
     def _validate_interpretation(
         question: str, arguments: dict, inventory: dict, previous_scope: dict,
     ) -> InterpretationOutcome:
-        _normalize_inference(arguments)
         try:
+            arguments = _normalize_redundant_fields(arguments, question)
+            _normalize_inference(arguments)
             parsed = _Interpretation.model_validate_json(json.dumps(arguments, allow_nan=False))
         except ValidationError as exc:
             raise _InvalidInterpretation(*_schema_issues(exc)) from None
@@ -640,8 +700,6 @@ class BedrockIntentInterpreter(BedrockRootClient):
                 raise _inconsistent("requirements.objective", "objective_mode_mismatch")
             if not requirements.comprehensive:
                 raise _inconsistent("requirements.comprehensive", "comprehensive_required_for_synthesis")
-            if len(requirements.required_operands) < 2:
-                raise _inconsistent("requirements.required_operands", "operands_required")
         elif requirements.objective != "review":
             raise _inconsistent("requirements.objective", "objective_mode_mismatch")
         elif requirements.required_operands:
@@ -665,9 +723,13 @@ class BedrockIntentInterpreter(BedrockRootClient):
             if requirements.scope_notes is None:
                 raise _inconsistent("requirements.scope_notes", "scope_notes_required")
 
-        _preserve_scope(requirements, previous_scope, inventory, parsed.mode)
         final_sections = ((_RISK_SECTION_ID,) if requirements.section_selection == "risk_factors_default"
                           else tuple(dict.fromkeys(section.lower() for section in requirements.section_ids)))
+        if parsed.mode == "generic_synthesis" and not requirements.required_operands:
+            recovered = (previous_scope["required_operands"] if previous_scope.get("reuse_operands")
+                         else _derive_operands(requirements, inventory, final_sections))
+            requirements = requirements.model_copy(update={"required_operands": recovered})
+        _preserve_scope(requirements, previous_scope, inventory, parsed.mode)
         operands = (_bound_operands(question, requirements, inventory, final_sections)
                     if parsed.mode == "generic_synthesis" else ())
         intent_data = requirements.model_dump(exclude={"section_selection", "required_operands"})
