@@ -12,7 +12,7 @@ from uuid import uuid4
 
 from pydantic import Field, ValidationError
 
-from evidenceroute.research.rlm.adaptive_scope import _matches, normalize_scope_phrase
+from evidenceroute.research.rlm.adaptive_scope import QuestionFocus, _matches
 from evidenceroute.research.rlm.budget import BudgetExceeded, FinalizationPolicy, SharedBudget, SharedLimits
 from evidenceroute.research.rlm.comparison import (
     CompactAssessment, CompactComparisonDraft, Comparison, _has_ai_context, render_comparisons,
@@ -28,7 +28,7 @@ from evidenceroute.research.rlm.evidence_recovery import RecoveryRead, choose_re
 from evidenceroute.research.rlm.findings import (
     MAX_FINDINGS, MAX_FINDINGS_PER_SUBMISSION, AnalysisStatus, EvidenceDraft, Finding, FindingDraft, FindingEvidence,
     FindingValidationError, FindingValidationIssue, PartitionCoverage, SpanEvidenceDraft, SpanFindingDraft,
-    CaptureFindings, ComparativeCaptureFindings, SubmitFindings, finding_schema_issues, partition_status,
+    CaptureFindings, ComparativeCaptureFindings, ScopedCaptureFindings, SubmitFindings, finding_schema_issues, partition_status,
     render_findings, unsupported_assertion,
 )
 from evidenceroute.research.rlm.synthesis import Conclusion, SourceOperand, render_conclusion, resolve_conclusions
@@ -350,6 +350,7 @@ class RecursiveSession:
         self.capture_seen: dict[SectionTarget, set[tuple[str, str]]] = {}
         self.capture_recovery_used: set[SectionTarget] = set()
         self.capture_repair: set[SectionTarget] = set()
+        self.capture_sufficiency: Literal["sufficient", "needs_evidence"] | None = None
         self.recovery_used = False
         self.recovery_capture: dict[SectionTarget, set[tuple[str, str]]] = {}
         self.reference_synthesis = bool(invocation.required_operands) or self.compact_comparative or self.compact_generic_reads or (
@@ -408,9 +409,10 @@ class RecursiveSession:
             fresh = locators.get(source, set()) - self.capture_seen.get(source, set())
             if not fresh:
                 continue
+            focus = QuestionFocus.from_question(self.runner._evidence_plan.intent.question, terms)
             covered = set().union(*(
                 _matches(item.quote, terms) for finding in self.submitted_findings.values()
-                for item in finding.evidence if item.source.document_id == source.document_id
+                for item in finding.evidence if item.source.document_id == source.document_id and focus.rank(item.quote)[0] >= 2
             ))
             gaps = tuple(term for term in terms if term not in covered)
             if gaps:
@@ -418,7 +420,8 @@ class RecursiveSession:
                 for chunk_id, span in fresh:
                     chunk = self.runner.corpus.get_chunk(chunk_id)
                     start, end = passage_spans(chunk.text)[span]
-                    if _matches(chunk.text[start:end], gaps):
+                    text = chunk.text[start:end]
+                    if focus.rank(text)[0] >= 2 and _matches(text, gaps):
                         matches.add((chunk_id, span))
                 if matches:
                     candidates[source] = matches
@@ -442,6 +445,10 @@ class RecursiveSession:
         return len(self.retained_findings) < MAX_FINDINGS and bool(
             set(self.invocation.partitions or ()) - self.submitted_sources() - self.capture_recovery_used
         )
+
+    @property
+    def remaining_findings(self) -> int:
+        return MAX_FINDINGS - len(self.retained_findings)
 
     def submitted_sources(self) -> set[SectionTarget]:
         return {SectionTarget(item.source.document_id, item.source.section_id)
@@ -479,16 +486,20 @@ class RecursiveSession:
                 sources.append((operand, pairs))
         return tuple(sources)
 
-    def topical_evidence_ready(self) -> bool:
+    def topical_evidence_ready(self, *, local_only: bool = False) -> bool:
         plan = self.runner._evidence_plan
         scan = self.runner.discovery_scan
-        if (not self.capture_reserved or plan is None or not scan or scan.stop_reason or not self.submitted_findings
+        if (not self.capture_reserved or plan is None or not scan or not self.submitted_findings
+                or self.capture_sufficiency == "needs_evidence"
                 or (plan.intent.comprehensive and not plan.intent.required_operands)):
             return False
-        phrases = tuple(normalize_scope_phrase(phrase) for phrase in scan.terms)
+        findings = tuple(self.submitted_findings.values())
+        if not local_only:
+            findings += tuple(self.delivered_findings.values())
         return evidence_ready(
             plan.intent.question, plan.requested_companies, self.evidence_sources(),
-            tuple(self.submitted_findings.values()) + tuple(self.delivered_findings.values()), phrases, self.scope_focus,
+            findings, scan.terms, self.scope_focus,
+            assessed=self.capture_sufficiency == "sufficient",
         )
 
     def reference_handoff(self, pending: Iterable[ToolTrace]) -> str | None:
@@ -539,6 +550,7 @@ class RecursiveSession:
             tuple(self.submitted_findings.values()) + tuple(self.delivered_findings.values()),
             seen, self.untried_sources, urgent=urgent, phrases=phrases,
             attempted_chunks=self.direct_ids, focus=self.scope_focus, delivered_text=set(self.delivered_span_text),
+            question=self.runner._evidence_plan.intent.question,
         )
 
     def record_recovery(self, read: RecoveryRead, step: ToolTrace) -> None:
@@ -655,6 +667,8 @@ class RecursiveSession:
         schema = SubmitFindings
         if self.capture_reserved:
             schema = ComparativeCaptureFindings if self.compact_comparative else CaptureFindings
+        if self.focused_investigation:
+            schema = ScopedCaptureFindings
         return {
             "name": SUBMIT_FINDINGS,
             "description": f"Retain up to {MAX_FINDINGS_PER_SUBMISSION} supported findings per call, "
@@ -713,7 +727,8 @@ class RecursiveSession:
         cap = self.runner.local_limits.max_response_bytes
         drafts = arguments.get("findings")
         minimum = 0 if self.capture_reserved else 1
-        if (arguments.keys() != {"findings"} or not isinstance(drafts, list)
+        fields = {"findings", "sufficiency"} if self.focused_investigation else {"findings"}
+        if (arguments.keys() - fields or not isinstance(drafts, list)
                 or not minimum <= len(drafts) <= MAX_FINDINGS_PER_SUBMISSION):
             issue = FindingValidationIssue("findings", "schema", "invalid_submission")
             content = error_observation("invalid_arguments",
@@ -723,6 +738,9 @@ class RecursiveSession:
         receipts = []
         accepted = []
         issues = []
+        sufficiency = arguments.get("sufficiency")
+        if sufficiency not in (None, "sufficient", "needs_evidence"):
+            issues.append(FindingValidationIssue("sufficiency", "schema", "literal_error"))
         for index, raw in enumerate(drafts):
             path = f"findings[{index}]"
             try:
@@ -747,6 +765,11 @@ class RecursiveSession:
             issues.append(issue)
             receipts.append({"index": index, "status": "rejected", "code": issue.code, "path": issue.path})
 
+        if self.focused_investigation:
+            self.capture_sufficiency = (
+                "needs_evidence" if sufficiency == "needs_evidence"
+                else "sufficient" if sufficiency == "sufficient" and accepted and not issues else None
+            )
         share = min(cap, batch_share) if batch_share is not None else cap
         for count in range(len(receipts), -1, -1):
             content = observation_json({"ok": True, "result": {
@@ -967,6 +990,7 @@ class RecursiveSession:
     def _rank_child_findings(self, findings: tuple[Finding, ...]) -> tuple[Finding, ...]:
         question = self.invocation.question.split("\nObjective:", 1)[0]
         phrases = self.runner.discovery_scan.terms if self.runner.discovery_scan else ()
+        focus = QuestionFocus.from_question(question, phrases) if self.runner._evidence_plan else None
 
         def rank(finding: Finding) -> tuple:
             source = finding.evidence[0].source
@@ -976,7 +1000,8 @@ class RecursiveSession:
             query_hits = max(len(terms.intersection(passage.split())) for passage in passages)
             phrase_hits = [len(phrase.split()) for phrase in phrases
                            if any(f" {phrase} " in passage for passage in passages)]
-            return (query_hits, len(terms & claim), max(phrase_hits, default=0), len(phrase_hits),
+            relationship = max((focus.rank(item.quote) for item in finding.evidence), default=(0, 0, 0)) if focus else ()
+            return (relationship, query_hits, len(terms & claim), max(phrase_hits, default=0), len(phrase_hits),
                     finding.analysis_status == "analyzed")
 
         # Offer the strongest finding for each required source before its

@@ -2507,8 +2507,10 @@ def test_represented_optional_section_still_recovers_an_uncovered_cue(snapshot):
     assert any("River Works" in relationship.text[slice(*passage_spans(relationship.text)[span])] for span in read.spans)
 
 
-@pytest.mark.parametrize("reasoning_history", [False, True])
-def test_topical_finish_uses_compact_refs_with_intact_native_feedback(snapshot, monkeypatch, reasoning_history):
+@pytest.mark.parametrize(("reasoning_history", "finish_mode"), [
+    (False, "unknown_ref"), (True, "unknown_ref"), (False, "overflow"), (False, "direct"),
+])
+def test_topical_finish_uses_compact_refs_with_intact_native_feedback(snapshot, monkeypatch, reasoning_history, finish_mode):
     from evidenceroute.research.rlm.bedrock import BedrockRootClient
     from evidenceroute.research.rlm.corpus_research import CorpusLimits, execute_corpus_research
     from evidenceroute.research.rlm.discovery import DiscoverySpec
@@ -2528,10 +2530,19 @@ def test_topical_finish_uses_compact_refs_with_intact_native_feedback(snapshot, 
         read["output"]["message"]["content"].insert(0, {"reasoningContent": {
             "reasoningText": {"text": "Prior reasoning", "signature": "signed"},
         }})
+    capture = tool("submit_findings", findings=[draft])
+    finals = []
+    if finish_mode == "unknown_ref":
+        finals = [converse_reply(_synthesize("s8"), "bad-finish"), converse_reply(_synthesize("s1"), "child-finish")]
+    elif finish_mode == "overflow":
+        excessive = _synthesize(*(["s1"] * 8 + ["n1"]))
+        excessive["synthesis"]["new_findings"] = [{}] * 9
+        finals = [converse_reply(excessive, "oversized-finish")]
+    else:
+        capture["arguments"]["sufficiency"] = "sufficient"
     sessions = stub_bedrock(monkeypatch, [
         [converse_reply(delegate(pair), "assign"), converse_reply(_synthesize("d1"), "root-finish")],
-        [read, converse_reply(tool("submit_findings", findings=[draft]), "capture"),
-         converse_reply(_synthesize("s8"), "bad-finish"), converse_reply(_synthesize("s1"), "child-finish")],
+        [read, converse_reply(capture, "capture"), *finals],
     ])
     runner = RecursiveResearch(
         corpus, lambda _: BedrockRootClient.from_env(disable_retries=True),
@@ -2545,10 +2556,22 @@ def test_topical_finish_uses_compact_refs_with_intact_native_feedback(snapshot, 
                             max_corpus_attempts=32, max_delegations=1, max_partitions=1, deadline_seconds=90.0),
     )
     child = result.diagnostics[1]["decisions"]
-    assert [step["phase"] for step in child] == ["investigation", "capture", "finalization", "finalization"]
-    assert child[2]["finalization_reason"] == "topical_evidence_ready"
-    assert child[2]["finding_validation"][0]["code"] == "unacknowledged_finding_reference"
-    for request, previous in zip(sessions[1].requests[-2:], ("capture", "bad-finish")):
+    assert [step["phase"] for step in child] == ["investigation", "capture"] + ["finalization"] * len(finals)
+    expected_codes = {
+        "unknown_ref": ["unacknowledged_finding_reference"],
+        "overflow": ["references_only", "bounded_references"],
+    }
+    if finals:
+        assert child[2]["finalization_reason"] == "topical_evidence_ready"
+        assert [issue["code"] for issue in child[2]["finding_validation"]] == expected_codes[finish_mode]
+    else:
+        assert result.diagnostics[1]["settled_by_capture"]
+        _, node = result.coverage.invocations
+        assert not node.selected_local_finding_ids and not node.cited_chunk_ids
+        assert node.findings_acknowledged_by_parent == (node.findings[0].finding_id,)
+        from evidenceroute.research.rlm.checkpoint import create_checkpoint
+        assert create_checkpoint(corpus, result).findings == node.findings
+    for request, previous in zip(sessions[1].requests[2:], ("capture", "bad-finish")):
         if reasoning_history:
             assert request["messages"][1] == read["output"]["message"]
         else:

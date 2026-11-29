@@ -114,6 +114,15 @@ class CaptureFindings(SubmitFindings):
     ))
 
 
+class ScopedCaptureFindings(CaptureFindings):
+    sufficiency: Literal["sufficient", "needs_evidence"] | None = Field(
+        default=None, description="Assess the assignment against the question using all retained findings and this "
+                                  "submission. Choose sufficient when the findings answer the assigned parts, "
+                                  "including the requested source, relation and period. A topical mention alone "
+                                  "does not establish that relation.",
+    )
+
+
 class ComparativeCaptureFindings(CaptureFindings):
     findings: list[SpanFindingDraft] = Field(max_length=MAX_FINDINGS_PER_SUBMISSION, description=(
         "Record an atomic observation supported by acknowledged text from one fiscal year and filing section. "
@@ -144,7 +153,7 @@ _FINDING_FIELDS = frozenset({
     "same_risk", "relevance", "entailment", "rationale", "infrastructure_connection", "ai_specificity",
     "ai_specific_connection",
     "conclusions", "statement", "qualification", "disposition", "bindings",
-    "ticker", "filing_year", "section_id", "period_text",
+    "ticker", "filing_year", "section_id", "period_text", "sufficiency",
 })
 
 

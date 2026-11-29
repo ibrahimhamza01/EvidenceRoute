@@ -242,6 +242,7 @@ def _diagnostics(node: ExecutionTrace, detailed: bool) -> dict:
         "comparison_diagnostics": sum(len(step.finding_validation) for step in node.steps if not step.operations),
     }
     return {"invocation_id": node.invocation.invocation_id, "stop_reason": node.stop_reason,
+            **({"settled_by_capture": True} if node.settled_by_capture else {}),
             "budget_stop": node.budget_stop, "metrics": metrics, "generated_finding_ids": [item.finding_id for item in node.findings],
             "selected_local_finding_ids": node.selected_local_finding_ids,
             "unused_capture_reservation": node.unused_capture_reservation,
@@ -341,7 +342,7 @@ def execute_corpus_research(
         runner._evidence_plan = plan
         runner._scope_seeds = scope_seeds
         runner._scope_focus = {
-            row.pair: row.complementary_phrases for row in scope_probe.sections if row.decision == "selected"
+            row.pair: row.direct_complementary_phrases for row in scope_probe.sections if row.decision == "selected"
         } if scope_probe else {}
 
     if comparative and runner.comparative_capture and scan is not None:

@@ -13,12 +13,19 @@ from evidenceroute.research.rlm.planning import ResearchPlan, resolve_research_p
 from evidenceroute.research.rlm.spans import passage_spans
 from evidenceroute.retrieval import ChunkFilter
 from evidenceroute.retrieval.tokenization import tokenize
+from evidenceroute.schemas import RetrievalResult
 
 
 _PROBE_HITS = 8
-_ISSUER = re.compile(r"\b(?:we|our|us)\b", re.I)
+_ISSUER = re.compile(r"\b(?:we|our|us|the company|the group)\b", re.I)
 _COMPETITION = re.compile(r"\bcompet(?:itors?|ition|e[sd]?|ing)\b", re.I)
 _PLURAL_IES = re.compile(r"\b([a-z]{2,})ies\b")
+_RELATION = re.compile(r"\b(?:us(?:e[sd]?|ing|age)|utiliz\w*|reli\w*|depend\w*|sourc\w*|"
+                       r"manufactured by|provided by|partner\w*|purchas\w*|contract\w*)\b", re.I)
+_ASKS_RELATION = re.compile(r"\b(?:us(?:e[sd]?|ing|age)|utiliz\w*|rely|reliance|depend\w*|"
+                            r"sourc(?:e[sd]?|ing)|purchas\w*|partner with|contract with)\b", re.I)
+_PASSIVE_RELATION = re.compile(r"\b(?:manufactured|provided|supplied|sourced) (?:from|by)\b", re.I)
+_FRAMING = frozenset({"third", "party", "external", "outside", "internal", "use", "describe", "filing", "filings"})
 
 
 @dataclass(frozen=True)
@@ -28,6 +35,7 @@ class SectionProbe:
     matched_phrases: tuple[str, ...]
     complementary_phrases: tuple[str, ...]
     decision: str
+    direct_complementary_phrases: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -37,6 +45,43 @@ class ScopeProbe:
     chunks: int = 0
     stop_reason: str | None = None
     metadata_reads: int = 0
+
+
+@dataclass(frozen=True)
+class QuestionFocus:
+    """Rank answer-bearing passages ahead of incidental mentions in a lexical pool."""
+
+    phrases: tuple[str, ...]
+    terms: frozenset[str]
+    ask_about_competition: bool
+    asks_relationship: bool
+
+    @classmethod
+    def from_question(cls, question: str, phrases: tuple[str, ...], companies: tuple[str, ...] = ()) -> QuestionFocus:
+        terms = normalize_scope_phrase(" ".join(_section_query_terms(question, "", "", companies)))
+        return cls(tuple(dict.fromkeys(map(normalize_scope_phrase, phrases))),
+                   frozenset(terms.split()) - _FRAMING, bool(_COMPETITION.search(question)),
+                   bool(_ASKS_RELATION.search(question)))
+
+    def terms_in(self, text: str) -> set[str]:
+        return _matches(text, self.phrases)
+
+    def rank(self, text: str) -> tuple[int, int, int]:
+        matched = self.terms_in(text)
+        if not matched or (not self.ask_about_competition and _COMPETITION.search(text)):
+            return (0, 0, 0)
+        role = 1
+        if _ISSUER.search(text):
+            role = 3 if self.asks_relationship and _RELATION.search(text) else 2
+        elif not self.asks_relationship or _PASSIVE_RELATION.search(text):
+            role = 2
+        return (role, len(self.terms.intersection(normalize_scope_phrase(text).split())),
+                max(len(term.split()) for term in matched))
+
+
+def complementary_terms(terms: set[str], covered: set[str]) -> set[str]:
+    covered_words = set(" ".join(covered).split())
+    return {term for term in terms if set(term.split()) - _FRAMING - covered_words}
 
 
 def adapt_inferred_scope(
@@ -74,9 +119,10 @@ def adapt_inferred_scope(
         return selected, ScopeProbe(stop_reason="probe_allowance"), {}
 
     question_terms = _section_query_terms(intent.question, "", "", intent.companies)
-    phrases = tuple(dict.fromkeys(normalize_scope_phrase(phrase) for phrase in spec.phrases))
+    focus = QuestionFocus.from_question(intent.question, spec.phrases, intent.companies)
     phrase_tokens = tokenize(" ".join(spec.phrases))
     query = " ".join(dict.fromkeys((*phrase_tokens, *question_terms)))[:MAX_QUERY_CHARS]
+    indexed_query = " ".join(dict.fromkeys(phrase_tokens))[:MAX_QUERY_CHARS] or query
     if not query:
         return selected, ScopeProbe(stop_reason="no_query_terms"), {}
     pages = chunks = metadata_reads = 0
@@ -91,7 +137,7 @@ def adapt_inferred_scope(
         available = {row.section_id for row in corpus.list_sections(document, limit=MAX_METADATA_ROWS).items}
         metadata_reads += 1
         suggested = available.intersection(intent.section_ids)
-        by_section: dict[str, list] = {}
+        by_section: dict[str, list[RetrievalResult]] = {}
         for section_ids in (suggested, available - suggested):
             if not section_ids:
                 continue
@@ -108,33 +154,52 @@ def adapt_inferred_scope(
                 by_section.setdefault(hit.chunk.section_id, []).append(hit)
         if stop_reason:
             break
-        proposed_terms = set()
-        section_profiles = {}
+        scores = {section: hits[0].score for section, hits in by_section.items()}
+        _, _, proposed_terms = _rank_probe_passages(
+            [hit for section in suggested for hit in by_section.get(section, ())], focus, set(focus.phrases),
+        )
+        best_proposed = max((scores.get(section, 0) for section in suggested), default=0)
+        # Refine both contenders before admitting a section. Keep two coarse pages
+        # per remaining filing available even when a refinement fills its page.
+        remaining = len(documents) - metadata_reads
+        contenders = [
+            section for section, hits in by_section.items()
+            if section not in suggested and scores[section] >= best_proposed * 0.65
+            and complementary_terms(set().union(*(focus.terms_in(hit.chunk.text) for hit in hits)), proposed_terms)
+        ]
+        for section in sorted(contenders, key=lambda section: -scores[section])[:2]:
+            room = max_chunks - chunks - 2 * per_page * remaining
+            if room <= 0 or pages + 2 * remaining >= max_pages:
+                break
+            if clock() >= deadline:
+                stop_reason = "deadline"
+                break
+            page = corpus.search_chunks(
+                indexed_query, filters=ChunkFilter(document_ids=(document,), section_ids=(section,)),
+                limit=min(_PROBE_HITS, room),
+            )
+            pages += 1
+            chunks += len(page.items)
+            seen = {hit.chunk.chunk_id for hit in by_section[section]}
+            by_section[section].extend(hit for hit in page.items if hit.chunk.chunk_id not in seen)
         for section, hits in by_section.items():
-            hits_with_phrases = [(hit, _matches(hit.chunk.text, phrases)) for hit in hits]
-            terms = set().union(*(found for _, found in hits_with_phrases))
-            section_profiles[section] = (hits_with_phrases, terms)
-            if section in suggested:
-                proposed_terms.update(terms)
-        best_proposed = max((hits[0].score for section, hits in by_section.items() if section in suggested), default=0)
-        for section, (hits, terms) in section_profiles.items():
             pair = SectionTarget(document, section)
-            novel = terms - proposed_terms
-            score = hits[0][0].score
-            candidates = _rank_probe_passages(hits, phrases, novel, intent.question)
+            terms = set().union(*(focus.terms_in(hit.chunk.text) for hit in hits))
+            novel = complementary_terms(terms, proposed_terms)
+            score = scores[section]
+            candidates, passage_rank, direct_terms = _rank_probe_passages(hits, focus, novel)
             reason = "suggested" if section in suggested else "weak_or_redundant"
-            if section not in suggested and candidates and score >= best_proposed * 0.65 and novel:
+            if section not in suggested and direct_terms and score >= best_proposed * 0.65:
                 reason = "partition_allowance"
-                # A strong comparable match with additional phrase coverage
-                # leads. Repeated hits receive no extra weight.
-                proposals.append((score / max(best_proposed, 1), len(novel), score, pair))
+                proposals.append(((*passage_rank, len(direct_terms), score / max(best_proposed, 1)), pair))
             if candidates:
                 seeds[pair] = candidates
-            diagnostics.append(SectionProbe(pair, round(score, 4), tuple(sorted(terms)), tuple(sorted(novel)), reason))
+            diagnostics.append(SectionProbe(pair, round(score, 4), tuple(sorted(terms)), tuple(sorted(novel)), reason,
+                                            tuple(sorted(direct_terms))))
 
     chosen = {}
-    for _, _, _, pair in sorted(proposals, key=lambda row: (-row[0], -row[1], -row[2],
-                                                           row[3].document_id, row[3].section_id)):
+    for _, pair in sorted(proposals, key=lambda row: (tuple(-value for value in row[0]),
+                                                      row[1].document_id, row[1].section_id)):
         if clock() >= deadline:
             stop_reason = "deadline"
             break
@@ -144,28 +209,6 @@ def adapt_inferred_scope(
         if fits(primary_plan, candidate):
             selected = candidate
             chosen[pair.document_id] = pair
-    indexed_query = " ".join(dict.fromkeys(phrase_tokens))[:MAX_QUERY_CHARS] or query
-    for row in diagnostics:
-        if row.pair not in chosen.values() or pages >= max_pages or chunks >= max_chunks:
-            continue
-        if clock() >= deadline:
-            stop_reason = "deadline"
-            break
-        pair = row.pair
-        page = corpus.search_chunks(
-            indexed_query, filters=ChunkFilter(document_ids=(pair.document_id,), section_ids=(pair.section_id,)),
-            limit=min(_PROBE_HITS, max_chunks - chunks),
-        )
-        pages += 1
-        chunks += len(page.items)
-        ranked = _rank_probe_passages(
-            [(hit, _matches(hit.chunk.text, phrases)) for hit in page.items],
-            phrases, set(row.complementary_phrases), intent.question,
-        )
-        by_chunk = {hit.chunk_id: hit for hit in ranked}
-        for hit in seeds[pair]:
-            by_chunk.setdefault(hit.chunk_id, hit)
-        seeds[pair] = tuple(by_chunk.values())
     admitted = set(selected.resolved_targets)
     rows = tuple(replace(row, decision="selected" if row.pair in chosen.values() else
                          "other_location_selected" if row.decision == "partition_allowance"
@@ -184,22 +227,28 @@ def _matches(text: str, phrases: tuple[str, ...]) -> set[str]:
     return {phrase for phrase in phrases if f" {phrase} " in normalized}
 
 
-def _rank_probe_passages(hits, phrases: tuple[str, ...], novel: set[str], question: str) -> tuple[Candidate, ...]:
+def _rank_probe_passages(hits: list[RetrievalResult], focus: QuestionFocus, novel: set[str]) -> tuple[
+    tuple[Candidate, ...], tuple[int, int, int], set[str],
+]:
     ranked = []
-    ask_about_competitors = bool(_COMPETITION.search(question))
-    for hit, chunk_terms in hits:
+    best = (0, 0, 0)
+    direct_terms = set()
+    for hit in hits:
         options = []
         for span, (start, end) in passage_spans(hit.chunk.text).items():
             text = hit.chunk.text[start:end]
-            terms = _matches(text, phrases)
-            if terms:
-                direct = bool(_ISSUER.search(text)) and (ask_about_competitors or not _COMPETITION.search(text))
-                rank = (bool(terms & novel), direct, max(len(term.split()) for term in terms), len(terms))
-                options.append((rank, span))
+            rank = focus.rank(text)
+            if not rank[0]:
+                continue
+            additional = focus.terms_in(text) & novel
+            if additional and rank[0] >= 2:
+                direct_terms.update(additional)
+                best = max(best, rank)
+            options.append(((bool(additional and rank[0] >= 2), *rank), span))
         if options:
             options.sort(key=lambda row: row[0], reverse=True)
             ranked.append((options[0][0], hit.score, Candidate(
-                hit.chunk.chunk_id, tuple(sorted(chunk_terms)), tuple(span for _, span in options[:4]),
+                hit.chunk.chunk_id, tuple(sorted(focus.terms_in(hit.chunk.text))), tuple(span for _, span in options[:4]),
             )))
     ranked.sort(key=lambda row: (row[0], row[1]), reverse=True)
-    return tuple(candidate for _, _, candidate in ranked)
+    return tuple(candidate for _, _, candidate in ranked), best, direct_terms

@@ -221,6 +221,7 @@ class ClaudeRootClient:
         self._generic_root = False
         self._finish_allowed = True
         self._reference_handoff: str | None = None
+        self._finish_finding_capacity: int | None = None
 
     def enable_comparative_finish(self) -> None:
         self._comparative = True
@@ -239,6 +240,9 @@ class ClaudeRootClient:
 
     def set_reference_handoff(self, context: str | None) -> None:
         self._reference_handoff = context
+
+    def set_finish_finding_capacity(self, capacity: int | None) -> None:
+        self._finish_finding_capacity = capacity
 
     def _request_messages(self) -> list[dict]:
         if self._reference_handoff is None or len(self._messages) < 3:
@@ -350,7 +354,8 @@ class ClaudeRootClient:
                 "input_schema": finish_input_schema(recursive=self._budget is not None, comparative=self._comparative,
                                                     reference_based=self._reference_finish,
                                                     compact=self._compact_comparative_finish, generic_root=self._generic_root,
-                                                    settled=self._reference_handoff is not None),
+                                                    settled=self._reference_handoff is not None or self._finish_finding_capacity == 0,
+                                                    finding_capacity=self._finish_finding_capacity),
             }]
         response = self._request(self._payload(tools), deadline)
         reason = self._record_stop_reason(response)

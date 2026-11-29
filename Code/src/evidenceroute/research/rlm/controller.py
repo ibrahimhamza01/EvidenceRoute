@@ -137,6 +137,7 @@ def action_schema() -> dict:
 def finish_input_schema(
     *, recursive: bool = False, comparative: bool = False, reference_based: bool = False,
     compact: bool = False, generic_root: bool = False, settled: bool = False,
+    finding_capacity: int | None = None,
 ) -> dict:
     """Describe a finish payload whose action type is supplied by the adapter."""
     model = _SettledFinishAction if settled else (
@@ -151,7 +152,10 @@ def finish_input_schema(
         return schema
     if reference_based:
         if not comparative:
-            del schema["$defs"][model.model_fields["synthesis"].annotation.__name__]["properties"]["comparisons"]
+            props = schema["$defs"][model.model_fields["synthesis"].annotation.__name__]["properties"]
+            del props["comparisons"]
+            if finding_capacity is not None:
+                props["new_findings"]["maxItems"] = finding_capacity
             for name in ("ReferenceComparisonDraft", "ReferenceAssessment"):
                 schema["$defs"].pop(name, None)
         return schema
@@ -164,6 +168,27 @@ def finish_input_schema(
             del schema["properties"][field]
         schema.pop("$defs", None)
     return schema
+
+
+def _bounded_reference_finish(candidate: dict) -> tuple[_SettledFinishAction, tuple[FindingValidationIssue, ...]]:
+    """Keep the bounded reference selection when a child sends surplus terminal material."""
+    payload = candidate.get("synthesis")
+    issues = []
+    if isinstance(payload, dict):
+        drafts = payload.get("new_findings")
+        if isinstance(drafts, list):
+            del payload["new_findings"]
+            if drafts:
+                issues.append(FindingValidationIssue("synthesis.new_findings", "limit", "references_only"))
+        refs = payload.get("cite_refs")
+        if isinstance(refs, list) and all(isinstance(ref, str) for ref in refs):
+            selection = tuple(dict.fromkeys(ref for ref in refs if not (
+                drafts and ref.startswith("n") and ref[1:].isdigit()
+            )))[:MAX_FINDINGS]
+            if len(selection) != len(refs):
+                issues.append(FindingValidationIssue("synthesis.cite_refs", "limit", "bounded_references"))
+            payload["cite_refs"] = list(selection)
+    return _SettledFinishAction.model_validate(candidate), tuple(issues)
 
 
 class RootModelClient(Protocol):
@@ -314,6 +339,7 @@ class ExecutionTrace:
     unused_capture_reservation: bool = False
     conclusions: tuple[Conclusion, ...] = ()
     withheld_conclusions: bool = False
+    settled_by_capture: bool = False
 
     @property
     def model_attempts(self) -> tuple[ModelAttempt, ...]:
@@ -382,6 +408,7 @@ class RootController:
         capture_turn_used = False
         capture_next = False
         capture_deferred = False
+        settled_by_capture = False
         comparison_fallback = None
         conclusion_correction = None
         tool_limit = self._limits.max_tool_calls
@@ -398,6 +425,7 @@ class RootController:
             capture_candidates = {}
             evidence_recovery = None
             settled_context = None
+            references_only = False
             turn_tool_limit = tool_limit
             if _recursive is not None:
                 budget = _recursive.budget
@@ -529,6 +557,8 @@ class RootController:
                             notice += (" Capture a supported infrastructure risk even when its AI link, another year, "
                                        "or novelty is unresolved. Record the uncertainty separately. A passage about "
                                        "demand alone supports only a demand observation.")
+                        elif _recursive.focused_investigation:
+                            notice += " Assess whether the retained evidence answers this assignment using sufficiency."
                     elif evidence_recovery is not None:
                         _recursive.recovery_used = True
                         offered_tools = [evidence_recovery.schema(tool) for tool in tools if tool["name"] == evidence_recovery.tool]
@@ -552,19 +582,32 @@ class RootController:
                                 "get_spans", "get_chunk", "read_chunks",
                             }]
                             notice += " " + _recursive.source_read_notice()
-                if (callable(handoff) and _recursive.focused_investigation and not evidence_recovery and not capture_turn
+                if (_recursive.focused_investigation and not evidence_recovery and not capture_turn
                         and not _recursive.capture_candidates(pending_operations)
                         and _recursive.topical_evidence_ready()
                         and not _recursive.recovery_read(pending_operations, urgent=False)):
-                    settled_context = _recursive.reference_handoff(pending_operations)
-                    if settled_context is not None:
+                    if _recursive.capture_sufficiency == "sufficient" and _recursive.topical_evidence_ready(local_only=True):
+                        _recursive.analysis_status = "analyzed"
+                        settled_by_capture = True
+                        stop = "finished"
+                        break
+                    if callable(handoff):
                         finalization_reason = finalization_reason or "topical_evidence_ready"
                         allocation.finalizing = True
                         allocation.capture_held = False
                         offered_tools = []
+                        references_only = True
+                        settled_context = _recursive.reference_handoff(pending_operations)
                         notice = "Select the accepted finding references for this assignment using finish_research."
                 if callable(handoff):
                     handoff(settled_context)
+                set_capacity = getattr(self._model, "set_finish_finding_capacity", None)
+                if callable(set_capacity):
+                    capacity = None
+                    if _recursive.focused_investigation and finalization_reason:
+                        capacity = 0 if references_only else _recursive.remaining_findings
+                        references_only = capacity == 0
+                    set_capacity(capacity)
                 finish_allowed = assignment_stage != "assignment" and not (capture_candidates or evidence_recovery)
                 if finish_allowed and allocation is not None and not finalization_reason:
                     notice += " Finish once the evidence is sufficient."
@@ -587,7 +630,7 @@ class RootController:
                 finalization_reason=finalization_reason, assignment_stage=assignment_stage, recovery=replay_reason,
                 offered_tool_names=tuple(tool["name"] for tool in offered_tools),
                 evidence_recovery=evidence_recovery,
-                reference_handoff=settled_context is not None,
+                reference_handoff=references_only,
             )
             steps.append(step)
             capture_turn_used |= capture_turn
@@ -665,8 +708,8 @@ class RootController:
                 if self._clock() >= deadline:
                     stop = "deadline"
                     break
-                if settled_context is not None and isinstance(candidate, dict) and candidate.get("type") in ("finish", "synthesis"):
-                    settled = _SettledFinishAction.model_validate(candidate)
+                if references_only and isinstance(candidate, dict) and candidate.get("type") in ("finish", "synthesis"):
+                    settled, step.finding_validation = _bounded_reference_finish(candidate)
                     action = _ReferenceFinishAction(type="synthesis", synthesis=_ReferenceSynthesis(
                         cite_refs=settled.synthesis.cite_refs, analysis_status=settled.synthesis.analysis_status,
                     ))
@@ -862,7 +905,8 @@ class RootController:
         if _recursive is not None and _recursive.unassigned_groups:
             metadata["initial_assignment_stop"] = finalization_reason or budget_stop or stop
         return ExecutionTrace(question, tuple(steps), calls, self._clock() - start,
-                              stop, report, answer, citations, budget_stop=budget_stop, **metadata)
+                              stop, report, answer, citations, budget_stop=budget_stop,
+                              settled_by_capture=settled_by_capture, **metadata)
 
     def _execute_tool(
         self, operation: ToolTrace, action: _ToolAction, deadline: float,

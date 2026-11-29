@@ -9,6 +9,7 @@ import pytest
 from pydantic import ValidationError
 
 from evidenceroute.research.rlm import CorpusEnvironment
+from evidenceroute.research.rlm.adaptive_scope import QuestionFocus
 from evidenceroute.research.rlm.coverage import SectionTarget
 from evidenceroute.research.rlm.discovery import DiscoverySpec, discover_research_plan
 from evidenceroute.research.rlm.environment import Page
@@ -131,6 +132,16 @@ def test_generic_topic_does_not_use_ai_infrastructure_anchors():
     assert all("artificial intelligence" not in " ".join(hit.terms) for hit in generic.sections[0].candidates)
     assert {hit.chunk_id for hit in specialized.sections[0].candidates} == {"fx", "ai"}
     assert generic.shortlist((pair,))[0].get("infrastructure_mechanism_hint") is None
+
+
+def test_passage_relevance_distinguishes_issuer_use_from_competitor_mentions():
+    phrases = ("outside vendor", "Named Vendor")
+    direct = "Some products are manufactured by Named Vendor."
+    competitor = "Competitors use Named Vendor as an outside vendor."
+    own_question = QuestionFocus.from_question("How does the company use outside vendors?", phrases)
+    competitive_question = QuestionFocus.from_question("Which outside vendors do competitors use?", phrases)
+    assert own_question.rank(direct) > own_question.rank(competitor)
+    assert not own_question.rank(competitor)[0] and competitive_question.rank(competitor)[0]
 
 
 def test_canonical_targets_and_exact_span_provenance(monkeypatch, capsys):

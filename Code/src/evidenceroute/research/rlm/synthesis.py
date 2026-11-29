@@ -64,6 +64,21 @@ class Conclusion(Assessment):
     bindings: tuple[BoundOperand, ...] = Field(max_length=8)
 
 
+def distinct_operand_support(required: Sequence[SourceOperand], matches: Mapping[SourceOperand, set[str]]) -> bool:
+    """Check that each required operand can use a different finding."""
+    assigned: dict[str, SourceOperand] = {}
+
+    def assign(operand: SourceOperand, seen: set[str]) -> bool:
+        for fid in sorted(matches.get(operand, set()) - seen):
+            seen.add(fid)
+            if fid not in assigned or assign(assigned[fid], seen):
+                assigned[fid] = operand
+                return True
+        return False
+
+    return all(assign(operand, set()) for operand in required)
+
+
 def validate_conclusion(record: Conclusion, available: Mapping[str, Finding], required: Sequence[SourceOperand],
                         scope: Sequence[SectionTarget] | None, *, check_assertions: bool = True) -> None:
     """Check source identity and literal period anchors. Meaning remains unverified."""
@@ -89,23 +104,10 @@ def validate_conclusion(record: Conclusion, available: Mapping[str, Finding], re
             for period in {operand.period_text, None}:
                 key = operand.model_copy(update={"section_id": section, "period_text": period})
                 matches.setdefault(key, set()).add(binding.finding_id)
-    if record.disposition != "insufficient_evidence":
-        if not record.bindings:
-            raise ValueError("missing_operand")
-        # Each required operand must be independently attributable, even when
-        # reporting-period anchors or alternate sections overlap.
-        assigned: dict[str, SourceOperand] = {}
-
-        def assign(operand: SourceOperand, seen: set[str]) -> bool:
-            for fid in sorted(matches.get(operand, set()) - seen):
-                seen.add(fid)
-                if fid not in assigned or assign(assigned[fid], seen):
-                    assigned[fid] = operand
-                    return True
-            return False
-
-        if not all(assign(operand, set()) for operand in required):
-            raise ValueError("missing_operand")
+    if record.disposition != "insufficient_evidence" and (
+        not record.bindings or not distinct_operand_support(required, matches)
+    ):
+        raise ValueError("missing_operand")
     if check_assertions and record.bindings and any(
         unsupported_assertion(text, (item.quote for item in evidence), (item.source.fiscal_year for item in evidence))
         for text in (record.statement, record.qualification) if text

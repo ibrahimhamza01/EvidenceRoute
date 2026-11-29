@@ -6,13 +6,13 @@ from dataclasses import dataclass
 import re
 from typing import Literal
 
-from evidenceroute.research.rlm.adaptive_scope import _matches, normalize_scope_phrase
+from evidenceroute.research.rlm.adaptive_scope import QuestionFocus, complementary_terms
 from evidenceroute.research.rlm.coverage import SectionTarget
-from evidenceroute.research.rlm.discovery import Candidate, _section_query_terms
+from evidenceroute.research.rlm.discovery import Candidate
 from evidenceroute.research.rlm.environment import CorpusEnvironment
 from evidenceroute.research.rlm.findings import Finding
 from evidenceroute.research.rlm.spans import passage_spans
-from evidenceroute.research.rlm.synthesis import SourceOperand
+from evidenceroute.research.rlm.synthesis import SourceOperand, distinct_operand_support
 
 
 @dataclass(frozen=True)
@@ -71,57 +71,59 @@ def supports_operand(finding: Finding, operand: SourceOperand) -> bool:
     )
 
 
-def topical_findings(findings: tuple[Finding, ...], operand: SourceOperand, phrases: tuple[str, ...]) -> tuple[Finding, ...]:
+def topical_findings(findings: tuple[Finding, ...], operand: SourceOperand, focus: QuestionFocus) -> tuple[Finding, ...]:
     return tuple(finding for finding in findings if supports_operand(finding, operand)
-                 and (not phrases or any(_matches(item.quote, phrases) for item in finding.evidence)))
+                 and (not focus.phrases or any(focus.rank(item.quote)[0] >= 2 for item in finding.evidence)))
 
 
 def evidence_ready(
     question: str, companies: tuple[str, ...], sources: tuple[tuple[SourceOperand, tuple[SectionTarget, ...]], ...],
     findings: tuple[Finding, ...], phrases: tuple[str, ...], focus: dict[SectionTarget, tuple[str, ...]],
+    *, assessed: bool = False,
 ) -> bool:
-    """Conservative lexical gate for moving to synthesis, with source requirements checked separately."""
-    if not sources or not phrases or re.search(
+    """Check responsive evidence per source, with a narrower fallback for unassessed captures."""
+    if not sources or not phrases or (not assessed and re.search(
         r"\b(?:all|every|list|enumerate|why|caus\w*)\b|[;?].+|\band\s+(?:what|how|whether|why)\b",
         question.strip(), re.I,
-    ):
+    )):
         return False
-    if len({(operand.ticker, operand.filing_year) for operand, _ in sources}) != len(sources):
-        # Multiple obligations can require distinct findings even when their excerpts overlap.
-        return False
-    phrase_words = set(" ".join(phrases).split())
+    question_focus = QuestionFocus.from_question(question, phrases, companies)
+    matched_findings = {}
     for operand, pairs in sources:
-        terms = _section_query_terms(question, operand.section_id or "", "", companies)
-        anchors = set(normalize_scope_phrase(" ".join(terms)).split()) & phrase_words
-        excerpts = [item.quote for finding in topical_findings(findings, operand, phrases)
-                    if finding.analysis_status == "analyzed" and not finding.conflict for item in finding.evidence]
-        matched = set().union(*(_matches(quote, phrases) for quote in excerpts))
-        if not anchors or not anchors <= set(" ".join(matched).split()):
+        supported = [finding for finding in topical_findings(findings, operand, question_focus)
+                     if finding.analysis_status == "analyzed" and not finding.conflict]
+        responsive = [item.quote for finding in supported for item in finding.evidence if question_focus.rank(item.quote)[0] >= 2]
+        if not responsive or (not assessed and not any(
+            (role == 3 or overlap > 0) for role, overlap, _ in map(question_focus.rank, responsive)
+        )):
             return False
-        if any(set(focus.get(pair, ())) - matched for pair in pairs):
+        matched = set().union(*(question_focus.terms_in(quote) for quote in responsive))
+        if any(complementary_terms(set(focus.get(pair, ())), matched) for pair in pairs):
             return False
-    return True
+        matched_findings[operand] = {finding.finding_id for finding in supported}
+    return distinct_operand_support(tuple(operand for operand, _ in sources), matched_findings)
 
 
 def choose_recovery(
     corpus: CorpusEnvironment, sources: tuple[tuple[SourceOperand, tuple[SectionTarget, ...]], ...],
     candidates: dict[SectionTarget, tuple[Candidate, ...]], optional: set[SectionTarget],
     findings: tuple[Finding, ...], direct_spans: dict[str, set[str]], untried: set[SectionTarget],
-    *, urgent: bool, phrases: tuple[str, ...], attempted_chunks: set[str],
+    *, urgent: bool, phrases: tuple[str, ...], attempted_chunks: set[str], question: str = "",
     focus: dict[SectionTarget, tuple[str, ...]] | None = None,
     delivered_text: set[tuple[str, str, str]] | None = None,
 ) -> RecoveryRead | None:
     """Consider missing obligations first. Every offered span comes from an authorized candidate."""
-    phrases = tuple(dict.fromkeys(normalize_scope_phrase(phrase) for phrase in phrases))
+    question_focus = QuestionFocus.from_question(question, phrases)
     focus = focus or {}
     delivered_text = delivered_text or set()
     complementary = None
     fallback = None
     missing = False
     for operand, pairs in sources:
-        supported = topical_findings(findings, operand, phrases)
+        supported = topical_findings(findings, operand, question_focus)
         missing |= not supported
-        covered = set().union(*(_matches(item.quote, phrases) for finding in supported for item in finding.evidence))
+        covered = set().union(*(question_focus.terms_in(item.quote) for finding in supported for item in finding.evidence
+                               if question_focus.rank(item.quote)[0] >= 2))
         if not supported and not urgent and all(pair in untried or pair in optional for pair in pairs):
             continue
         choices = []
@@ -130,7 +132,7 @@ def choose_recovery(
             expected = set(focus.get(pair, ()))
             if supported and pair not in optional:
                 continue
-            remaining = (expected or set(phrases)) - covered
+            remaining = complementary_terms(expected or set(question_focus.phrases), covered)
             if supported and not remaining:
                 continue
             for hit in candidates.get(pair, ()):
@@ -147,20 +149,25 @@ def choose_recovery(
                 for span in spans:
                     if span in offsets:
                         text = chunk.text[slice(*offsets[span])]
-                        if (pair.document_id, pair.section_id, text) not in delivered_text:
+                        if ((pair.document_id, pair.section_id, text) not in delivered_text
+                                and question_focus.rank(text)[0]):
                             excerpts[span] = text
                 if not excerpts:
                     continue
                 anchored = tuple(span for span, text in excerpts.items() if operand.period_text and operand.period_text in text)
-                novel = tuple(span for span, text in excerpts.items() if _matches(text, phrases) & remaining)
+                novel = tuple(span for span, text in excerpts.items() if question_focus.rank(text)[0] >= 2
+                              and question_focus.terms_in(text) & remaining)
                 if supported and not novel:
                     continue
                 reason = "complementary_evidence" if supported else "missing_source"
-                ranked = novel[:2] if supported else tuple(dict.fromkeys((*anchored, *novel, *excerpts)))[:2]
-                priority = (bool(anchored), bool(expected and novel), pair in optional)
+                pool = novel if supported else tuple(excerpts)
+                ranked = tuple(sorted(pool, key=lambda span: (
+                    span in anchored, span in novel, question_focus.rank(excerpts[span]),
+                ), reverse=True)[:2])
+                if supported and operand.period_text and not anchored:
+                    continue
+                priority = (bool(anchored), bool(expected and novel), question_focus.rank(excerpts[ranked[0]]))
                 choices.append((priority, RecoveryRead(pair, reason, hit.chunk_id, ranked)))
-                if anchored or operand.period_text is None:
-                    break
         if choices:
             _, best = max(choices, key=lambda choice: choice[0])
             if not supported:
