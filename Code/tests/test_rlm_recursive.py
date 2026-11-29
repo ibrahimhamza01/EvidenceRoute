@@ -3115,7 +3115,7 @@ def test_coordinated_information_requires_values_and_repairs_exact_support(snaps
     )
     assert result.answer_disposition == "answered", (result.errors, result.synthesis)
     assert [item.disposition for item in result.synthesis.conclusions] == ["answered"]
-    assert [item.code for item in result.synthesis.issues] == ["missing_information"]
+    assert [item.code for item in result.synthesis.issues] == ["missing_information", "incomplete_coverage"]
     assert [row.slot.requirement.kind for row in result.synthesis.information] == ["change", "explanation", "explanation"]
     assert all(row.gap is None for row in result.synthesis.information)
     assert result.usage.accepted_submissions == 3 and result.usage.rejected_submission_records == 1

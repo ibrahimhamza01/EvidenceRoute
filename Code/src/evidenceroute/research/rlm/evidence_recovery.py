@@ -11,7 +11,7 @@ from evidenceroute.research.rlm.coverage import SectionTarget
 from evidenceroute.research.rlm.discovery import Candidate
 from evidenceroute.research.rlm.environment import CorpusEnvironment
 from evidenceroute.research.rlm.findings import Finding
-from evidenceroute.research.rlm.obligations import InformationSlot
+from evidenceroute.research.rlm.obligations import InformationSlot, text_has_period
 from evidenceroute.research.rlm.spans import passage_spans
 from evidenceroute.research.rlm.synthesis import SourceOperand, distinct_operand_support
 
@@ -41,7 +41,7 @@ def supports_operand(finding: Finding, operand: SourceOperand) -> bool:
     return (
         (source.ticker, source.fiscal_year) == (operand.ticker, operand.filing_year)
         and operand.section_id in (None, source.section_id)
-        and (operand.period_text is None or any(operand.period_text in item.quote for item in finding.evidence))
+        and (operand.period_text is None or any(text_has_period(operand.period_text, item.quote) for item in finding.evidence))
     )
 
 
@@ -138,12 +138,15 @@ def focused_semantic_read(
     """Search one unresolved requirement in each of its own locations."""
     if getattr(corpus, "retrieval_mode", "lexical") != "hybrid":
         return None
-    from evidenceroute.research.rlm.retrieval_runtime import bounded_evidence_window, requirement_query
+    from evidenceroute.research.rlm.retrieval_runtime import (
+        bounded_evidence_window, passage_embedder, requirement_query,
+    )
     from evidenceroute.retrieval import ChunkFilter
 
     attempted = attempted or set()
     delivered_text = delivered_text or set()
     authorized = set(partitions)
+    embedder = passage_embedder(corpus)
     for slot in slots:
         query = requirement_query(slot.requirement)
         for pair in slot.locations:
@@ -163,7 +166,9 @@ def focused_semantic_read(
                 if (chunk.document_id, chunk.section_id) != (pair.document_id, pair.section_id):
                     continue
                 spans = passage_spans(chunk.text)
-                window = tuple(span for span in bounded_evidence_window(chunk.text, query=query) if span in spans)
+                window = tuple(span for span in bounded_evidence_window(
+                    chunk.text, query=query, embedder=embedder,
+                ) if span in spans)
                 if not window or all(
                     (chunk.chunk_id, span) in attempted or span in seen.get(chunk.chunk_id, set()) for span in window
                 ):
@@ -238,7 +243,8 @@ def choose_recovery(
                             excerpts[span] = text
                 if not excerpts:
                     continue
-                anchored = tuple(span for span, text in excerpts.items() if operand.period_text and operand.period_text in text)
+                anchored = tuple(span for span, text in excerpts.items()
+                                 if operand.period_text and text_has_period(operand.period_text, text))
                 novel = tuple(span for span, text in excerpts.items() if question_focus.rank(text)[0] >= 2
                               and question_focus.terms_in(text) & remaining)
                 if supported and not novel:

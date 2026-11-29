@@ -8,7 +8,8 @@ Hashing embeddings are an offline fixture adapter. They do not measure semantic 
 
 from __future__ import annotations
 
-from collections import defaultdict
+import re
+from collections import OrderedDict, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
@@ -300,8 +301,9 @@ def requirement_query(requirement) -> str:
 
 
 def retrieval_queries(plan, spec, extra_terms: tuple[str, ...] = ()) -> tuple[str, ...]:
-    """Bounded natural-language queries. Phrases stay phrases rather than keyword bags."""
+    """Bounded natural-language queries. A query already contained in another is not repeated."""
     from evidenceroute.research.rlm.environment import MAX_QUERY_CHARS
+    from evidenceroute.retrieval.tokenization import tokenize
 
     queries: list[str] = []
     question = " ".join(plan.intent.question.split())
@@ -318,14 +320,183 @@ def retrieval_queries(plan, spec, extra_terms: tuple[str, ...] = ()) -> tuple[st
         queries.append("; ".join(term.strip() for term in extra_terms if term.strip())[:MAX_QUERY_CHARS])
     for requirement in plan.intent.information_requirements[:3]:
         queries.append(requirement_query(requirement)[:MAX_QUERY_CHARS])
-    return tuple(dict.fromkeys(query for query in queries if query.strip()))
+    unique = tuple(dict.fromkeys(query for query in queries if query.strip()))
+    kept: list[str] = []
+    for query in unique:
+        tokens = set(tokenize(query))
+        if any(tokens and tokens <= set(tokenize(previous)) for previous in kept):
+            continue
+        kept = [previous for previous in kept if not (set(tokenize(previous)) < tokens)]
+        kept.append(query)
+    return tuple(kept)
 
 
-def bounded_evidence_window(text: str, *, query: str = "", preferred: tuple[str, ...] = ()) -> tuple[str, ...]:
-    """A short canonical window for assessment when a hit has no exact phrase span.
+def passage_embedder(corpus):
+    """The execution embedder, if hybrid retrieval has already been prepared.
 
-    Token overlap only orders sentences. It does not establish that a sentence supports a claim.
-    With no overlap, the window is the leading text of the same chunk.
+    Sentence scoring uses this object. It does not open a second model or rebuild the index.
+    """
+    retriever = getattr(corpus, "_prepared_retriever", None)
+    dense = getattr(retriever, "retrievers", {}).get("dense") if retriever is not None else None
+    embedder = getattr(dense, "embedder", None)
+    return embedder or getattr(corpus, "_passage_embedder", None)
+
+
+def best_ranks(current: tuple[tuple[str, int], ...], new: tuple[tuple[str, int], ...]) -> tuple[tuple[str, int], ...]:
+    """Keep the strongest rank recorded for each retriever across queries."""
+    best = dict(current)
+    for name, rank in new:
+        if name not in best or rank < best[name]:
+            best[name] = rank
+    return tuple(sorted(best.items()))
+
+
+def fusion_score(ranks: tuple[tuple[str, int], ...] | dict[str, int]) -> float:
+    """Reciprocal-rank fusion with the same k as hybrid retrieval. Lower ranks score higher."""
+    mapping = dict(ranks)
+    return sum(1.0 / (60 + rank) for name, rank in mapping.items() if name in {"dense", "bm25", "fused"} and rank)
+
+
+def bound_section_candidates(lexical: list, semantic: list, *, limit: int, strong) -> list:
+    """Keep strong lexical matches inside the section budget and fill the rest by fusion rank.
+
+    ``lexical`` is already ordered best-first. ``semantic`` may arrive in query execution order.
+    A semantic row cannot occupy every slot while a strong lexical match is waiting.
+    """
+    if limit < 1:
+        return []
+    lexical_ids = {hit.chunk_id for hit in lexical}
+    semantic = [hit for hit in semantic if hit.chunk_id not in lexical_ids]
+    semantic.sort(key=lambda hit: (-fusion_score(hit.ranks), hit.chunk_id))
+    strong_hits = [hit for hit in lexical if strong(hit)]
+    weak_hits = [hit for hit in lexical if hit not in strong_hits]
+    reserve = min(len(strong_hits), limit)
+    if any(hit.ranks for hit in semantic) and limit >= 2 and reserve == limit:
+        reserve = limit - 1
+    chosen = list(strong_hits[:reserve])
+    room = limit - len(chosen)
+    if room <= 0:
+        return chosen
+    rest = semantic + weak_hits
+    rest.sort(key=lambda hit: (
+        hit in semantic and bool(hit.ranks),
+        fusion_score(hit.ranks),
+        hit in weak_hits,
+        -weak_hits.index(hit) if hit in weak_hits else 0,
+    ), reverse=True)
+    seen = {hit.chunk_id for hit in chosen}
+    for hit in rest:
+        if hit.chunk_id in seen:
+            continue
+        chosen.append(hit)
+        seen.add(hit.chunk_id)
+        if len(chosen) == limit:
+            break
+    return chosen
+
+
+_SENTENCE_CACHE: OrderedDict[tuple[int, str], tuple[float, ...]] = OrderedDict()
+_SENTENCE_CACHE_MAX = 256
+_ANTECEDENT = re.compile(
+    r"^(?:which|that|this|these|those|it|the (?:decrease|increase|change|decline|growth))\b",
+    re.I,
+)
+_BARE_AMOUNT = re.compile(
+    r"(?:\$|USD|US\$)\s*\d[\d,]*(?:\.\d+)?\s*[.!]?\s*$|\d[\d,]*(?:\.\d+)?\s*[.!]?\s*$"
+)
+_UNIT_WORD = re.compile(r"^(?:percent|percentage|million|billion|thousand|trillion)\b", re.I)
+
+
+def _vector(value) -> list[float]:
+    if hasattr(value, "tolist"):
+        value = value.tolist()
+    return [float(item) for item in value]
+
+
+def _cosine(left, right) -> float:
+    left, right = _vector(left), _vector(right)
+    return float(sum(a * b for a, b in zip(left, right)))
+
+
+def _cached_sentence_vectors(embedder, sentences: list[str]) -> list[tuple[float, ...]] | None:
+    key_id = id(embedder)
+    vectors: list[tuple[float, ...] | None] = []
+    missing: list[str] = []
+    missing_at: list[int] = []
+    for index, sentence in enumerate(sentences):
+        cached = _SENTENCE_CACHE.get((key_id, sentence))
+        if cached is None:
+            missing.append(sentence)
+            missing_at.append(index)
+            vectors.append(None)
+        else:
+            _SENTENCE_CACHE.move_to_end((key_id, sentence))
+            vectors.append(cached)
+    if missing:
+        try:
+            embedded = embedder.embed_documents(missing)
+        except Exception:
+            return None
+        if hasattr(embedded, "tolist"):
+            embedded = embedded.tolist()
+        if len(embedded) != len(missing):
+            return None
+        for index, sentence, row in zip(missing_at, missing, embedded):
+            stored = tuple(_vector(row))
+            _SENTENCE_CACHE[(key_id, sentence)] = stored
+            vectors[index] = stored
+        while len(_SENTENCE_CACHE) > _SENTENCE_CACHE_MAX:
+            _SENTENCE_CACHE.popitem(last=False)
+    return [row for row in vectors if row is not None] if all(row is not None for row in vectors) else None
+
+
+def _semantic_order(text: str, spans: dict, query: str, embedder) -> list[tuple[float, str]] | None:
+    if embedder is None or not query.strip() or not hasattr(embedder, "embed_query"):
+        return None
+    sentences = []
+    keys = []
+    for span, (start, end) in spans.items():
+        sentence = text[start:end].strip()
+        if sentence:
+            keys.append(span)
+            sentences.append(sentence)
+    if not sentences:
+        return None
+    try:
+        query_vector = embedder.embed_query(query)
+    except Exception:
+        return None
+    rows = _cached_sentence_vectors(embedder, sentences)
+    if not rows:
+        return None
+    return sorted(((_cosine(query_vector, row), span) for row, span in zip(rows, keys)), reverse=True)
+
+
+def _with_local_context(text: str, spans: dict, ordered: list[str], chosen: list[str]) -> list[str]:
+    """Keep the exact selected span and a neighbor that carries its antecedent or unit."""
+    extra = []
+    for span in chosen:
+        index = ordered.index(span)
+        start, end = spans[span]
+        sentence = text[start:end].lstrip()
+        if index and start - spans[ordered[index - 1]][1] <= 8 and _ANTECEDENT.match(sentence):
+            extra.append(ordered[index - 1])
+        if index + 1 < len(ordered) and spans[ordered[index + 1]][0] - end <= 8:
+            nxt = ordered[index + 1]
+            following = text[slice(*spans[nxt])].lstrip()
+            if _BARE_AMOUNT.search(sentence) and _UNIT_WORD.match(following):
+                extra.append(nxt)
+    return list(dict.fromkeys((*extra, *chosen)))
+
+
+def bounded_evidence_window(
+    text: str, *, query: str = "", preferred: tuple[str, ...] = (), embedder=None,
+) -> tuple[str, ...]:
+    """A short canonical window. Exact spans are returned unchanged.
+
+    Token overlap orders a direct lexical hit. When overlap is absent, sentence vectors from the
+    execution embedder order the same chunk. Neighbors are added only for an antecedent or a unit.
+    Similarity does not establish that the sentence supports a claim.
     """
     from evidenceroute.research.rlm.spans import passage_spans
     from evidenceroute.retrieval.tokenization import tokenize
@@ -334,7 +505,6 @@ def bounded_evidence_window(text: str, *, query: str = "", preferred: tuple[str,
     if not spans:
         return ()
     ordered = list(spans)
-    chosen: list[str]
     if preferred:
         chosen = [span for span in preferred if span in spans]
         extra: list[str] = []
@@ -348,13 +518,19 @@ def bounded_evidence_window(text: str, *, query: str = "", preferred: tuple[str,
         chosen = list(dict.fromkeys((*chosen, *extra)))
     else:
         terms = set(tokenize(query, remove_stopwords=False))
-        scored = []
+        lexical = []
         for span, (start, end) in spans.items():
             overlap = len(terms.intersection(tokenize(text[start:end], remove_stopwords=False))) if terms else 0
-            scored.append((overlap, -start, span))
-        scored.sort(reverse=True)
-        if scored and scored[0][0] > 0:
-            chosen = [span for overlap, _, span in scored if overlap > 0]
+            lexical.append((overlap, -start, span))
+        lexical.sort(reverse=True)
+        semantic = _semantic_order(text, spans, query, embedder) if not (lexical and lexical[0][0] > 0) else None
+        positive = [span for score, span in semantic or () if score > 0 and score >= semantic[0][0] * 0.72]
+        if positive:
+            chosen = _with_local_context(text, spans, ordered, positive)
+        elif lexical and lexical[0][0] > 0:
+            chosen = _with_local_context(
+                text, spans, ordered, [span for overlap, _, span in lexical if overlap > 0],
+            )
         else:
             chosen = ordered
     selected: list[str] = []

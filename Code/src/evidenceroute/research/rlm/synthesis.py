@@ -8,7 +8,9 @@ from typing import Annotated, Literal
 from pydantic import ConfigDict, Field, ValidationError
 
 from evidenceroute.research.rlm.coverage import CoverageReport, SectionTarget
-from evidenceroute.research.rlm.findings import Finding, FindingValidationIssue, finding_schema_issues, unsupported_assertion
+from evidenceroute.research.rlm.findings import (
+    Finding, FindingValidationIssue, finding_schema_issues, present_supported_text, unsupported_assertion,
+)
 from evidenceroute.research.rlm.tools import FiscalYear, Identifier, StrictInput
 
 AnswerDisposition = Literal["answered", "partial", "insufficient_evidence"]
@@ -130,7 +132,9 @@ def validate_conclusion(record: Conclusion, available: Mapping[str, Finding], re
                 (operand.ticker, operand.filing_year, operand.section_id)
                 or scope is not None and SectionTarget(source.document_id, source.section_id) not in scope):
                 raise ValueError("wrong_source")
-        if operand.period_text and not any(operand.period_text in item.quote for item in finding.evidence):
+        from evidenceroute.research.rlm.obligations import text_has_period
+
+        if operand.period_text and not any(text_has_period(operand.period_text, item.quote) for item in finding.evidence):
             raise ValueError("missing_period_text")
         evidence.extend(finding.evidence)
         for section in {operand.section_id, None}:
@@ -214,13 +218,15 @@ def render_conclusion(record: Conclusion, known: Mapping[str, Finding]) -> str:
     if record.disposition == "insufficient_evidence":
         return f"[insufficient_evidence, unverified] {ABSTENTION}"
     findings = [known[b.finding_id] for b in record.bindings]
-    notes = dict.fromkeys(note for finding in findings for note in (finding.uncertainty, finding.conflict) if note)
+    quotes = [item.quote for finding in findings for item in finding.evidence]
+    notes = [note for finding in findings for note in (finding.uncertainty, finding.conflict) if note]
     if record.qualification:
-        notes[record.qualification] = None
+        notes.append(record.qualification)
+    statement, notes = present_supported_text(record.statement, notes, quotes)
     chunks = dict.fromkeys(item.source.chunk_id for finding in findings for item in finding.evidence)
     disposition = assessed_disposition(record, known)
     sources = ", ".join(dict.fromkeys(f"{b.ticker} FY{b.filing_year} {b.section_id}" for b in record.bindings))
-    return " ".join((f"[{disposition}, unverified] {record.statement}", *notes,
+    return " ".join((f"[{disposition}, unverified] {statement}", *notes,
                      f"Sources {sources}. Evidence chunks " + ", ".join(chunks)))
 
 

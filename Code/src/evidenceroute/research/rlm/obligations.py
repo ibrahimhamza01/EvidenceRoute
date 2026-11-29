@@ -81,11 +81,77 @@ def _term_overlap(needed: frozenset[str], text: str) -> int:
     return count
 
 
-def _period_in(period: str, text: str) -> bool:
-    year = re.fullmatch(r"(?:FY\s*|fiscal\s+)?((?:19|20)\d{2})", period, re.I)
-    pattern = (r"(?<!\d)" + year[1] + r"(?!\d)" if year else
-               r"\b" + r"\W+".join(map(re.escape, tokenize(period, remove_stopwords=False))) + r"\b")
-    return bool(re.search(pattern, text, re.I))
+def _period_label(period: str) -> tuple[str, str] | None:
+    """Return ``(year, fiscal|calendar|unspecified)`` for an equivalent reporting-period expression."""
+    text = " ".join(period.split())
+    fiscal = re.fullmatch(r"(?:fy|fiscal(?:\s+year)?)\s*((?:19|20)\d{2})", text, re.I)
+    if fiscal:
+        return fiscal.group(1), "fiscal"
+    calendar = re.fullmatch(r"calendar(?:\s+year)?\s*((?:19|20)\d{2})", text, re.I)
+    if calendar:
+        return calendar.group(1), "calendar"
+    bare = re.fullmatch(r"((?:19|20)\d{2})", text)
+    if bare:
+        return bare.group(1), "unspecified"
+    return None
+
+
+def _year_mentions(text: str, year: str) -> list[tuple[str, bool]]:
+    """Each mention is ``(fiscal|calendar|bare, comparative_only)``."""
+    mentions = []
+    for match in re.finditer(rf"(?<!\d){year}(?!\d)", text):
+        local = text[max(0, match.start() - 24):match.end() + 16]
+        pre = text[max(0, match.start() - 48):match.start()]
+        kind = ("calendar" if re.search(r"\bcalendar(?:\s+year)?\b", local, re.I)
+                else "fiscal" if re.search(r"\b(?:fy|fiscal)\b", local, re.I) else "bare")
+        comparative = bool(re.search(
+            r"(?:\bcompared (?:with|to|against)|\bversus\b|\bvs\.?|\brelative to)\s*$", pre, re.I,
+        ))
+        mentions.append((kind, comparative))
+    return mentions
+
+
+def _period_in(period: str, text: str, *, reporting_only: bool = False) -> bool:
+    label = _period_label(period)
+    if label is None:
+        pattern = r"\b" + r"\W+".join(map(re.escape, tokenize(period, remove_stopwords=False))) + r"\b"
+        return bool(re.search(pattern, text, re.I))
+    year, kind = label
+    mentions = _year_mentions(text, year)
+    if not mentions:
+        return False
+
+    def compatible(mention_kind: str) -> bool:
+        if kind == "fiscal":
+            return mention_kind != "calendar"
+        if kind == "calendar":
+            return mention_kind != "fiscal"
+        return True
+
+    usable = [(mention_kind, comparative) for mention_kind, comparative in mentions if compatible(mention_kind)]
+    if reporting_only:
+        usable = [item for item in usable if not item[1]]
+    return bool(usable)
+
+
+def _filing_reports(period: str, filing_year: int | None) -> bool:
+    """A filing's fiscal year satisfies a fiscal or unspecified period, not a calendar period."""
+    if filing_year is None:
+        return False
+    label = _period_label(period)
+    if label is None:
+        return _period_in(period, str(filing_year))
+    year, kind = label
+    return year == str(filing_year) and kind != "calendar"
+
+
+def text_has_period(period: str | None, text: str) -> bool:
+    """True when ``period`` is present, including equivalent fiscal-year wording."""
+    if not period:
+        return True
+    if period in text:
+        return True
+    return _period_in(period, text)
 
 
 def _content_words(text: str) -> list[str]:
@@ -229,8 +295,12 @@ class InformationSlot:
         clauses = self.responsive_clauses(text, require_change=answer or not item.periods)
         use_filing_year = filing_year is not None and (item.kind == "change" or
                                                       not any(_EXPLICIT_YEAR.search(clause) for clause in clauses))
-        period_count = sum(_period_in(period, text) or use_filing_year
-                           and _period_in(period, str(filing_year)) for period in item.periods)
+        reporting_only = item.kind == "value"
+        period_count = sum(
+            _period_in(period, text, reporting_only=reporting_only)
+            or (use_filing_year and _filing_reports(period, filing_year))
+            for period in item.periods
+        )
         direct = bool(clauses)
         # A comparison may bind different filing excerpts at synthesis. A
         # single-period value must already be attached to its requested period.
@@ -243,16 +313,17 @@ class InformationSlot:
         first = finding.evidence[0].source
         return (SectionTarget(first.document_id, first.section_id) in self.locations
                 and (self.source is None or self.source.period_text is None
-                     or any(self.source.period_text in item.quote for item in finding.evidence)))
+                     or any(text_has_period(self.source.period_text, item.quote) for item in finding.evidence)))
 
     def grounded(self, finding: Finding, *, analyzed_only: bool = True) -> bool:
         """Scope, period and literal-quantity checks. They do not decide semantic entailment."""
         if not self.in_scope(finding) or (analyzed_only and (finding.analysis_status != "analyzed" or finding.conflict)):
             return False
         item = self.requirement
+        evidence = " ".join(part.quote for part in finding.evidence)
         if item.periods and not all(
-            _period_in(period, " ".join(part.quote for part in finding.evidence))
-            or _period_in(period, str(finding.evidence[0].source.fiscal_year))
+            _period_in(period, evidence, reporting_only=item.kind == "value")
+            or _filing_reports(period, finding.evidence[0].source.fiscal_year)
             for period in item.periods
         ):
             return False
@@ -294,12 +365,12 @@ class InformationSlot:
             previous = clause
         return tuple(direct)
 
-    def support(self, finding: Finding, *, analyzed_only: bool = True) -> tuple[str, ...]:
+    def support(self, finding: Finding, *, analyzed_only: bool = True, claim: bool = True) -> tuple[str, ...]:
         first = finding.evidence[0].source
         if (SectionTarget(first.document_id, first.section_id) not in self.locations
                 or (analyzed_only and (finding.analysis_status != "analyzed" or finding.conflict))
                 or self.source and self.source.period_text
-                and not any(self.source.period_text in item.quote for item in finding.evidence)):
+                and not any(text_has_period(self.source.period_text, item.quote) for item in finding.evidence)):
             return ()
         # Reporting periods may be supplied by canonical filing metadata. Join
         # only adjoining spans in the same chunk to handle a split antecedent.
@@ -316,26 +387,26 @@ class InformationSlot:
             previous = item
         # Lexical overlap ranks retrieval. It does not decide that a finding is unresponsive.
         return tuple(text for text in passages if self.rank(text, first.fiscal_year)[0]
-                     and self.rank(finding.claim, first.fiscal_year)[0])
+                     and (not claim or self.rank(finding.claim, first.fiscal_year)[0]))
 
     def evidence_periods(self, findings: tuple[Finding, ...]) -> set[str]:
         return {period for finding in findings for text in self.support(finding) for period in self.requirement.periods
-                if _period_in(period, text) or _period_in(period, str(finding.evidence[0].source.fiscal_year))}
+                if _period_in(period, text, reporting_only=self.requirement.kind == "value")
+                or _filing_reports(period, finding.evidence[0].source.fiscal_year)}
 
     def covered(self, findings: tuple[Finding, ...], answer: str | None = None,
                 requirement_ids: tuple[str, ...] = ()) -> bool:
         """Provenance, period and literal-quantity coverage. A paraphrase is not a rejection."""
-        linked = tuple(finding for finding in findings if self.grounded(finding))
-        cited_ids = {ident for finding in findings for ident in finding.requirement_ids}
-        cited_ids.update(requirement_ids)
-        if cited_ids and slot_id(self) not in cited_ids:
-            linked = tuple(finding for finding in linked if slot_id(self) in finding.requirement_ids)
+        # A quantity, or a requirement id the model attached, is not support.
+        # The excerpt has to answer the requirement. ``requirement_ids`` is ignored on purpose.
+        del requirement_ids
+        linked = tuple(finding for finding in findings if self.support(finding, claim=False))
         if not linked:
             return False
         item = self.requirement
         if answer is None:
             return True
-        if self.source and self.source.period_text and not _period_in(self.source.period_text, answer):
+        if self.source and self.source.period_text and not text_has_period(self.source.period_text, answer):
             return False
         if item.kind not in {"value", "change"}:
             return True
@@ -352,7 +423,7 @@ class InformationSlot:
             for finding in linked:
                 text = " ".join(part.quote for part in finding.evidence)
                 year = finding.evidence[0].source.fiscal_year
-                if not all(_period_in(period, text) or _period_in(period, str(year)) for period in item.periods):
+                if not all(_period_in(period, text) or _filing_reports(period, year) for period in item.periods):
                     continue
                 for unit in ("currency", "count"):
                     level = {value for value in quantities(text, include_counts=True) if value[0] == unit}
@@ -382,7 +453,7 @@ class Obligation:
         source = finding.evidence[0].source
         return (SectionTarget(source.document_id, source.section_id) in self.locations
                 and (self.operand.period_text is None
-                     or any(self.operand.period_text in item.quote for item in finding.evidence)))
+                     or any(text_has_period(self.operand.period_text, item.quote) for item in finding.evidence)))
 
 
 @dataclass(frozen=True)
@@ -488,7 +559,7 @@ class ObligationLedger:
         if not known_periods or not missing:
             return slot.locations
         sources = [item for item in self.obligations
-                   if any(_period_in(period, str(item.operand.filing_year)) for period in missing)]
+                   if any(_filing_reports(period, item.operand.filing_year) for period in missing)]
         locations = tuple(pair for pair in slot.locations if any(pair in item.locations for item in sources))
         return locations or slot.locations
 

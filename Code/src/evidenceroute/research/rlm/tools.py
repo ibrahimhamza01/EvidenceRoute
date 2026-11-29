@@ -294,7 +294,10 @@ class CorpusToolDispatcher:
             if self._include_spans and chunks:
                 if name == "search_chunks" and self._candidate_search:
                     words = set(re.findall(r"\w+", validated["query"].casefold()))
-                    body["result"] = {"items": [self._candidate(chunk, ref, words) for chunk, ref in zip(chunks, evidence)],
+                    body["result"] = {"items": [
+                        self._candidate(chunk, ref, words, validated["query"], self._corpus)
+                        for chunk, ref in zip(chunks, evidence)
+                    ],
                                       "total": result.total, "next_offset": result.next_offset}
                     evidence = ()
                 else:
@@ -331,15 +334,17 @@ class CorpusToolDispatcher:
             return self._error("tool_error", type(exc).__name__, validated)
 
     @staticmethod
-    def _candidate(chunk: Chunk, ref: EvidenceRef, words: set[str]) -> dict:
+    def _candidate(chunk: Chunk, ref: EvidenceRef, words: set[str], query: str = "", corpus=None) -> dict:
         spans = passage_spans(chunk.text)
         ranked = sorted(spans, key=lambda key: -len(words.intersection(
             re.findall(r"\w+", chunk.text[slice(*spans[key])].casefold())
         )))
         if ranked and words and not words.intersection(re.findall(r"\w+", chunk.text[slice(*spans[ranked[0]])].casefold())):
-            from evidenceroute.research.rlm.retrieval_runtime import bounded_evidence_window
+            from evidenceroute.research.rlm.retrieval_runtime import bounded_evidence_window, passage_embedder
 
-            window = bounded_evidence_window(chunk.text)
+            window = bounded_evidence_window(
+                chunk.text, query=query, embedder=passage_embedder(corpus) if corpus is not None else None,
+            )
             return {"source": ref, "span_ids": list(window or ranked[:3])}
         return {"source": ref, "span_ids": ranked[:4]}
 

@@ -422,7 +422,7 @@ The original comparative demo scanned the resolved inventory for case-insensitiv
 
 Comparative chunk observations include compact span IDs alongside the original text. An ID is a pair of character offsets within one canonical chunk. The model selects the pair and Python copies the exact source characters. Selection is limited to acknowledged span IDs or the identical span from a declared, acknowledged child finding. This preserves Unicode and prevents a parent from expanding a delegated excerpt. The existing observation byte cap applies and the legacy exact-quote interface remains available.
 
-Children submit structured relevance and entailment assessments over selected spans. The root can reassess the delivered supporting and counterevidence spans in its existing budgeted session. An assessed prior-year match can support a `comparable_both_years` result. Contradictory assessments can yield `conflicting`. Current-year support with inconclusive prior-year evidence can at most yield `possible_new_needs_review`, and a prior-year search miss alone leaves the result `insufficient`. This path issues no verified novelty or absence verdict. It reports model-assisted judgments without independent semantic verification. Protected finish attempts also reserve local decisions, so returned child provider slots cannot consume those decisions.
+Children submit structured relevance and entailment assessments over selected spans. The root can reassess the delivered supporting and counterevidence spans in its existing budgeted session. An assessed prior-year match can support a `comparable_both_years` result when the excerpts share the same specific mechanism. Contradictory assessments can yield `conflicting`. A later-year support paired with an earlier assessment of a different topic, or with silence, stays `insufficient`. A search miss is not evidence that a risk is new or absent. `possible_new_needs_review` remains readable for older checkpoints and is not assigned by the current resolver. This path issues no verified novelty or absence verdict. It reports model-assisted judgments without independent semantic verification. Protected finish attempts also reserve local decisions, so returned child provider slots cannot consume those decisions.
 
 ```bash
 PYTHONPATH=Code/src python Code/examples/demo_rlm_comparative.py
@@ -1769,6 +1769,76 @@ There is no cross-encoder reranker on this branch. Similarity and fusion ranks a
 Child corpus demos called by the runner construct their own environment from the environment variables. The parent's `index_initialization_seconds` is the parent's prepare step. A child process loads the model again, and that load remains inside the child's wall time.
 
 Answer generation and validation were not changed. No live Bedrock research run was executed with hybrid retrieval, so answer completeness was not measured.
+
+## Reliability repair after 3affbbf
+
+### Problem and baseline
+
+Baseline `3affbbfe70312b0fdfa2482a0464d3be94f9524b` on `feat/rlm-hybrid-retrieval`. Saved live reports under `.rlm-runs/`, including `hybrid-comparison-3affbbf-20261129-104213`, were used as diagnostic evidence. They were not treated as an implementation specification, and no company, question, or gold chunk was encoded as a special case.
+
+Confirmed from the code, and illustrated by those reports:
+
+- In discovery, semantic candidates were kept first, up to `max_candidates_per_section`, and lexical candidates filled only the leftover slots. Semantic rows were appended in query execution order, so a weak early hit could occupy the budget ahead of a stronger later hit and ahead of a direct lexical match.
+- `bounded_evidence_window` ordered sentences by token overlap and returned the leading spans when overlap was absent. A semantic chunk could therefore be delivered as its opening text.
+- Semantic discovery searched every retained query in every section. Subset queries repeated the same request. Rank signals from those queries were not merged.
+- A slot could be treated as covered by a grounded quantity or by a requirement id the model attached. Topical rank could finish an investigation while an information requirement was still open. A number, by itself, was not the requested fact.
+- Equivalent fiscal-year wording was not recognized, while a four-digit year matched whether it was fiscal, calendar, or only a comparative baseline. A conclusion that mixed a supported sentence with an unsupported amount or absence claim was rejected as a whole. A later wording that dropped a supported amount or cause replaced the earlier conclusion. Publication repeated a gap sentence in the statement, the uncertainty, and the qualification after the excerpts already contained the missing point.
+- `possible_new_needs_review` was assigned when the later year supported an infrastructure risk and the earlier year had any source in the comparison, including relevance `other`. Cross-year pairing used a raw token overlap of three, which joins related topics. `same` and `more_specific` were kept even when the excerpts did not share a specific mechanism.
+
+### Hypothesis
+
+The failures are selection, coverage, and aggregation rules. They do not require another model stage, a larger budget, or a second index. One bounded policy can reserve strong lexical matches, rank complementary semantic hits by fusion, and score a phrase-free window from the embedder already loaded for that execution. Coverage should ask whether a passage answers the requirement. Publication should keep supported sentences and drop a repeated gap that the cited excerpts already answer. A comparison should stay unresolved when the excerpts do not share a mechanism or when one year is silent.
+
+### Solution and alternatives
+
+Candidate selection is `bound_section_candidates`. Lexical hits stay in their existing best-first order. Semantic hits are deduplicated against that list and ordered by reciprocal-rank fusion with k 60, using the best dense, BM25, and fused rank seen for the chunk across queries. When the limit is at least 2 and a ranked semantic hit is waiting, one slot stays open for it even if strong lexical hits would otherwise fill the budget. A limit of 1 keeps the strong lexical hit. Comparative scans, which have no discovery spec, still keep every lexical hit and then at most eight fusion-sorted semantic hits. The same window helper is used by discovery, adaptive scope, recovery, and search observations.
+
+The window still returns canonical span ids. Token overlap orders a direct lexical hit and pulls an adjacent antecedent or unit. When overlap is absent and the execution embedder is available, only the sentences of that chunk are embedded, cached up to 256 sentences, and ordered by dot product with the query vector. Scores at or above 0.72 times the best positive score are kept, then the same antecedent and unit neighbors. A trailing sentence period no longer hides a bare amount from its unit. Without an embedder, or when every score is non-positive, the window falls back to the leading spans. The corpus is not re-embedded and the Qdrant index is not rebuilt.
+
+`retrieval_queries` drops a query whose tokens are contained in an earlier query, and drops an earlier query when a later one is a strict superset. The information-requirement cap stays at three. Discovery searches the primary query once per section. A follow-up query runs only for a section whose current windows do not already cover at least half of that query's content tokens, with a minimum of two. Identical query and filter pairs still hit the existing search cache. Page and operation ceilings are unchanged, and a cache hit still counts as a page.
+
+`covered` follows `support` on the excerpt. A requirement id is recorded only when that support holds, and it cannot prove or block coverage by itself. `topical_evidence_ready` returns false while `information_gaps` is nonempty. A question with no information slots can still stop on topical evidence. Requirement ids stored on a finding use the same support check.
+
+Fiscal-year labels match `FY`, `fiscal`, and `fiscal year` of the same year. A fiscal label does not match a calendar-only mention, and a calendar label does not match a fiscal-only mention. A year that appears only as a comparative baseline does not satisfy a value requirement. A change requirement can still use it. A filing's fiscal year satisfies a fiscal or unspecified period, not a calendar period. `text_has_period` is the shared check for synthesis, recovery, and operand matching.
+
+`retain_supported_sentences` keeps sentences that pass the amount and assertion checks and drops the others. A conclusion whose only sentence fails still fails, including an unsupported amount. A negation the excerpt itself states is kept. Filing-wide absence, an unsupported reporting-history claim, and a relative period that no quote expresses are still rejected. `_keep_conclusion` does not replace a conclusion with a similar one that drops a supported amount or a supported cause. `present_supported_text` drops near-duplicate sentences and a gap sentence that the cited excerpts already state, including the same gap repeated as uncertainty or qualification.
+
+Comparison no longer assigns `possible_new_needs_review`. A later supported risk with an earlier `other` or silent assessment is `insufficient`, and both finding ids remain. `same` and `more_specific` become `unclear` unless the years share at least two specific stems and those stems are at least half of the smaller year's specific stems. Generic filing words and family words such as infrastructure, capacity, demand, supply, and risk do not count. Ranked cross-year pairing uses that same overlap test. The outcome literal remains in the type so older checkpoints still load.
+
+Rejected alternatives: embedding every sentence in the corpus, adding a cross-encoder, raising `max_operations` or `max_scan_pages`, and adding a mandatory model call. Those would change cost or architecture rather than the selection rule.
+
+### Verification
+
+Offline and scripted. No Bedrock call. No provider budget change. No live research run.
+
+```bash
+PYTHONPATH=Code/src python -m pytest -q \
+  Code/tests/test_rlm_reliability_repair.py \
+  Code/tests/test_rlm_natural_language.py \
+  Code/tests/test_rlm_recursive.py \
+  Code/tests/test_rlm_synthesis.py \
+  Code/tests/test_rlm_discovery.py \
+  Code/tests/test_rlm_comparison.py \
+  Code/tests/test_rlm_checkpoint.py \
+  Code/tests/test_rlm_hybrid_retrieval.py \
+  Code/tests/test_rlm_corpus_milestone.py
+```
+
+That command passed 374 tests in 68.62 seconds, including the real SentenceTransformer and Qdrant reuse test. `Code/tests/test_rlm_reliability_repair.py` uses synthetic entities, periods, amounts, and paraphrases. It checks that a strong lexical chunk survives a full semantic list, that the best dense rank wins across queries, that a phrase-free window selects a non-leading sentence and its unit, that fiscal, calendar, and comparative years stay distinct, that a requirement id and a bare quantity do not cover a value slot, that a mixed conclusion keeps the supported sentence, that a correction cannot drop a supported cause, that a repeated contradicted gap collapses, that a different mechanism and a silent prior year are not novelty, and that discovery reserves the lexical match inside a two-candidate budget.
+
+### Before and after
+
+The behavior above is what the offline tests lock in. The saved hybrid reports remain the before state. This change does not include a new live run, so answer completeness, citation overlap, and the published text of any benchmark question were not remeasured. In particular, nothing here establishes that a previously missed reason sentence, unit figure, or comparison is now answered under the existing tool ceilings.
+
+### Trade-offs and limitations
+
+`support` is lexical. A pure paraphrase that shares no subject terms with the requirement is not treated as coverage, even when a person would accept it. Semantic retrieval is expected to surface a passage that does contain those terms. The sentence window uses the execution embedder's dot product as a ranking signal, not as entailment. Hashing embeddings do not measure that ranking. The sentence cache holds 256 entries in the process and does not survive a new process.
+
+Follow-up semantic queries are skipped only when the current windows already cover the query's content tokens. A section the primary query missed still receives the follow-up, until the page budget stops the scan. Unscoped hybrid search still fans out across filings. Cache hits still consume a discovery page. The requirement-query cap is still three. `semantic_match_unresolved` is still a period or quantity gap from `grounded`, and continuation does not reopen it.
+
+The mechanism test can reject two passages that describe the same risk in different words, and it can accept two long passages that share most of their specific stems for a related reason. It does not infer that a risk is absent from a filing because retrieval did not return it.
+
+Qdrant embedded mode still warns above 20,000 points. There is still no cross-encoder. `rerank=True` still fails closed. `possible_new_needs_review` can still appear in a checkpoint written before this change.
 
 ## Ongoing engineering record
 

@@ -37,7 +37,12 @@ _REPORTING_HISTORY = re.compile(
     r"(?:\w+\s+){0,3}(?:report|disclos|provid)\w*\b", re.I,
 )
 _YEAR = re.compile(r"\b(?:19|20)\d{2}\b")
-_RELATIVE_PERIOD = re.compile(r"\b(?:past|last|previous|prior) (?:\w+ ){0,2}(?:years?|quarters?|months?)\b", re.I)
+_RELATIVE_PERIOD = re.compile(
+    r"\b(?:past|last|previous|prior|preceding) (?:\w+ ){0,2}(?:years?|quarters?|months?)\b"
+    r"|\ba year earlier\b|\byear[- ]over[- ]year\b|\byoy\b|\bcompared (?:with|to|against)\b|\bversus\b|\bvs\.?\b",
+    re.I,
+)
+_NEGATION_STEMS = ("disclos", "report", "provid", "contain", "mention", "includ")
 _CAUSAL = re.compile(r"\b(?:because|due to|attribut\w+ to|as a result of|driven by|reflect(?:s|ed|ing)|resulted from)\b", re.I)
 
 
@@ -82,7 +87,7 @@ def unsupported_assertion(text: str, quotes: Iterable[str], filing_years: Iterab
                                for quote in passages):
             return True
         relative_periods = _RELATIVE_PERIOD.findall(normalized)
-        if any(not any(period in passage for passage in passages) for period in relative_periods):
+        if relative_periods and not any(_RELATIVE_PERIOD.search(quote) for quote in passages):
             return True
         if _CAUSAL.search(sentence) and (stated_years or relative_periods) and (
             stated_years - years - source_years or not any(_CAUSAL.search(quote) for quote in passages)
@@ -91,9 +96,95 @@ def unsupported_assertion(text: str, quotes: Iterable[str], filing_years: Iterab
         for match in _NONDISCLOSURE.finditer(sentence):
             clause = re.split(r"[;,]|\b(?:but|however|while)\b", sentence[max(0, match.start() - 140):match.start()])[-1]
             local = clause + sentence[match.start():].split(",", 1)[0]
-            if not _PASSAGE_LIMIT.search(local):
-                return True
+            if _PASSAGE_LIMIT.search(local):
+                continue
+            # A negation the excerpt itself states is the source's statement, not an invented absence.
+            stem = next((item for item in _NEGATION_STEMS if item in match.group(0).casefold()), None)
+            if stem and any(re.search(rf"\b(?:not|n['’]t|no)\b.{{0,48}}\b{stem}", quote) for quote in passages):
+                continue
+            return True
     return False
+
+
+def _sentences(text: str) -> list[str]:
+    return [part.strip() for part in re.split(r"(?<=[.!?])\s+|\n+", text) if part.strip()]
+
+
+def retain_supported_sentences(text: str, quotes: Iterable[str], filing_years: Iterable[int] = ()) -> str | None:
+    """Keep sentences whose amounts and scope claims are in the excerpts. Drop the rest.
+
+    Returns the original text when it is already grounded, a shorter text when only some
+    sentences are, and None when nothing grounded remains.
+    """
+    excerpts = tuple(quotes)
+    years = tuple(filing_years)
+    if not text:
+        return None
+    if not unsupported_amount(text, excerpts) and not unsupported_assertion(text, excerpts, years):
+        return text
+    kept = [sentence for sentence in _sentences(text)
+            if not unsupported_amount(sentence, excerpts) and not unsupported_assertion(sentence, excerpts, years)]
+    return " ".join(kept) if kept else None
+
+
+def _token_sets(text: str) -> set[str]:
+    return set(re.findall(r"[a-z0-9]+", text.casefold()))
+
+
+def _near_duplicate(left: str, right: str) -> bool:
+    words = [_token_sets(left), _token_sets(right)]
+    if not all(words):
+        return False
+    return len(words[0] & words[1]) / min(len(words[0]), len(words[1])) >= 0.72
+
+
+def _gap_sentence(sentence: str) -> bool:
+    return bool(_NONDISCLOSURE.search(sentence) or re.search(
+        r"\b(?:not (?:present|included|stated|provided)|"
+        r"not in the (?:reviewed|cited|retrieved|examined|available) (?:\w+\s+){0,2}(?:passages?|excerpts?|evidence|text)|"
+        r"no stated|do(?:es)? not (?:state|provide|contain))\b",
+        sentence, re.I,
+    ))
+
+
+def gap_contradicted(sentence: str, quotes: Iterable[str]) -> bool:
+    """A missing-evidence sentence that the excerpts already state."""
+    if not _gap_sentence(sentence):
+        return False
+    excerpts = tuple(quotes)
+    asked = quantities(sentence)
+    if asked and asked <= set().union(*(quantities(quote) for quote in excerpts)):
+        return True
+    if not re.search(r"\b(?:reason|explanation|caused|because|due to)\b", sentence, re.I):
+        return False
+    sentence_years = set(_YEAR.findall(sentence))
+    words = _token_sets(sentence)
+    for quote in excerpts:
+        quote_years = set(_YEAR.findall(quote))
+        if sentence_years and quote_years and sentence_years.isdisjoint(quote_years):
+            continue
+        if _CAUSAL.search(quote) and len(words & _token_sets(quote)) >= 2:
+            return True
+    return False
+
+
+def present_supported_text(statement: str, notes: Iterable[str], quotes: Iterable[str]) -> tuple[str, tuple[str, ...]]:
+    """Drop repeated sentences and gap statements already answered by the excerpts."""
+    excerpts = tuple(quotes)
+    kept: list[str] = []
+    for sentence in _sentences(statement):
+        if gap_contradicted(sentence, excerpts) or any(_near_duplicate(sentence, prior) for prior in kept):
+            continue
+        kept.append(sentence)
+    text = " ".join(kept) if kept else statement
+    surviving = []
+    for note in notes:
+        if not note or _near_duplicate(note, text) or gap_contradicted(note, excerpts):
+            continue
+        if any(_near_duplicate(note, prior) for prior in surviving):
+            continue
+        surviving.append(note)
+    return text, tuple(surviving)
 
 
 def grounded_finding(finding: "Finding") -> bool:

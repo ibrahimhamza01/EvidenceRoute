@@ -80,7 +80,7 @@ def _assessment(index, relevance="infrastructure", entailment="supports"):
 @pytest.mark.parametrize(("assessments", "same_risk", "expected"), [
     ([_assessment(1), _assessment(2)], "yes", "comparable_both_years"),
     ([_assessment(2)], "yes", "insufficient"),
-    ([_assessment(1, "other"), _assessment(2)], "uncertain", "possible_new_needs_review"),
+    ([_assessment(1, "other"), _assessment(2)], "uncertain", "insufficient"),
     ([_assessment(1, entailment="contradicts"), _assessment(2)], "yes", "conflicting"),
     ([_assessment(1), _assessment(2, "other")], "no", "insufficient"),
     ([_assessment(1), _assessment(2)], "uncertain", "insufficient"),
@@ -200,7 +200,7 @@ def test_root_combines_direct_and_inherited_spans_with_same_year_ai_context(corp
     assert len(trace.findings) == 1 and trace.findings[0].evidence == prior.evidence
     assert [f.evidence for f in trace.selected_inherited_findings] == [water.evidence, context.evidence]
     comparison = trace.comparisons[0]
-    assert comparison.outcome == "possible_new_needs_review" and comparison.ai_contextual_years == (2024,)
+    assert comparison.outcome == "insufficient" and comparison.ai_contextual_years == (2024,)
     assert comparison.assessments[1].context_finding_id == "child-1:finding-2"
     assert comparison.finding_ids == ("root:finding-1", "child-1:finding-1", "child-1:finding-2")
     assert trace.cited_chunk_ids == ("4815881d3fdefcf0a17e31d7", "4f9a71476fee75c3bb848dd2")
@@ -462,10 +462,10 @@ def test_possible_novelty_remains_unresolved_in_public_answer(amd, examples, mon
         "risk": "Capacity constraint", "same_risk": "uncertain",
         "assessments": [_assessment(1, "other"), _assessment(2)],
     }), amd, (2023, 2024))
-    assert comparison.outcome == "possible_new_needs_review"
+    assert comparison.outcome == "insufficient"
     result = SimpleNamespace(answer_status="incomplete", groups=[SimpleNamespace(ticker="AMD", admitted=True)])
     answer = demo["_scope_answer"](result, (comparison,), render_comparisons([comparison]))
-    assert "The assessed spans support a risk in FY2024. Whether it is new remains unresolved." in answer
+    assert "does not establish that a risk is new or absent" in answer
     assert "Supported novelty. The validated comparisons establish no novelty conclusion." in answer
     assert "Admitted companies with unresolved assessments. AMD" in answer
 

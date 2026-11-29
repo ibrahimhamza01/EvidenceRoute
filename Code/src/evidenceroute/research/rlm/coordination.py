@@ -18,10 +18,13 @@ from evidenceroute.research.rlm.comparison import (
 from evidenceroute.research.rlm.controller import ExecutionTrace, StepTrace
 from evidenceroute.research.rlm.coverage import CoverageTracker, ResearchScope
 from evidenceroute.research.rlm.findings import (
-    Finding, FindingValidationError, FindingValidationIssue, finding_schema_issues, unsupported_amount,
+    Finding, FindingValidationError, FindingValidationIssue, _CAUSAL, finding_schema_issues, quantities,
+    retain_supported_sentences, unsupported_amount,
 )
 from evidenceroute.research.rlm.investigator import configure, observe_attempt, request
-from evidenceroute.research.rlm.obligations import InformationProgress, ObligationLedger, required_for_answer, slot_id
+from evidenceroute.research.rlm.obligations import (
+    InformationProgress, ObligationLedger, required_for_answer, slot_id, text_has_period,
+)
 from evidenceroute.research.rlm.recursive import Invocation, RecursiveSession
 from evidenceroute.research.rlm.synthesis import (
     Assessment, BoundOperand, Conclusion, SourceOperand, assign_distinct_findings, bindings_cover, validate_conclusion,
@@ -164,7 +167,7 @@ def _supports(operand: SourceOperand, finding: Finding) -> bool:
     source = finding.evidence[0].source
     return ((operand.ticker, operand.filing_year) == (source.ticker, source.fiscal_year)
             and operand.section_id in (None, source.section_id)
-            and (operand.period_text is None or any(operand.period_text in item.quote for item in finding.evidence)))
+            and (operand.period_text is None or any(text_has_period(operand.period_text, item.quote) for item in finding.evidence)))
 
 
 def _similar_statement(left: str, right: str) -> bool:
@@ -174,19 +177,36 @@ def _similar_statement(left: str, right: str) -> bool:
     return len(words[0] & words[1]) / min(len(words[0]), len(words[1])) >= 0.6
 
 
-def _keep_conclusion(conclusions: list[Conclusion], result: Conclusion) -> None:
-    """Replace a corrected conclusion. Keep a distinct company, section, or disagreement."""
+def _supported_parts(text: str, quotes: tuple[str, ...]) -> tuple[frozenset, bool]:
+    evidence = set().union(*(quantities(quote) for quote in quotes)) if quotes else set()
+    return quantities(text) & evidence, bool(_CAUSAL.search(text) and any(_CAUSAL.search(quote) for quote in quotes))
+
+
+def _keep_conclusion(conclusions: list[Conclusion], result: Conclusion, known: dict[str, Finding]) -> None:
+    """Replace a corrected wording. Keep a component the correction drops."""
     new_ids = {binding.finding_id for binding in result.bindings}
+
+    def quotes_for(record: Conclusion) -> tuple[str, ...]:
+        return tuple(item.quote for binding in record.bindings for item in known[binding.finding_id].evidence)
+
     for index, old in enumerate(conclusions):
         old_ids = {binding.finding_id for binding in old.bindings}
         same_evidence = bool(new_ids) and old_ids == new_ids
-        corrected = bool(old_ids and new_ids) and (old_ids <= new_ids or new_ids <= old_ids) and _similar_statement(
-            old.statement, result.statement,
-        )
-        if same_evidence or corrected:
-            if len(new_ids) >= len(old_ids):
-                conclusions[index] = result
+        nested = bool(old_ids and new_ids) and (old_ids <= new_ids or new_ids <= old_ids)
+        if not (same_evidence or nested and _similar_statement(old.statement, result.statement)):
+            continue
+        shared = quotes_for(old) + quotes_for(result)
+        old_amounts, old_cause = _supported_parts(old.statement, shared)
+        new_amounts, new_cause = _supported_parts(result.statement, shared)
+        drops = bool(old_amounts - new_amounts) or (old_cause and not new_cause)
+        adds = bool(new_amounts - old_amounts) or (new_cause and not old_cause)
+        if drops and adds:
+            continue
+        if drops:
             return
+        if len(new_ids) >= len(old_ids) or same_evidence:
+            conclusions[index] = result
+        return
     conclusions.append(result)
 
 
@@ -226,18 +246,30 @@ def _generic(raw: object, refs: dict[str, Finding], required: tuple[SourceOperan
     known_slots = {slot_id(slot): slot for slot in slots}
     accepted_ids = tuple(dict.fromkeys(
         ident for ident in draft.requirement_ids
-        if ident in known_slots and any(known_slots[ident].grounded(finding) for finding in selected.values())
+        if ident in known_slots and any(known_slots[ident].support(finding, claim=False) for finding in selected.values())
     ))
     record = Conclusion(**draft.model_dump(exclude={"refs", "requirement_ids"}), bindings=tuple(bindings),
                         requirement_ids=accepted_ids)
-    validate_conclusion(record, {finding.finding_id: finding for finding in refs.values()}, (), scope)
     if record.disposition != "insufficient_evidence":
         quotes = tuple(item.quote for finding in selected.values() for item in finding.evidence)
+        years = tuple(finding.evidence[0].source.fiscal_year for finding in selected.values())
+        updates = {}
         for field in ("statement", "qualification"):
             text = getattr(record, field)
-            if text and unsupported_amount(text, quotes):
-                raise FindingValidationError(field, "grounding", "unsupported_amount",
-                                             "Bind a span that states the amount and unit.")
+            if not text:
+                continue
+            reduced = retain_supported_sentences(text, quotes, years)
+            if reduced is None:
+                raise FindingValidationError(field, "grounding", "unsupported_amount" if unsupported_amount(text, quotes)
+                                             else "unsupported_assertion",
+                                             "Bind a span that states the amount, unit, and scope, or remove the sentence.")
+            if reduced != text:
+                updates[field] = reduced
+                if field == "statement" and record.disposition == "answered":
+                    updates["disposition"] = "partial"
+        if updates:
+            record = record.model_copy(update=updates)
+    validate_conclusion(record, {finding.finding_id: finding for finding in refs.values()}, (), scope)
     return record
 
 
@@ -429,7 +461,7 @@ def synthesize(runner, plan, run_id: str, ledger: ObligationLedger, budget: Shar
                                     result = result.model_copy(update={"disposition": "partial"})
                                 elif required and not bindings_cover((result,), required):
                                     result = result.model_copy(update={"disposition": "partial"})
-                            _keep_conclusion(conclusions, result)
+                            _keep_conclusion(conclusions, result, {item.finding_id: item for item in refs.values()})
                             whole |= result.disposition == "answered"
                             ledger.selected.update(binding.finding_id for binding in result.bindings)
                         valid = kept = True

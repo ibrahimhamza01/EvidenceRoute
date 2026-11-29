@@ -10,7 +10,7 @@ from typing import Literal
 from evidenceroute.research.citations import CITATION_PATTERN
 from evidenceroute.research.rlm.coverage import SectionTarget
 from evidenceroute.research.rlm.environment import CorpusEnvironment
-from evidenceroute.research.rlm.findings import Finding, grounded_finding, render_findings
+from evidenceroute.research.rlm.findings import Finding, grounded_finding, present_supported_text, render_findings
 from evidenceroute.research.rlm.planning import ResearchPlan
 from evidenceroute.research.rlm.research_coverage import InvocationOutcome
 from evidenceroute.research.rlm.synthesis import (
@@ -186,12 +186,15 @@ def publish_research_findings(
         public.append(ABSTENTION if disposition == "insufficient_evidence" or not citations
                       else "The reviewed evidence supports only a partial answer.")
     answers = [item for item in published if item.conclusion.disposition != "insufficient_evidence"]
+    shared_quotes = tuple(item.quote for published_item in answers for binding in published_item.conclusion.bindings
+                          for item in known[binding.finding_id].evidence)
     for item in answers:
         record = item.conclusion
-        notes = dict.fromkeys(note for binding in record.bindings
-                             for note in (known[binding.finding_id].uncertainty,
-                                          known[binding.finding_id].conflict, record.qualification) if note)
-        public.append(_annotated(" ".join((record.statement, *notes)), item.citations))
+        notes = [note for binding in record.bindings
+                 for note in (known[binding.finding_id].uncertainty, known[binding.finding_id].conflict,
+                              record.qualification) if note]
+        statement, notes = present_supported_text(record.statement, notes, shared_quotes)
+        public.append(_annotated(" ".join((statement, *notes)), item.citations))
         public_citations.update((source.chunk_id, source) for source in item.citations)
     if not answers:
         # An abstention can report individually sourced observations. Its
@@ -222,11 +225,12 @@ def publish_coordinated(record, findings: Iterable[Finding], plan: ResearchPlan,
         disposition = assessed_disposition(conclusion, known)
         statement = ABSTENTION if disposition == "insufficient_evidence" else conclusion.statement
         if disposition != "insufficient_evidence":
-            notes = dict.fromkeys(note for binding in conclusion.bindings
-                                  for note in (known[binding.finding_id].uncertainty,
-                                               known[binding.finding_id].conflict) if note)
+            notes = [note for binding in conclusion.bindings
+                     for note in (known[binding.finding_id].uncertainty, known[binding.finding_id].conflict) if note]
             if conclusion.qualification:
-                notes[conclusion.qualification] = None
+                notes.append(conclusion.qualification)
+            quotes = tuple(item.quote for binding in conclusion.bindings for item in known[binding.finding_id].evidence)
+            statement, notes = present_supported_text(statement, notes, quotes)
             public.append(_annotated(" ".join((statement, *notes)), sources))
         rendered.append(render_conclusion(conclusion, known))
         dispositions.append(disposition)

@@ -164,6 +164,7 @@ def adapt_inferred_scope(
         scores = {section: hits[0].score for section, hits in by_section.items()}
         _, _, proposed_terms = _rank_probe_passages(
             [hit for section in suggested for hit in by_section.get(section, ())], focus, set(focus.phrases),
+            corpus=corpus, query=query,
         )
         best_proposed = max((scores.get(section, 0) for section in suggested), default=0)
         # Refine both contenders before admitting a section. Keep two coarse pages
@@ -196,6 +197,7 @@ def adapt_inferred_scope(
             score = scores[section]
             candidates, passage_rank, direct_terms = _rank_probe_passages(
                 hits, focus, novel, retain_semantic=getattr(corpus, "retrieval_mode", "lexical") == "hybrid",
+                corpus=corpus, query=indexed_query,
             )
             reason = "suggested" if section in suggested else "weak_or_redundant"
             semantic_support = any(getattr(candidate, "semantic", False) for candidate in candidates)
@@ -238,7 +240,7 @@ def _matches(text: str, phrases: tuple[str, ...]) -> set[str]:
 
 
 def _rank_probe_passages(hits: list[RetrievalResult], focus: QuestionFocus, novel: set[str], *,
-                         retain_semantic: bool = False) -> tuple[
+                         retain_semantic: bool = False, corpus=None, query: str = "") -> tuple[
     tuple[Candidate, ...], tuple[int, int, int], set[str],
 ]:
     ranked = []
@@ -257,9 +259,12 @@ def _rank_probe_passages(hits: list[RetrievalResult], focus: QuestionFocus, nove
                 best = max(best, rank)
             options.append(((bool(additional and rank[0] >= 2), *rank), span))
         if not options and retain_semantic:
-            from evidenceroute.research.rlm.retrieval_runtime import bounded_evidence_window
+            from evidenceroute.research.rlm.retrieval_runtime import bounded_evidence_window, passage_embedder
 
-            window = bounded_evidence_window(hit.chunk.text)
+            window = bounded_evidence_window(
+                hit.chunk.text, query=query or " ".join(focus.phrases),
+                embedder=passage_embedder(corpus) if corpus is not None else None,
+            )
             if window:
                 ranked.append(((0, 0, 0), hit.score, Candidate(
                     hit.chunk.chunk_id, (), window, semantic=True,

@@ -409,18 +409,28 @@ def _scan(
         meta = section.metadata
         lexical = [hit for hit in section.candidates if not hit.semantic]
         semantic = [hit for hit in section.candidates if hit.semantic]
+        from evidenceroute.research.rlm.retrieval_runtime import bound_section_candidates, fusion_score
+
+        def _strong(hit, section=section) -> bool:
+            rank = section.ranks.get(hit.chunk_id, ())
+            length = rank[2] if len(rank) >= 3 else 0
+            question = section.question_rank.get(hit.chunk_id, ())
+            attached = question[0] if question else 0
+            covered = question[1] if len(question) > 1 else 0
+            return bool(length >= 2 or attached or covered >= 2)
+
         if spec is None:
-            lexical.sort(key=lambda hit: -len(hit.terms))
+            lexical.sort(key=lambda hit: (-len(hit.terms), hit.chunk_id))
+            semantic.sort(key=lambda hit: (-fusion_score(hit.ranks), hit.chunk_id))
             candidates = [*lexical, *semantic[:8]]
         else:
             lexical.sort(key=lambda hit: (
                 tuple(-value for value in section.question_rank.get(hit.chunk_id, (0, 0, 0, 0.0))),
                 tuple(-value for value in section.ranks.get(hit.chunk_id, ())), hit.chunk_id,
             ))
-            kept = semantic[:spec.max_candidates_per_section]
-            room = spec.max_candidates_per_section - len(kept)
-            semantic_ids = {hit.chunk_id for hit in kept}
-            candidates = [*([hit for hit in lexical if hit.chunk_id not in semantic_ids][:room]), *kept]
+            candidates = bound_section_candidates(
+                lexical, semantic, limit=spec.max_candidates_per_section, strong=_strong,
+            )
         rows.append(ScannedSection(section.pair, meta.ticker, meta.fiscal_year, meta.chunk_count, section.scanned,
                                    tuple(candidates), sum(1 for hit in section.candidates if hit.terms)))
     return CorpusScan(terms, tuple(sorted(set(plan.intent.fiscal_years))), tuple(rows), pages, chars, clock() - started,
@@ -434,24 +444,50 @@ def _attach_semantic_candidates(
     """Add per-section hybrid hits. Exact-phrase misses stay in the candidate list."""
     from dataclasses import replace
 
-    from evidenceroute.research.rlm.retrieval_runtime import bounded_evidence_window, retrieval_queries
+    from evidenceroute.research.rlm.retrieval_runtime import (
+        best_ranks, bounded_evidence_window, passage_embedder, retrieval_queries,
+    )
     from evidenceroute.retrieval import ChunkFilter
     from evidenceroute.research.rlm.environment import MAX_CHUNK_ROWS
+    from evidenceroute.retrieval.tokenization import tokenize
 
     queries = retrieval_queries(plan, spec, terms)
     if not queries:
         return 0, None
     primary = queries[0]
-    schedule = [(section, primary) for section in sections if section.metadata.chunk_count]
-    schedule += [(section, query) for query in queries[1:] for section in sections if section.metadata.chunk_count]
+    active = [section for section in sections if section.metadata.chunk_count]
+    schedule = [(section, primary) for section in active]
     limit = min(MAX_CHUNK_ROWS, spec.max_candidates_per_section if spec is not None else 8)
+    embedder = passage_embedder(corpus)
     added = 0
     stop = None
-    for section, query in schedule:
+
+    def _covers(section, query: str) -> bool:
+        needed = {token for token in tokenize(query) if len(token) > 3}
+        if len(needed) < 2:
+            return False
+        for hit in section.candidates:
+            have = set(hit.terms)
+            if hit.matching_span_ids:
+                try:
+                    chunk = corpus.get_chunk(hit.chunk_id)
+                except KeyError:
+                    chunk = None
+                if chunk is not None:
+                    spans = passage_spans(chunk.text)
+                    have.update(tokenize(" ".join(
+                        chunk.text[slice(*spans[span])] for span in hit.matching_span_ids if span in spans
+                    )))
+            if len(needed & have) >= max(2, (len(needed) + 1) // 2):
+                return True
+        return False
+
+    def _search(section, query: str) -> str | None:
+        nonlocal added
         if clock() >= deadline:
-            return added, "deadline"
+            return "deadline"
         if pages + added >= max_pages:
-            return added, "page_limit"
+            return "page_limit"
         try:
             page = corpus.search_chunks(
                 query, filters=ChunkFilter(
@@ -470,12 +506,37 @@ def _attach_semantic_candidates(
                 continue
             ranks = tuple(corpus.retrieval_ranks_for(query, chunk.chunk_id))
             index = by_id.get(chunk.chunk_id)
+            window = bounded_evidence_window(chunk.text, query=query, embedder=embedder)
             if index is not None:
                 current = section.candidates[index]
-                if ranks and not current.ranks:
-                    section.candidates[index] = replace(current, ranks=ranks)
+                spans = current.matching_span_ids or window
+                if current.semantic and _better_dense(ranks, current.ranks):
+                    spans = window or current.matching_span_ids
+                section.candidates[index] = replace(
+                    current, ranks=best_ranks(current.ranks, ranks), matching_span_ids=spans,
+                )
                 continue
-            window = bounded_evidence_window(chunk.text, query=query)
             section.candidates.append(Candidate(chunk.chunk_id, (), window, semantic=True, ranks=ranks))
             by_id[chunk.chunk_id] = len(section.candidates) - 1
+        return None
+
+    for section, query in schedule:
+        stop = _search(section, query)
+        if stop:
+            return added, stop
+    for query in queries[1:]:
+        for section in active:
+            if _covers(section, query):
+                continue
+            stop = _search(section, query)
+            if stop:
+                return added, stop
     return added, stop
+
+
+def _better_dense(new: tuple[tuple[str, int], ...], old: tuple[tuple[str, int], ...]) -> bool:
+    fresh, prior = dict(new), dict(old)
+    for name in ("dense", "fused"):
+        if name in fresh and (name not in prior or fresh[name] < prior[name]):
+            return True
+    return False

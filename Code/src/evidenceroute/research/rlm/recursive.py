@@ -27,7 +27,7 @@ from evidenceroute.research.rlm.environment import CorpusEnvironment
 from evidenceroute.research.rlm.evidence_recovery import (
     RecoveryRead, choose_recovery, evidence_ready, focused_semantic_read, information_read,
 )
-from evidenceroute.research.rlm.obligations import slot_id
+from evidenceroute.research.rlm.obligations import slot_id, text_has_period
 from evidenceroute.research.rlm.findings import (
     MAX_FINDINGS, MAX_FINDINGS_PER_SUBMISSION, AnalysisStatus, EvidenceDraft, Finding, FindingDraft, FindingEvidence,
     FindingValidationError, FindingValidationIssue, PartitionCoverage, SpanEvidenceDraft, SpanFindingDraft,
@@ -553,6 +553,8 @@ class RecursiveSession:
         findings = tuple(self.submitted_findings.values())
         if not local_only:
             findings += tuple(self.delivered_findings.values())
+        if self.runner._ledger is not None and self.information_gaps():
+            return False
         return evidence_ready(
             plan.intent.question, plan.requested_companies, self.evidence_sources(),
             findings, scan.terms, self.scope_focus,
@@ -922,7 +924,7 @@ class RecursiveSession:
             return ()
         known = {slot_id(slot): slot for slot in ledger.information}
         return tuple(dict.fromkeys(
-            ident for ident in requested if ident in known and known[ident].grounded(finding)
+            ident for ident in requested if ident in known and known[ident].support(finding, claim=False)
         ))
 
     def submit_findings(
@@ -1250,7 +1252,8 @@ class RecursiveSession:
             operands = {operand for operand in self.invocation.required_operands
                         if (operand.ticker, operand.filing_year) == (source.ticker, source.fiscal_year)
                         and operand.section_id in (None, source.section_id)
-                        and (not operand.period_text or any(operand.period_text in item.quote for item in finding.evidence))}
+                        and (not operand.period_text or any(text_has_period(operand.period_text, item.quote)
+                                                           for item in finding.evidence))}
             keys = operands or {SectionTarget(source.document_id, source.section_id)}
             (primary if keys - covered else detail).append(finding)
             covered.update(keys)

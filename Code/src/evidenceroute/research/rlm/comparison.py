@@ -206,6 +206,9 @@ def _resolve_comparison(draft, selected, lookup_context, years: tuple[int, int])
     contradicts = any(item.relevance == "infrastructure" and item.entailment == "contradicts"
                       for item in assessments)
     relationship = draft.relationship if isinstance(draft, CompactComparisonDraft) else None
+    same_mechanism = _shares_mechanism(selected)
+    if not same_mechanism and (relationship in {"same", "more_specific"} or draft.same_risk == "yes"):
+        relationship = "unclear"
     if relationship is not None:
         opposing_years = {finding.evidence[0].source.fiscal_year
                           for assessment, finding in zip(assessments, selected)
@@ -221,10 +224,10 @@ def _resolve_comparison(draft, selected, lookup_context, years: tuple[int, int])
     if (supported and contradicts) or (isinstance(draft, ComparisonDraft)
                                         and any(f.analysis_status == "conflicting" for f in selected)):
         outcome = "conflicting"
-    elif supported == set(years) and (relationship in {"same", "more_specific"} or relationship is None and draft.same_risk == "yes"):
+    elif supported == set(years) and same_mechanism and (
+        relationship in {"same", "more_specific"} or relationship is None and getattr(draft, "same_risk", None) == "yes"
+    ):
         outcome = "comparable_both_years"
-    elif supported == {years[1]} and any(source.fiscal_year == years[0] for source in sources):
-        outcome = "possible_new_needs_review"
     else:
         outcome = "insufficient"
     evidence_years = tuple(sorted({source.fiscal_year for source in sources}))
@@ -293,7 +296,9 @@ def render_comparisons(comparisons: tuple[Comparison, ...] | list[Comparison]) -
             "possible_new_needs_review": (f"The assessed spans support a risk in {later}. Whether it is new remains unresolved. "
                                           "New wording alone cannot establish a new underlying risk."),
             "conflicting": "The assessed evidence is conflicting. Novelty remains unresolved.",
-            "insufficient": "The assessed evidence is insufficient to establish novelty.",
+            "insufficient": ("The assessed evidence is insufficient to establish that the disclosures are the same risk. "
+                             "A missing excerpt does not establish that a risk is new or absent. "
+                             "Independently supported findings remain in the comparison."),
         }[item.outcome]
         if item.relationship == "more_specific" and item.outcome == "comparable_both_years":
             conclusion = f"The assessed spans describe the same underlying risk, with more specific wording in {later}."
@@ -334,6 +339,46 @@ def render_comparative_scope(
     ])
 
 
+_GENERIC_STEMS = frozenset({
+    "company", "business", "product", "products", "revenue", "sales", "income", "operating",
+    "fiscal", "year", "years", "increase", "decrease", "increased", "decreased", "quarter",
+    "annual", "report", "filing", "including", "related", "million", "billion", "percent",
+    "compared", "primarily", "approximately", "segment", "segments", "total", "costs",
+    "expenses", "results", "operations", "customers", "customer", "services", "service",
+    "market", "markets", "could", "would", "there", "their", "other", "which", "these",
+    "affect", "cause", "constrain", "depend", "include", "result", "during", "after",
+})
+_FAMILY_STEMS = frozenset({
+    "center", "centers", "centre", "centres", "infrastructure", "capacity", "demand", "supply", "risk", "risks",
+})
+
+
+def _mechanism_stems(text: str) -> set[str]:
+    stems = set()
+    for token in tokenize(text):
+        stem = token[:-1] if len(token) > 4 and token.endswith("s") and not token.endswith("ss") else token
+        if len(stem) >= 4 and stem not in _GENERIC_STEMS:
+            stems.add(stem)
+    return stems
+
+
+def _shares_mechanism(findings: list[Finding]) -> bool:
+    """True when both years share a specific mechanism, not only a related topic word."""
+    by_year: dict[int, set[str]] = {}
+    for finding in findings:
+        year = finding.evidence[0].source.fiscal_year
+        text = " ".join(item.quote for item in finding.evidence)
+        by_year.setdefault(year, set()).update(_mechanism_stems(text))
+    if len(by_year) < 2:
+        return True
+    shared = set.intersection(*by_year.values())
+    distinctive = {stem for stem in shared if stem not in _FAMILY_STEMS}
+    smaller = min(len(stems) for stems in by_year.values())
+    # A place word or a shared verb is a related topic. The same mechanism shares
+    # most of the smaller year's specific stems.
+    return smaller > 0 and len(distinctive) >= 2 and len(distinctive) / smaller >= 0.5
+
+
 def ranked_cross_year_pairs(findings: tuple[Finding, ...], years: tuple[int, int]) -> list[tuple[Finding, Finding]]:
     """Rank a bounded sample by shared informative words in exact excerpts."""
     by_year = {year: {} for year in years}
@@ -345,12 +390,16 @@ def ranked_cross_year_pairs(findings: tuple[Finding, ...], years: tuple[int, int
         text = " ".join(item.quote for item in finding.evidence)
         if len(bucket) < 12:
             bucket.setdefault(text, finding)
-    earlier, later = ([(finding, set(tokenize(text))) for text, finding in by_year[year].items()] for year in years)
+    earlier, later = ([(finding, _mechanism_stems(text)) for text, finding in by_year[year].items()] for year in years)
     scored = []
     for left, left_words in earlier:
         for right, right_words in later:
-            common = len(left_words & right_words)
-            if left.evidence[0].source.ticker == right.evidence[0].source.ticker and common >= 3:
+            common_words = left_words & right_words
+            distinctive = {stem for stem in common_words if stem not in _FAMILY_STEMS}
+            smaller = min(len(left_words), len(right_words))
+            if (left.evidence[0].source.ticker == right.evidence[0].source.ticker and smaller
+                    and len(distinctive) >= 2 and len(distinctive) / smaller >= 0.5):
+                common = len(common_words)
                 scored.append((common / len(left_words | right_words), common, left, right))
     scored.sort(key=lambda row: (-row[0], -row[1], row[2].finding_id, row[3].finding_id))
     return [(left, right) for _, _, left, right in scored]
