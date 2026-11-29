@@ -221,6 +221,9 @@ def _diagnostics(node: ExecutionTrace, detailed: bool) -> dict:
                             offered_tool_names=step.offered_tool_names)
         if step.evidence_recovery is not None:
             decision["evidence_recovery"] = asdict(step.evidence_recovery)
+            decision["host_executed"] = True
+        if step.handoff_blockers:
+            decision["handoff_blockers"] = step.handoff_blockers
         if step.reference_handoff:
             decision["reference_handoff"] = True
         if step.finding_validation and not step.operations:

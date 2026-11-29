@@ -2318,7 +2318,7 @@ def test_investigation_retry_cannot_spend_the_held_capture_attempt(snapshot):
     ("OTHER", 2024, RISK): "We rely on River Works for contract manufacturing during the first quarter.",
     ("NVDA", 2023, RISK): "We rely on River Works for contract manufacturing with critical components.",
 }], indirect=True)
-@pytest.mark.parametrize("case", ["complement", "empty", "wrong_read", "partition_limit"])
+@pytest.mark.parametrize("case", ["complement", "empty", "partition_limit"])
 def test_adaptive_scope_recovers_within_filing_and_keeps_bindings(snapshot, tmp_path, case):
     from evidenceroute.research.rlm.checkpoint import CheckpointError, create_checkpoint, load_checkpoint, save_checkpoint
     from evidenceroute.research.rlm.corpus_research import CorpusLimits, execute_corpus_research
@@ -2345,19 +2345,6 @@ def test_adaptive_scope_recovers_within_filing_and_keeps_bindings(snapshot, tmp_
     recovered = case in {"empty", "complement"}
     cap = 2 if case == "partition_limit" else 4
     spec = DiscoverySpec.from_intent(intent, ("contract manufacturers", "contract manufacturing", "River Works"))
-    tools_used = []
-
-    class Investigator(ScriptedModelClient):
-        def next_action(self, question, tools, observation, *, remaining_seconds):
-            if len(tools) == 1 and tools[0]["name"] == "get_spans":
-                properties = tools[0]["input_schema"]["properties"]
-                chunk, = properties["chunk_id"]["enum"]
-                spans = properties["span_ids"]["items"]["enum"]
-                tools_used.append((chunk, spans))
-                if case == "wrong_read":
-                    chunk = corpus.read_chunks(outside, RISK).items[0].chunk_id
-                return tool("get_spans", chunk_id=chunk, span_ids=spans)
-            return super().next_action(question, tools, observation, remaining_seconds=remaining_seconds)
 
     def factory(invocation):
         if invocation.depth:
@@ -2370,7 +2357,7 @@ def test_adaptive_scope_recovers_within_filing_and_keeps_bindings(snapshot, tmp_
                 actions.append(tool("submit_findings", findings=[_span_draft(
                     alternate, claim="The issuer relies on River Works during the first quarter.",
                 )]))
-            return Investigator([*actions, _synthesize()])
+            return ScriptedModelClient([*actions, _synthesize()])
         assignments = [
             delegate(*(pair for pair in invocation.partitions if pair.document_id == doc)) for doc in (left, right)
         ]
@@ -2404,13 +2391,14 @@ def test_adaptive_scope_recovers_within_filing_and_keeps_bindings(snapshot, tmp_
     assert result.usage.lexical_chunks_scanned <= 48 and result.usage.lexical_pages_read <= 24
     turns = [step for inv in result.diagnostics for step in inv["decisions"] if step["phase"] == "recovery"]
     if cap == 2:
-        assert not turns and not tools_used
+        assert not turns
     else:
         turn, = turns
-        assert tools_used[0][0] == alternate.chunk_id
+        assert turn["host_executed"] and turn["attempts"] == []
+        assert turn["evidence_recovery"]["chunk_id"] == alternate.chunk_id
         reason = "missing_source" if case == "empty" else "complementary_evidence"
         assert turn["evidence_recovery"]["reason"] == reason
-        assert turn["operations"][0]["error"] == ("evidence_recovery_only" if case == "wrong_read" else None)
+        assert turn["operations"][0]["error"] is None
     assert result.answer_disposition == "answered"
     assert (alternate.chunk_id in {ref.chunk_id for ref in result.answer_citations}) is recovered
     path = tmp_path / "adaptive.json"
@@ -2427,7 +2415,11 @@ def test_adaptive_scope_recovers_within_filing_and_keeps_bindings(snapshot, tmp_
             load_checkpoint(path, corpus)
 
 
-def test_empty_capture_with_no_lexical_candidates_recovers_an_unread_chunk_in_the_named_section(snapshot):
+@pytest.mark.parametrize("acknowledge", [True, False])
+def test_empty_capture_with_no_lexical_candidates_recovers_an_unread_chunk_in_the_named_section(
+    snapshot, monkeypatch, acknowledge,
+):
+    from evidenceroute.research.rlm.bedrock import BedrockRootClient
     from evidenceroute.research.rlm.corpus_research import CorpusLimits, execute_corpus_research
     from evidenceroute.research.rlm.discovery import DiscoverySpec
     from evidenceroute.research.rlm.planning import ResearchIntent
@@ -2443,15 +2435,25 @@ def test_empty_capture_with_no_lexical_candidates_recovers_an_unread_chunk_in_th
         comprehensive=False, inferred_fields=(),
     )
     plan = resolve_research_plan(intent, corpus)
-    scripts = (
-        [delegate(pair), _synthesize("d1")],
-        [tool("get_spans", chunk_id=first.chunk_id, span_ids=[initial["evidence"][0]["span_id"]]),
-         tool("submit_findings", findings=[]),
-         tool("read_chunks", document_id=new, section_id=RISK, limit=1, offset=1),
-         tool("submit_findings", findings=[fresh]), _synthesize("s1")],
+    initial_read = converse_reply(
+        tool("get_spans", chunk_id=first.chunk_id, span_ids=[initial["evidence"][0]["span_id"]]), "read",
     )
+    initial_read["output"]["message"]["content"].insert(0, {"reasoningContent": {
+        "reasoningText": {"text": "Prior reasoning", "signature": "signed"},
+    }})
+    child_replies = [initial_read, converse_reply(tool("submit_findings", findings=[]), "empty-capture")]
+    if acknowledge:
+        child_replies.extend([converse_reply(tool("submit_findings", findings=[fresh]), "recovered-capture"),
+                              converse_reply(_synthesize("s1"), "child-finish")])
+    else:
+        child_replies.append(ClientError({"Error": {"Code": "AccessDeniedException"}}, "Converse"))
+    sessions = stub_bedrock(monkeypatch, [
+        [converse_reply(delegate(pair), "assign"),
+         converse_reply(_synthesize(*(["d1"] if acknowledge else [])), "root-finish")],
+        child_replies,
+    ])
     runner = RecursiveResearch(
-        corpus, lambda inv: ScriptedModelClient(scripts[inv.depth]), local_limits=RootLimits(max_iterations=6),
+        corpus, lambda _: BedrockRootClient.from_env(disable_retries=True), local_limits=RootLimits(max_iterations=6),
         shared_limits=SharedLimits(max_depth=1, max_delegations=1, max_partitions=1, max_provider_attempts=10),
         finalization=FinalizationPolicy(child_provider_attempts=6, finalization_attempts=2),
     )
@@ -2461,10 +2463,21 @@ def test_empty_capture_with_no_lexical_candidates_recovers_an_unread_chunk_in_th
                             max_corpus_attempts=32, max_delegations=1, max_partitions=1, deadline_seconds=90.0),
     )
     assert not result.scan.sections[0].candidates and result.scope_probe is None
-    assert result.plan.resolved_targets == (pair,) and result.usage.corpus_attempts == 4
+    assert result.plan.resolved_targets == (pair,) and result.usage.corpus_attempts == (4 if acknowledge else 3)
     recovery = next(step for step in result.diagnostics[1]["decisions"] if step["phase"] == "recovery")
     assert recovery["evidence_recovery"]["offset"] == 1
-    assert result.answer_citations[0].chunk_id == second.chunk_id
+    assert recovery["host_executed"] and recovery["attempts"] == []
+    operation, = recovery["operations"]
+    assert operation["attempted_delivery"] and operation["acknowledged"] is acknowledge
+    assert operation.get("tool_use_id") is None
+    capture_request = sessions[1].requests[2]
+    assert capture_request["toolConfig"]["toolChoice"] == {"tool": {"name": "submit_findings"}}
+    assert capture_request["messages"][1] == initial_read["output"]["message"]
+    result_block, host_block = capture_request["messages"][-1]["content"]
+    assert result_block["toolResult"]["toolUseId"] == "empty-capture"
+    assert host_block.keys() == {"text"} and second.chunk_id in host_block["text"]
+    assert len(sessions[1].requests) == (4 if acknowledge else 3)
+    assert tuple(item.chunk_id for item in result.answer_citations) == ((second.chunk_id,) if acknowledge else ())
 
 
 @pytest.mark.parametrize("snapshot", [{
@@ -2563,6 +2576,7 @@ def test_topical_finish_uses_compact_refs_with_intact_native_feedback(snapshot, 
     }
     if finals:
         assert child[2]["finalization_reason"] == "topical_evidence_ready"
+        assert child[2]["handoff_blockers"] == ("assessment_missing",)
         assert [issue["code"] for issue in child[2]["finding_validation"]] == expected_codes[finish_mode]
     else:
         assert result.diagnostics[1]["settled_by_capture"]

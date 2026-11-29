@@ -34,33 +34,6 @@ class RecoveryRead:
         return {"document_id": self.pair.document_id, "section_id": self.pair.section_id, "limit": 1,
                 "offset": self.offset}
 
-    def accepts(self, name: str, arguments: dict) -> bool:
-        if name != self.tool:
-            return False
-        if self.chunk_id is None:
-            return {"limit": 1, "offset": 0, **arguments} == self.arguments
-        spans = arguments.get("span_ids")
-        return (arguments.keys() == {"chunk_id", "span_ids"} and arguments["chunk_id"] == self.chunk_id
-                and isinstance(spans, list) and len(spans) == len(self.spans)
-                and all(isinstance(span, str) for span in spans) and set(spans) == set(self.spans))
-
-    def schema(self, original: dict) -> dict:
-        if self.chunk_id is not None:
-            properties = {
-                "chunk_id": {"type": "string", "enum": [self.chunk_id]},
-                "span_ids": {"type": "array", "items": {"type": "string", "enum": list(self.spans)},
-                             "minItems": len(self.spans), "maxItems": len(self.spans), "uniqueItems": True},
-            }
-        else:
-            properties = {
-                "document_id": {"type": "string", "enum": [self.pair.document_id]},
-                "section_id": {"type": "string", "enum": [self.pair.section_id]},
-                "limit": {"type": "integer", "enum": [1]},
-                "offset": {"type": "integer", "enum": [self.offset]},
-            }
-        return {**original, "input_schema": {"type": "object", "properties": properties,
-                                             "required": list(properties), "additionalProperties": False}}
-
 
 def supports_operand(finding: Finding, operand: SourceOperand) -> bool:
     source = finding.evidence[0].source

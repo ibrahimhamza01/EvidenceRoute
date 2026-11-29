@@ -351,6 +351,7 @@ class RecursiveSession:
         self.capture_recovery_used: set[SectionTarget] = set()
         self.capture_repair: set[SectionTarget] = set()
         self.capture_sufficiency: Literal["sufficient", "needs_evidence"] | None = None
+        self.capture_assessment = "assessment_missing"
         self.recovery_used = False
         self.recovery_capture: dict[SectionTarget, set[tuple[str, str]]] = {}
         self.reference_synthesis = bool(invocation.required_operands) or self.compact_comparative or self.compact_generic_reads or (
@@ -769,6 +770,12 @@ class RecursiveSession:
             self.capture_sufficiency = (
                 "needs_evidence" if sufficiency == "needs_evidence"
                 else "sufficient" if sufficiency == "sufficient" and accepted and not issues else None
+            )
+            self.capture_assessment = (
+                "assessment_needs_evidence" if sufficiency == "needs_evidence"
+                else "assessment_missing" if sufficiency is None
+                else "assessment_invalid" if sufficiency != "sufficient"
+                else "assessment_unconfirmed"
             )
         share = min(cap, batch_share) if batch_share is not None else cap
         for count in range(len(receipts), -1, -1):

@@ -179,6 +179,10 @@ class BedrockRootClient(ClaudeRootClient):
         return {"role": "user", "content": [{"text": question}]}
 
     @staticmethod
+    def _text_block(text: str) -> dict:
+        return {"text": text}
+
+    @staticmethod
     def _result_block(use_id: str, observation: str, body: dict) -> dict:
         return {"toolResult": {"toolUseId": use_id, "content": [{"json": body}]}}
 

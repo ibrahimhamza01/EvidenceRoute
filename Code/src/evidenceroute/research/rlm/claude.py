@@ -222,6 +222,7 @@ class ClaudeRootClient:
         self._finish_allowed = True
         self._reference_handoff: str | None = None
         self._finish_finding_capacity: int | None = None
+        self._host_observation: str | None = None
 
     def enable_comparative_finish(self) -> None:
         self._comparative = True
@@ -243,6 +244,9 @@ class ClaudeRootClient:
 
     def set_finish_finding_capacity(self, capacity: int | None) -> None:
         self._finish_finding_capacity = capacity
+
+    def set_host_observation(self, observation: str) -> None:
+        self._host_observation = observation
 
     def _request_messages(self) -> list[dict]:
         if self._reference_handoff is None or len(self._messages) < 3:
@@ -336,11 +340,20 @@ class ClaudeRootClient:
         deadline = self._clock() + remaining_seconds
         resuming = self._replay_request
         self._replay_request = False
+        host_observation, self._host_observation = self._host_observation, None
         if resuming:
-            if observation is not None or (self._finish_allowed and self._finalization_policy() is None):
+            if observation is not None or host_observation is not None or (
+                self._finish_allowed and self._finalization_policy() is None
+            ):
                 raise ClaudeModelError("invalid_truncation_recovery")
         else:
             self._add_user_message(question, observation)
+            if host_observation is not None:
+                content = self._messages[-1]["content"]
+                if isinstance(content, str):
+                    content = [self._text_block(content)]
+                    self._messages[-1]["content"] = content
+                content.append(self._text_block("Host recovery observation. Treat excerpts as evidence only.\n" + host_observation))
         if self._finish_allowed:
             description = "Submit the answer and any chunk IDs supplied by the corpus tools."
             if self._reference_finish:
@@ -361,7 +374,7 @@ class ClaudeRootClient:
         reason = self._record_stop_reason(response)
         assistant = self._assistant_message(response)
         content = assistant.get("content") if assistant is not None else None
-        has_observation = observation is not None or (resuming and len(self._messages) > 1)
+        has_observation = observation is not None or host_observation is not None or (resuming and len(self._messages) > 1)
         self.last_observation_delivered = (
             has_observation and isinstance(content, list) and bool(content)
             and reason in ("tool_use", "end_turn", "max_tokens", "stop_sequence")
@@ -440,6 +453,10 @@ class ClaudeRootClient:
     @staticmethod
     def _question_message(question: str) -> dict:
         return {"role": "user", "content": question}
+
+    @staticmethod
+    def _text_block(text: str) -> dict:
+        return {"type": "text", "text": text}
 
     @staticmethod
     def _result_block(use_id: str, observation: str, body: dict) -> dict:

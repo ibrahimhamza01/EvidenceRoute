@@ -307,6 +307,7 @@ class StepTrace(ToolTrace):
     offered_tool_names: tuple[str, ...] = ()
     evidence_recovery: RecoveryRead | None = None
     reference_handoff: bool = False
+    handoff_blockers: tuple[str, ...] = ()
 
     @property
     def operations(self) -> tuple[ToolTrace, ...]:
@@ -382,6 +383,7 @@ class RootController:
         calls = 0
         pending: str | None = None
         replayed_observation: StepTrace | None = None
+        replayed_host_observation: StepTrace | None = None
         answer = None
         citations: tuple[str, ...] = ()
         stop: StopReason = "iteration_limit"
@@ -423,7 +425,10 @@ class RootController:
             assignment_stage = None
             capture_turn = False
             capture_candidates = {}
-            evidence_recovery = None
+            prior = steps[-1] if pending is not None else replayed_observation
+            host_step = replayed_host_observation
+            host_observation = None
+            handoff_blockers = ()
             settled_context = None
             references_only = False
             turn_tool_limit = tool_limit
@@ -523,8 +528,7 @@ class RootController:
                 if callable(force):
                     force(None)
                 handoff = getattr(self._model, "set_reference_handoff", None)
-                evidence_step = steps[-1] if pending is not None else replayed_observation
-                pending_operations = evidence_step.operations if evidence_step else ()
+                pending_operations = (prior.operations if prior else ()) + (host_step.operations if host_step else ())
                 if _recursive.capture_reserved and not finalization_reason:
                     decision_slots = min(allocation.investigation_left,
                                          self._limits.max_iterations - iteration + 1 - allocation.finalization_left)
@@ -535,10 +539,29 @@ class RootController:
                     # Give an unread source one turn to join this capture when both can fit.
                     defer = unread and not capture_deferred and min(decision_slots, read_slots) > 1
                     capture_turn = bool(capture_candidates) and (capture_next or not defer)
-                    if not capture_candidates and iteration > 1 and min(decision_slots, read_slots) > 1:
-                        evidence_recovery = _recursive.recovery_read(
-                            pending_operations, urgent=min(decision_slots, read_slots) == 2,
+                    if (not capture_candidates and not replay_reason and iteration > 1
+                            and decision_slots >= 1 and read_slots >= 2
+                            and budget.provider_attempts < budget.limits.max_provider_attempts):
+                        read = _recursive.recovery_read(
+                            pending_operations, urgent=min(decision_slots, read_slots) <= 2,
                         )
+                        if read is not None and _recursive.allow_investigation_tool(read.tool, read.arguments, tool_slots):
+                            _recursive.recovery_used = True
+                            host_step = StepTrace(iteration, phase="recovery", evidence_recovery=read, tool_name=read.tool)
+                            steps.append(host_step)
+                            calls += 1
+                            host_observation = self._execute_tool(
+                                host_step, _ToolAction(type="tool", name=read.tool, arguments=read.arguments),
+                                deadline, coverage, _recursive,
+                            )
+                            if self._clock() >= deadline:
+                                stop = "deadline"
+                                break
+                            _recursive.record_recovery(read, host_step)
+                            pending_operations += host_step.operations
+                            capture_candidates = _recursive.capture_candidates(pending_operations)
+                            capture_turn = bool(capture_candidates)
+                            read_slots = min(tool_limit - calls, budget.corpus_slots)
                     if capture_turn:
                         capture_deferred = False
                         offered_tools = [tool for tool in tools if tool["name"] == SUBMIT_FINDINGS]
@@ -559,12 +582,6 @@ class RootController:
                                        "demand alone supports only a demand observation.")
                         elif _recursive.focused_investigation:
                             notice += " Assess whether the retained evidence answers this assignment using sufficiency."
-                    elif evidence_recovery is not None:
-                        _recursive.recovery_used = True
-                        offered_tools = [evidence_recovery.schema(tool) for tool in tools if tool["name"] == evidence_recovery.tool]
-                        if callable(force):
-                            force(evidence_recovery.tool)
-                        notice = "Read the selected source using the supplied tool arguments. This is a bounded evidence recovery turn."
                     elif decision_slots > 1 and read_slots > 1 and (
                         _recursive.can_capture_more() or _recursive.recovery_available
                     ):
@@ -582,16 +599,30 @@ class RootController:
                                 "get_spans", "get_chunk", "read_chunks",
                             }]
                             notice += " " + _recursive.source_read_notice()
-                if (_recursive.focused_investigation and not evidence_recovery and not capture_turn
-                        and not _recursive.capture_candidates(pending_operations)
-                        and _recursive.topical_evidence_ready()
-                        and not _recursive.recovery_read(pending_operations, urgent=False)):
-                    if _recursive.capture_sufficiency == "sufficient" and _recursive.topical_evidence_ready(local_only=True):
+                if _recursive.focused_investigation and capture_turn_used and not _recursive.submitted_findings:
+                    handoff_blockers = ("no_validated_findings",)
+                if _recursive.focused_investigation and _recursive.submitted_findings:
+                    capture_pending = bool(_recursive.capture_candidates(pending_operations))
+                    recovery_pending = bool(_recursive.recovery_read(pending_operations, urgent=False))
+                    topical_ready = _recursive.topical_evidence_ready()
+                    blockers = []
+                    if _recursive.capture_sufficiency != "sufficient":
+                        blockers.append(_recursive.capture_assessment)
+                    if capture_pending or capture_turn:
+                        blockers.append("capture_pending")
+                    if recovery_pending:
+                        blockers.append("recovery_pending")
+                    if not topical_ready and _recursive.capture_sufficiency != "needs_evidence":
+                        blockers.append("topical_evidence_incomplete")
+                    if topical_ready and not _recursive.topical_evidence_ready(local_only=True):
+                        blockers.append("local_evidence_incomplete")
+                    handoff_blockers = tuple(blockers)
+                    if not blockers:
                         _recursive.analysis_status = "analyzed"
                         settled_by_capture = True
                         stop = "finished"
                         break
-                    if callable(handoff):
+                    if topical_ready and not (capture_pending or capture_turn or recovery_pending) and callable(handoff):
                         finalization_reason = finalization_reason or "topical_evidence_ready"
                         allocation.finalizing = True
                         allocation.capture_held = False
@@ -608,7 +639,7 @@ class RootController:
                         capacity = 0 if references_only else _recursive.remaining_findings
                         references_only = capacity == 0
                     set_capacity(capacity)
-                finish_allowed = assignment_stage != "assignment" and not (capture_candidates or evidence_recovery)
+                finish_allowed = assignment_stage != "assignment" and not capture_candidates
                 if finish_allowed and allocation is not None and not finalization_reason:
                     notice += " Finish once the evidence is sufficient."
                 set_finish = getattr(self._model, "set_finish_allowed", None)
@@ -626,20 +657,28 @@ class RootController:
                     break
             step = StepTrace(
                 iteration, phase=("finalization" if finalization_reason else "capture" if capture_turn
-                                  else "recovery" if evidence_recovery else "investigation"),
+                                  else "investigation"),
                 finalization_reason=finalization_reason, assignment_stage=assignment_stage, recovery=replay_reason,
                 offered_tool_names=tuple(tool["name"] for tool in offered_tools),
-                evidence_recovery=evidence_recovery,
+                handoff_blockers=handoff_blockers,
                 reference_handoff=references_only,
             )
             steps.append(step)
             capture_turn_used |= capture_turn
             capture_next = False
-            prior = steps[-2] if pending is not None else replayed_observation
+            request_observation = pending
+            if host_observation is not None:
+                attach_host = getattr(self._model, "set_host_observation", None)
+                if callable(attach_host):
+                    attach_host(host_observation)
+                else:
+                    body = json.loads(pending) if pending is not None else {}
+                    body["host_recovery"] = json.loads(host_observation)
+                    request_observation = observation_json(body)
             recovering = False
             try:
                 raw = self._model.next_action(
-                    question, offered_tools, pending, remaining_seconds=deadline - model_start,
+                    question, offered_tools, request_observation, remaining_seconds=deadline - model_start,
                 )
             except BudgetExceeded as exc:
                 code = str(exc)
@@ -677,28 +716,35 @@ class RootController:
                 step.model_attempts = getattr(self._model, "last_attempts", ())
                 step.provider_tool_requests = getattr(self._model, "last_tool_requests", ())
                 step.provider_tool_request_count = getattr(self._model, "last_tool_request_count", 0)
-                if prior is not None and step.model_attempts:
-                    for observation in prior.batch_operations or (prior,):
-                        observation.observation_attempted = True
-                if prior is not None and getattr(self._model, "last_observation_delivered", True):
-                    for observation in prior.batch_operations or (prior,):
-                        self._deliver(observation, coverage)
-                        if _recursive is not None and not observation.delivery_error:
-                            _recursive.record_delivery(observation)
-                    prior = None
+                acknowledged = getattr(self._model, "last_observation_delivered", True)
+                for delivery in (prior, host_step):
+                    if delivery is None:
+                        continue
+                    for observation in delivery.batch_operations or (delivery,):
+                        if step.model_attempts:
+                            observation.observation_attempted = True
+                        if acknowledged:
+                            self._deliver(observation, coverage)
+                            if _recursive is not None and not observation.delivery_error:
+                                _recursive.record_delivery(observation)
+                if acknowledged:
+                    prior = host_step = None
 
             if recovering:
                 # The provider reuses the valid request history, including any
                 # tool results already attached to it. Credit those results once.
                 replayed_observation = prior
+                replayed_host_observation = host_step
                 pending = None
                 replay_reason = step.error["code"]
                 if finalization_reason is None and step.assignment_stage != "assignment":
-                    capture_next = bool(_recursive and _recursive.capture_candidates(prior.operations if prior else ()))
+                    capture_next = bool(_recursive and _recursive.capture_candidates(
+                        (prior.operations if prior else ()) + (host_step.operations if host_step else ())
+                    ))
                     if not capture_next:
                         finalization_reason = replay_reason
                 continue
-            replayed_observation = None
+            replayed_observation = replayed_host_observation = None
             replay_reason = None
 
             proposals: object = []
@@ -741,9 +787,6 @@ class RootController:
                 break
 
             if isinstance(action, (_FinishAction, _ReferenceFinishAction)):
-                if evidence_recovery is not None:
-                    pending = self._feedback(step, "evidence_recovery_required", "Read the selected source in the recovery turn.")
-                    continue
                 if capture_candidates:
                     capture_next = True
                     pending = self._feedback(step, "capture_required", "Use submit_findings, with an empty list if needed.")
@@ -856,10 +899,6 @@ class RootController:
                 step.outcome = "rejected"
                 pending = self._feedback(step, "capture_only", "Use submit_findings in the reserved turn.")
                 continue
-            if evidence_recovery is not None and not evidence_recovery.accepts(action.name, action.arguments):
-                step.outcome = "rejected"
-                pending = self._feedback(step, "evidence_recovery_only", "Use the selected original-text read.")
-                continue
             if calls >= turn_tool_limit:
                 if _recursive is not None and turn_tool_limit < tool_limit:
                     capture_next = True
@@ -880,8 +919,6 @@ class RootController:
                                          initial_assignment=step.assignment_stage == "assignment")
             if capture_turn:
                 _recursive.complete_capture(capture_candidates, step)
-            if evidence_recovery:
-                _recursive.record_recovery(evidence_recovery, step)
             if self._clock() >= deadline:
                 stop = "deadline"
                 break
@@ -996,9 +1033,6 @@ class RootController:
             elif step.phase == "capture":
                 operation.outcome = "rejected"
                 self._feedback(operation, "capture_only", "Submit findings in a single call.")
-            elif step.phase == "recovery":
-                operation.outcome = "rejected"
-                self._feedback(operation, "evidence_recovery_only", "Use the selected read in a single call.")
             elif mixed:
                 operation.outcome = "rejected"
                 self._feedback(operation, "mixed_finish_batch", "Call finish_research on its own.")
