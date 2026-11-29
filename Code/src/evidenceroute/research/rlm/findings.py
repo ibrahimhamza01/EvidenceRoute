@@ -3,6 +3,7 @@
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Annotated, Literal
 
 from pydantic import Field, StringConstraints, ValidationError
@@ -38,6 +39,21 @@ _REPORTING_HISTORY = re.compile(
 _YEAR = re.compile(r"\b(?:19|20)\d{2}\b")
 _RELATIVE_PERIOD = re.compile(r"\b(?:past|last|previous|prior) (?:\w+ ){0,2}(?:years?|quarters?|months?)\b", re.I)
 _CAUSAL = re.compile(r"\b(?:because|due to|attribut\w+ to|as a result of|driven by|reflect(?:s|ed|ing)|resulted from)\b", re.I)
+
+
+_MONEY = re.compile(r"(?P<currency>US\$|\$|USD)\s*(?P<number>\d[\d,]*(?:\.\d+)?)"
+                    r"\s*(?P<scale>trillion|billion|million|thousand)?\b", re.IGNORECASE)
+_MONEY_SCALE = {"thousand": 1_000, "million": 1_000_000, "billion": 10**9, "trillion": 10**12}
+
+
+def unsupported_amount(text: str, excerpts: Iterable[str]) -> bool:
+    """Check literal dollar amounts. Equivalent scales and number formatting are allowed."""
+    def amounts(value: str) -> set[Decimal]:
+        return {Decimal(match["number"].replace(",", "")) * _MONEY_SCALE.get((match["scale"] or "").lower(), 1)
+                for match in _MONEY.finditer(value)}
+
+    requested = amounts(text)
+    return bool(requested and requested - set().union(*(amounts(quote) for quote in excerpts)))
 
 
 def unsupported_assertion(text: str, quotes: Iterable[str], filing_years: Iterable[int] = ()) -> bool:
@@ -159,7 +175,7 @@ _FINDING_FIELDS = frozenset({
     "comparisons", "risk", "assessments", "ref", "context_ref", "finding_index", "ai_context_finding_index",
     "same_risk", "relevance", "entailment", "rationale", "infrastructure_connection", "ai_specificity",
     "ai_specific_connection",
-    "conclusions", "statement", "qualification", "disposition", "bindings",
+    "conclusions", "statement", "qualification", "disposition", "bindings", "refs", "relationship", "risk_category",
     "ticker", "filing_year", "section_id", "period_text", "sufficiency",
 })
 

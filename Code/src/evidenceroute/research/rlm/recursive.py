@@ -29,7 +29,7 @@ from evidenceroute.research.rlm.findings import (
     MAX_FINDINGS, MAX_FINDINGS_PER_SUBMISSION, AnalysisStatus, EvidenceDraft, Finding, FindingDraft, FindingEvidence,
     FindingValidationError, FindingValidationIssue, PartitionCoverage, SpanEvidenceDraft, SpanFindingDraft,
     CaptureFindings, ComparativeCaptureFindings, PlannedCaptureFindings, ScopedCaptureFindings, SubmitFindings, finding_schema_issues, partition_status,
-    render_findings, unsupported_assertion,
+    render_findings, unsupported_amount, unsupported_assertion,
 )
 from evidenceroute.research.rlm.synthesis import Conclusion, SourceOperand, render_conclusion, resolve_conclusions
 from evidenceroute.research.rlm.planning import ResearchPlan
@@ -567,6 +567,8 @@ class RecursiveSession:
         candidates = {row.pair: tuple(dict.fromkeys((*self.runner._scope_seeds.get(row.pair, ()), *row.candidates)))
                       for row in scan.sections if row.pair in partitions}
         reads = {}
+        section_specific = len({item.operand.section_id for item in obligations
+                                if item.operand.section_id is not None}) > 1
         for obligation in obligations:
             pairs = tuple(pair for pair in obligation.locations if pair in partitions)
             if self.runner.comparison_scan is not None:
@@ -578,6 +580,12 @@ class RecursiveSession:
                 if chosen:
                     chunk, spans = next(iter(chosen.items()))
                     reads.setdefault(chunk, []).extend(spans[:2])
+            elif obligation.operand.section_id is not None and section_specific:
+                # Discovery already ranks exact-section hits against that section's
+                # question clause. Global phrase overlap can undo that ordering.
+                best = next((hit for pair in pairs for hit in candidates.get(pair, ()) if hit.matching_span_ids), None)
+                if best:
+                    reads.setdefault(best.chunk_id, []).extend(best.matching_span_ids[:2])
             else:
                 read = choose_recovery(self.runner.corpus, ((obligation.operand, pairs),), candidates,
                                        self.optional_targets, (), {}, set(), urgent=False, phrases=scan.terms,
@@ -838,6 +846,8 @@ class RecursiveSession:
             receipt = {"index": index, "status": "rejected", "code": issue.code, "path": issue.path}
             if issue.code == "cross_year_claim":
                 receipt["repair"] = "Describe only what the cited filing reports. Compare years in synthesis."
+            if issue.code == "unsupported_amount":
+                receipt["repair"] = "Select the span that states the amount and its unit, or remove the amount."
             receipts.append(receipt)
 
         if self.focused_investigation:
@@ -1381,6 +1391,9 @@ class RecursiveSession:
         target = SectionTarget(source.document_id, source.section_id)
         if resolved_sources is not None:
             resolved_sources[index] = target
+        if self.runner._ledger is not None and unsupported_amount(draft.claim, (item.quote for item in evidence)):
+            raise FindingValidationError(f"{path}.claim", "grounding", "unsupported_amount",
+                                         "Cite the exact span stating the amount, or remove the amount.")
         if self.runner.comparison_scan is None:
             for field in ("claim", "uncertainty", "conflict"):
                 value = getattr(draft, field)

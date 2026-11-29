@@ -471,8 +471,11 @@ def _validate_assignments(run: CheckpointRun, plan: ResearchPlan,
     expected = "finished" if run.batches and all(group.pending_reason is None for group in run.groups) else "incomplete"
     represented = (all(row.gap is None for row in run.obligations) if run.obligations is not None else
                    all(row.status == "complete" for row in run.coverage.targets if row.pair not in run.coverage.optional_targets))
-    _require(run.execution_status == expected and (
-        run.research_status == "incomplete" or expected == "finished" and represented),
+    synthesis_failed = run.synthesis is not None and run.synthesis.stop_reason not in {"finished", "no_evidence"}
+    # Early v6 files recorded collection status here even when synthesis failed.
+    accepted_statuses = {expected, "incomplete"} if synthesis_failed else {expected}
+    _require(run.execution_status in accepted_statuses and (
+        run.research_status == "incomplete" or expected == "finished" and represented and not synthesis_failed),
         "Checkpoint marks incomplete coverage or execution as complete.")
 
 

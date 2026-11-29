@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from evidenceroute.research.citations import CITATION_PATTERN
+from evidenceroute.research.rlm.coverage import SectionTarget
 from evidenceroute.research.rlm.environment import CorpusEnvironment
 from evidenceroute.research.rlm.findings import Finding, grounded_finding, render_findings
 from evidenceroute.research.rlm.planning import ResearchPlan
@@ -205,6 +206,7 @@ def publish_research_findings(
 
 def publish_coordinated(record, findings: Iterable[Finding], plan: ResearchPlan) -> ResearchPublication:
     """Publish actual synthesis selections across all collected trees."""
+    findings = tuple(findings)
     allowed = set(record.acknowledged)
     known = {item.finding_id: item for item in findings if item.finding_id in allowed}
     cited: dict[str, EvidenceRef] = {}
@@ -241,14 +243,32 @@ def publish_coordinated(record, findings: Iterable[Finding], plan: ResearchPlan)
             cited.update((source.chunk_id, source) for source in sources)
     disposition = None
     if plan.intent.objective != "year_over_year":
-        disposition = ("answered" if dispositions and all(item == "answered" for item in dispositions)
+        disposition = ("answered" if "answered" in dispositions and not plan.missing_requirements
                        else "partial" if any(item != "insufficient_evidence" for item in dispositions)
                        else "insufficient_evidence")
-        if disposition == "answered" and (record.issues or plan.missing_requirements):
-            disposition = "partial"
     summary = rendered or [ABSTENTION]
+    fallback = False
+    if not public and (record.stop_reason not in {"finished", "no_evidence"} or record.issues and not record.conclusions):
+        # A failed synthesis cannot authorize a paraphrase or imply that a
+        # source answers the question. Preserve original, acknowledged excerpts.
+        scope = set(plan.resolved_targets)
+        by_source = {}
+        for finding in findings:
+            for item in finding.evidence:
+                source = item.source
+                pair = SectionTarget(source.document_id, source.section_id)
+                if pair in scope:
+                    by_source.setdefault(pair, item)
+        if by_source:
+            excerpts = list(by_source.values())[:8]
+            lines = [_annotated(item.quote, (item.source,)) for item in excerpts]
+            cited.update((item.source.chunk_id, item.source) for item in excerpts)
+            block = "Retained filing excerpts for review. No answer was validated.\n" + "\n\n".join(lines)
+            summary.append(block)
+            public.extend((ABSTENTION, block))
+            fallback = True
     if disposition == "partial":
         public.insert(0, "The reviewed evidence supports a partial answer.")
-    return ResearchPublication("\n\n".join(summary), tuple(cited.values()),
-                               "selected_evidence" if cited else "insufficient_evidence", disposition,
+    state: PublicationState = "partial_evidence" if fallback else "selected_evidence" if cited else "insufficient_evidence"
+    return ResearchPublication("\n\n".join(summary), tuple(cited.values()), state, disposition,
                                tuple(conclusions), "\n\n".join(public) or ABSTENTION, tuple(cited.values()))

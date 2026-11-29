@@ -148,8 +148,9 @@ def test_inventory_and_original_question_reach_one_forced_structured_request(cor
     ]
     assert "section_ids" not in requirements["properties"]["inferred_fields"]["items"]["enum"]
     assert requirements["properties"]["inferred_fields"]["items"]["enum"] == [
-        "company_selection", "fiscal_years", "objective", "topic", "comprehensive",
+        "company_selection", "fiscal_years", "topic",
     ]
+    assert {"objective", "comprehensive"}.isdisjoint(requirements["properties"])
     assert "explicit" in requirements["properties"]["section_selection"]["description"]
     assert "inferred" in requirements["properties"]["section_selection"]["description"]
     submitted = json.loads(payload["messages"][0]["content"][0]["text"])
@@ -166,7 +167,7 @@ def test_inventory_and_original_question_reach_one_forced_structured_request(cor
 def test_corpus_wide_scope_uses_latest_snapshot_year(corpus, explicit):
     inferred = ["fiscal_years"]
     if not explicit:
-        inferred.extend(["company_selection", "comprehensive"])
+        inferred.append("company_selection")
     data = _structured(company_selection="all", companies=[], comprehensive=True,
                        inferred_fields=inferred, scope_notes="Use the latest snapshot year.")
     question = "List every company in this corpus with foreign exchange risk." if explicit else (
@@ -246,11 +247,10 @@ def test_blocked_questions_have_explicit_outcomes(corpus, data, question, status
 
 @pytest.mark.parametrize(("data", "issue"), [
     (_structured(fiscal_years=["2024"]), ValidationIssue("requirements.fiscal_years[0]", "schema", "int_type")),
-    (_structured(comprehensive=1), ValidationIssue("requirements.comprehensive", "schema", "bool_type")),
     (_structured(extra_field="private provider content"), ValidationIssue(
         "requirements", "schema", "extra_forbidden",
-        "company_selection, companies, fiscal_years, section_ids, objective, topic, comprehensive, inferred_fields, "
-        "scope_notes, section_selection, required_operands",
+        "company_selection, companies, fiscal_years, section_selection, section_ids, inferred_fields, "
+        "topic, scope_notes, required_operands",
     )),
     (_structured(fiscal_years=[2023], inferred_fields=["fiscal_years"], scope_notes="Use the latest snapshot year."),
      ValidationIssue("requirements.fiscal_years", "inconsistent_requirements", "invalid_inferred_years")),
@@ -258,15 +258,13 @@ def test_blocked_questions_have_explicit_outcomes(corpus, data, question, status
      ValidationIssue("requirements.scope_notes", "inconsistent_requirements", "scope_notes_required")),
     (_structured(inferred_fields=["segments"], scope_notes="Inferred section."),
      ValidationIssue("requirements.inferred_fields[0]", "schema", "literal_error",
-                     "company_selection, fiscal_years, objective, topic, comprehensive")),
+                     "company_selection, fiscal_years, topic")),
     (_structured(section_selection="explicit"),
      ValidationIssue("requirements.section_ids", "inconsistent_requirements", "explicit_sections_required")),
     (_structured(companies=[]),
      ValidationIssue("requirements.companies", "inconsistent_requirements", "company_selection_mismatch")),
     (_structured(mode="ai_infrastructure_comparison", objective="year_over_year", fiscal_years=[2024]),
      ValidationIssue("requirements.fiscal_years", "inconsistent_requirements", "comparison_years_required")),
-    (_structured(objective="year_over_year", fiscal_years=[2023, 2024]),
-     ValidationIssue("requirements.objective", "inconsistent_requirements", "objective_mode_mismatch")),
     (_structured(phrases=[]), ValidationIssue("discovery_phrases", "discovery_phrase", "too_short")),
     (_structured(phrases=["..."]), ValidationIssue("discovery_phrases", "discovery_phrase", "non_lexical_phrase")),
     (_structured(phrases=["risk"] * 33), ValidationIssue("discovery_phrases", "discovery_phrase", "too_long")),
@@ -274,7 +272,7 @@ def test_blocked_questions_have_explicit_outcomes(corpus, data, question, status
     ({**_structured(), "discovery_phrases": None},
      ValidationIssue("discovery_phrases", "discovery_phrase", "value_required_for_mode")),
     ({"mode": "review"}, ValidationIssue("requirements", "missing_field", "missing")),
-    (_structured(comprehensive=float("nan")), ValidationIssue("submission", "schema", "json_invalid")),
+    (_structured(topic=float("nan")), ValidationIssue("submission", "schema", "json_invalid")),
 ])
 def test_invalid_structured_requirements_and_phrases_fail_closed(corpus, data, issue):
     transport = MockTransport([_interpretation(data)])
@@ -365,7 +363,7 @@ def test_literal_error_feedback_lists_permitted_values(corpus):
     issue, = result.interpretation.validation_failures[0].issues
     assert issue == ValidationIssue(
         "requirements.inferred_fields[0]", "schema", "literal_error",
-        "company_selection, fiscal_years, objective, topic, comprehensive",
+        "company_selection, fiscal_years, topic",
     )
     feedback = json.loads(transport.requests[1][0]["messages"][0]["content"][0]["text"])["validation_feedback"]
     assert feedback[0]["permitted"] == issue.permitted
@@ -444,22 +442,22 @@ def test_correction_shares_deadline_and_rejects_late_response(corpus):
     ("companies", ["AMZN"]),
     ("fiscal_years", [2022, 2024]),
     ("section_ids", ["item_7"]),
-    ("objective", "review"),
+    ("mode", "review"),
 ])
 def test_correction_cannot_narrow_or_substitute_previously_valid_explicit_scope(corpus, field, change):
     question = "Did Amazon and Unlisted Corp. disclose a new AI infrastructure risk in FY2024 versus FY2023 Item 1A?"
     scope = {"companies": ["AMZN", "Unlisted Corp."], "fiscal_years": [2023, 2024],
              "section_selection": "explicit", "section_ids": ["item_1a"],
              "objective": "year_over_year", "inferred_fields": [], "scope_notes": None}
-    first = _structured(mode="ai_infrastructure_comparison", **scope)
-    mode = "review" if field == "objective" else "ai_infrastructure_comparison"
-    corrected = _structured(mode=mode, comprehensive=True, **(scope | {field: change}))
+    first = _structured(mode="ai_infrastructure_comparison", phrases=["..."], **scope)
+    mode = change if field == "mode" else "ai_infrastructure_comparison"
+    corrected = _structured(mode=mode, **(scope if field == "mode" else scope | {field: change}))
     result = _run(corpus, MockTransport([_interpretation(first), _interpretation(corrected)]), question=question)
     report = result.interpretation
     assert report.outcome.stop_reason == "invalid_interpretation"
-    assert report.validation_failures[0].issues[0].code == "comprehensive_required_for_comparison"
+    assert report.validation_failures[0].issues[0].code == "non_lexical_phrase"
     assert report.validation_failures[1].issues == (
-        ValidationIssue(f"requirements.{field}", "inconsistent_requirements", "correction_changed_scope"),
+        ValidationIssue("mode" if field == "mode" else f"requirements.{field}", "inconsistent_requirements", "correction_changed_scope"),
     )
     assert result.plan is result.research is None
 
@@ -496,7 +494,7 @@ def test_correction_cannot_downgrade_an_incomplete_comparison_envelope(corpus):
                   question="Did Apple introduce any new AI infrastructure risks in FY2024 compared with FY2023?")
     assert result.plan is result.research is None
     assert result.interpretation.validation_failures[1].issues == (
-        ValidationIssue("requirements.objective", "inconsistent_requirements", "correction_changed_scope"),
+        ValidationIssue("mode", "inconsistent_requirements", "correction_changed_scope"),
     )
 
 
@@ -650,12 +648,6 @@ def test_review_plan_executes_with_scoped_discovery_and_original_evidence(corpus
 def test_two_year_ai_comparison_uses_existing_comparative_execution(corpus):
     data = _structured(mode="ai_infrastructure_comparison", objective="year_over_year", fiscal_years=[2023, 2024],
                        companies=["AMZN"], topic="AI infrastructure supply risk", phrases=["semiconductor products"])
-    corrected = {
-        **data, "requirements": {**data["requirements"], "comprehensive": True,
-                                 "inferred_fields": ["comprehensive"],
-                                 "scope_notes": "Review both years to evaluate novelty."},
-    }
-
     def factory(invocation):
         if invocation.depth:
             assert len(invocation.partitions) == 2
@@ -667,15 +659,14 @@ def test_two_year_ai_comparison_uses_existing_comparative_execution(corpus):
         return ScriptedModelClient([assign, {"type": "synthesis", "synthesis": {}}])
 
     result = _run(
-        corpus, MockTransport([_interpretation(data), _interpretation(corrected)]), research_factory=factory,
+        corpus, MockTransport([_interpretation(data)]), research_factory=factory,
         question="Did Amazon add an AI infrastructure supply risk in FY2024 compared with FY2023?",
         max_provider_attempts=10,
     )
     assert result.research.execution_status == "finished" and result.research.research_status == "incomplete"
     assert result.plan.intent.objective == "year_over_year"
-    assert result.plan.intent.comprehensive and "comprehensive" in result.plan.intent.inferred_fields
-    assert result.interpretation.correction_attempt == 2
-    assert result.interpretation.validation_failures[0].issues[0].code == "comprehensive_required_for_comparison"
+    assert result.plan.intent.comprehensive
+    assert result.interpretation.correction_attempt is None
     assert result.plan.requested_companies == ("AMZN",)
     assert result.research.scan.years == (2023, 2024)
     assert "novelty" in result.research.answer
@@ -834,6 +825,19 @@ def test_correction_can_reuse_valid_literal_period_operands(corpus):
                   question="Compare first quarter and second quarter expenses in Apple's FY2024 Item 7.")
     assert tuple(op.period_text for op in result.plan.intent.required_operands) == ("first quarter", "second quarter")
     assert result.interpretation.correction_attempt == 2
+
+
+def test_legacy_execution_flags_cannot_override_compiled_comparison(corpus):
+    data = _structured(
+        mode="generic_synthesis", fiscal_years=[2023, 2024], section_selection="explicit",
+        section_ids=["item_7"], objective="year_over_year", comprehensive=False,
+    )
+    transport = MockTransport([_interpretation(data | {"objective": "ignored", "comprehensive": False})])
+    result = _run(corpus, transport, max_batches=0, question="Compare Apple's FY2023 and FY2024 Item 7 disclosures.")
+    intent = result.plan.intent
+    assert intent.objective == "review" and intent.comprehensive
+    assert tuple(item.filing_year for item in intent.required_operands) == (2023, 2024)
+    assert len(transport.requests) == 1 and not result.interpretation.validation_failures
 
 
 class RecordingClient(ScriptedModelClient):

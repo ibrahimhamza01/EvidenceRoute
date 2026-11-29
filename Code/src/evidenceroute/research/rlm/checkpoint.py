@@ -146,7 +146,7 @@ class ResearchCheckpoint(_CheckpointModel):
                         records.setdefault(comparison.ticker, {})[comparison.risk.casefold()] = comparison
                 comparisons = tuple(item for risks in records.values() for item in risks.values())
                 selected = tuple(sorted({fid for item in comparisons for fid in item.finding_ids}))
-                record = SynthesisRecord(selected, selected, comparisons=comparisons)
+                record = SynthesisRecord(selected, selected, comparisons=comparisons) if comparisons else coordinated[-1]
             else:
                 record = next((item for item in reversed(coordinated) if any(
                     conclusion.disposition != "insufficient_evidence" for conclusion in item.conclusions)), coordinated[-1])
@@ -184,6 +184,9 @@ class ResearchCheckpoint(_CheckpointModel):
     @property
     def execution_status(self) -> Literal["finished", "incomplete"]:
         assignments = self.assignments
+        latest = self.runs[-1].synthesis
+        if latest is not None and latest.stop_reason not in {"finished", "no_evidence"}:
+            return "incomplete"
         return "finished" if assignments and all(group.pending_reason is None for group in assignments) else "incomplete"
 
     @property

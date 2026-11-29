@@ -675,8 +675,11 @@ def execute_corpus_research(
         incomplete = not finished or unresolved_comparisons or any(result.answer_status == "incomplete" for result in results)
     else:
         incomplete = (not finished or unresolved_comparisons or synthesis.stop_reason != "finished" or
-                      any(row.gap is not None for row in ledger.progress()) or bool(synthesis.issues) or
-                      (not comparative and not any(item.disposition == "answered" for item in synthesis.conclusions)))
+                      any(row.gap is not None for row in ledger.progress()))
+        if synthesis.stop_reason not in {"finished", "no_evidence"}:
+            finished = False
+            if stop == "schedule_completed":
+                stop = synthesis.stop_reason
     pending_groups = ", ".join(group.ticker for group in groups if group.pending_reason) or "None."
     finished_roots = sum(batch.stop_reason == "finished" for batch in batches)
     batch_summary = (f"Collected evidence in {finished_roots} of {len(schedule)} scheduled batches." if coordinated else
@@ -693,6 +696,7 @@ def execute_corpus_research(
         answer_citations = publication.answer_citations
         publication_state = publication.publication_state
         disposition = publication.answer_disposition
+        incomplete |= not comparative and disposition != "answered"
         published = publication.published_conclusions
         response_answer = publication.response_answer
         response_citations = publication.response_citations
@@ -737,4 +741,6 @@ def execute_corpus_research(
                                 response, scope_probe, ledger.progress() if ledger else None, synthesis, synthesis_usage,
                                 work_plan.resolved_targets if coordinated else None,
                                 tuple({"attempts": [asdict(attempt) for attempt in step.model_attempts],
-                                       "error": (step.error or {}).get("code")} for step in synthesis_steps))
+                                       "error": (step.error or {}).get("code"),
+                                       "rejections": [asdict(issue) for issue in step.finding_validation]}
+                                      for step in synthesis_steps))

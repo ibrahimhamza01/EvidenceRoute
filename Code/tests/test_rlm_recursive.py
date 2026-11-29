@@ -2920,7 +2920,10 @@ def test_batch_can_keep_a_finding_when_receipt_does_not_fit(snapshot):
     assert trace.cited_chunk_ids == (chunk.chunk_id,) and len(trace.findings) == 1
 
 
-def test_planned_collection_synthesizes_across_batches_without_provider_routing(snapshot, monkeypatch, tmp_path):
+@pytest.mark.parametrize("synthesis_case", ["ready", "repair", "failed"])
+def test_planned_collection_synthesizes_across_batches_without_provider_routing(
+    snapshot, monkeypatch, tmp_path, synthesis_case,
+):
     from evidenceroute.research.rlm.bedrock import BedrockRootClient
     from evidenceroute.research.rlm.checkpoint import create_checkpoint, load_checkpoint, save_checkpoint
     from evidenceroute.research.rlm.corpus_research import CorpusLimits, execute_corpus_research
@@ -2938,28 +2941,44 @@ def test_planned_collection_synthesizes_across_batches_without_provider_routing(
     )
     plan = resolve_research_plan(intent, corpus)
     chunks = [corpus.read_chunks(doc, RISK).items[0] for doc in (first, second)]
+    full = {"statement": "Both filings discuss supply interruptions.", "disposition": "answered", "refs": ["d1", "d2"]}
+    partial = {"statement": QUOTE, "disposition": "partial", "refs": ["d1"]}
+    bad = {"statement": "The issuers spent $1.4 billion.", "disposition": "answered", "refs": ["d1", "d2"]}
+    drafts = ({"ready": [[full]], "repair": [[full | {"refs": ["d1"]}, partial], [full]],
+               "failed": [[bad], [full | {"refs": ["d999"]}]]}[synthesis_case])
     sessions = stub_bedrock(monkeypatch, [
         [converse_reply(tool("submit_findings", findings=[_span_draft(chunk)], sufficiency="sufficient"), f"capture-{i}")]
         for i, chunk in enumerate(chunks)
-    ] + [[converse_reply(tool("synthesize_research", conclusions=[{
-        "statement": "Both filings discuss supply interruptions.", "disposition": "answered", "refs": ["d1", "d2"],
-    }]), "synthesis")]])
+    ] + [[converse_reply(tool("synthesize_research", conclusions=records), f"synthesis-{i}")
+           for i, records in enumerate(drafts)]])
     shared = SharedLimits(max_depth=1, max_partitions=1, max_delegations=1, max_provider_attempts=6,
                           max_corpus_attempts=4, max_reported_tokens=20_000)
     runner = ResearchRunner(corpus, lambda _: BedrockRootClient.from_env(disable_retries=True), shared_limits=shared,
-                               finalization=FinalizationPolicy(child_provider_attempts=3))
+                               finalization=FinalizationPolicy(child_provider_attempts=3, finalization_attempts=2))
     limits = CorpusLimits(max_batches=2, max_provider_attempts=8, max_reported_tokens=40_000, max_corpus_attempts=8,
                          max_delegations=2, max_partitions=2, deadline_seconds=90.0)
     result = execute_corpus_research(plan, runner, limits=limits, max_groups=1, detailed_trace=True,
                                      discovery=DiscoverySpec.from_intent(intent, ("supply interruptions",)))
-    assert result.answer_disposition == "answered", (result.errors, result.synthesis, result.obligations)
-    assert [len(session.requests) for session in sessions] == [1, 1, 1]
-    assert result.usage.provider_attempts == 3 and len(result.batches) == 2
+    expected = "insufficient_evidence" if synthesis_case == "failed" else "answered"
+    assert result.answer_disposition == expected, (result.errors, result.synthesis, result.obligations)
+    assert [len(session.requests) for session in sessions] == [1, 1, len(drafts)]
+    assert result.usage.provider_attempts == 2 + len(drafts) and len(result.batches) == 2
+    if synthesis_case == "repair":
+        assert result.synthesis.issues[0].code == "missing_operand"
+        assert any(item.disposition == "partial" for item in result.synthesis.conclusions)
+        assert "missing_operand" in str(sessions[-1].requests[1]["messages"])
+    if synthesis_case == "failed":
+        assert result.synthesis.stop_reason == result.stop_reason == "invalid_synthesis"
+        assert result.execution_status == "incomplete"
+        assert [issue.code for issue in result.synthesis.issues] == ["unsupported_amount", "unacknowledged_finding_reference"]
+        assert result.publication_state == "partial_evidence"
+        assert "$1.4 billion" not in result.response.answer
     assert {item.chunk_id for item in result.answer_citations} == {chunk.chunk_id for chunk in chunks}
     for session in sessions:
         messages = session.requests[0]["messages"]
         assert len(messages) == 1 and all("toolResult" not in block for block in messages[0]["content"])
-    assert all(row.gap is None and row.synthesis_acknowledged for row in result.obligations)
+    assert all(row.synthesis_acknowledged for row in result.obligations)
+    assert all(row.gap is None for row in result.obligations) is (synthesis_case != "failed")
     checkpoint = create_checkpoint(corpus, result)
     assert checkpoint.version == 6
     path = tmp_path / "coordinated-checkpoint.json"

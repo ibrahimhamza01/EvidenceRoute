@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from typing import Annotated, Literal
 
@@ -13,7 +14,7 @@ from evidenceroute.research.rlm.budget import BudgetExceeded, EstimatedTokenBudg
 from evidenceroute.research.rlm.claude import ClaudeModelError
 from evidenceroute.research.rlm.discovery import DiscoveryPhrases, DiscoverySpec
 from evidenceroute.research.rlm.environment import CorpusEnvironment
-from evidenceroute.research.rlm.planning import IntentRequirements, ResearchIntent, _items, _name_key
+from evidenceroute.research.rlm.planning import ResearchIntent, _items, _name_key
 from evidenceroute.research.rlm.synthesis import SourceOperand
 from evidenceroute.research.rlm.tools import observation_json
 
@@ -35,8 +36,8 @@ priority order and keep only plausible locations. Full-filing and all-section re
 Use review for descriptive retrieval, including comparative figures already reported in one section.
 Use generic_synthesis for questions that require multiple filing sources, including multiple named sections in one
 filing. Use ai_infrastructure_comparison only for the specialized two-year AI infrastructure novelty question.
-The host sets objective from mode and defaults comparisons to comprehensive. Mark comprehensive for an exhaustive
-review. For generic_synthesis omit required_operands if one axis alone varies (issuer, filing year, or named section).
+The host derives execution settings. For generic_synthesis omit required_operands if one axis alone varies
+(issuer, filing year, or named section).
 Otherwise specify which sources must be bound, including unavailable sources. Inferred section alternatives are
 locations for the same filing. Keep a reporting-period anchor only if it is a literal non-year period in the question.
 A synthesis requiring more than eight sources is unsupported. Advice, forecasts, rankings, external data and
@@ -84,10 +85,12 @@ class _Operand(BaseModel):
     )
 
 
-class _Requirements(IntentRequirements):
-    model_config = ConfigDict(strict=True)
+class _Requirements(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid", str_strip_whitespace=True)
 
-    companies: tuple[Annotated[str, Field(min_length=1, max_length=160)], ...] = Field(max_length=50)
+    company_selection: Literal["all", "explicit"]
+
+    companies: tuple[Annotated[str, Field(min_length=1, max_length=160)], ...] = Field(default=(), max_length=50)
     fiscal_years: tuple[Annotated[int, Field(ge=1900, le=9999)], ...] = Field(min_length=1, max_length=10)
     section_selection: Literal["explicit", "risk_factors_default", "inferred"] = Field(
         description=(
@@ -101,14 +104,8 @@ class _Requirements(IntentRequirements):
         max_length=20,
         description="Requested section IDs for explicit or inferred selection. Use [] for risk_factors_default.",
     )
-    objective: Literal["review", "year_over_year"] = "review"
-    comprehensive: bool = False
-    inferred_fields: tuple[Literal["company_selection", "fiscal_years", "objective", "topic", "comprehensive"], ...] = Field(
-        default=(),
-        description=(
-            "Inferred requirements other than section scope, or []. "
-            "Permitted values: company_selection, fiscal_years, objective, topic, comprehensive."
-        ),
+    inferred_fields: tuple[Literal["company_selection", "fiscal_years", "topic"], ...] = Field(
+        default=(), description="Inferred scope fields. Section inference belongs in section_selection.",
     )
     topic: str = Field(min_length=1, max_length=2_000)
     scope_notes: str | None = Field(default=None, min_length=1, max_length=800)
@@ -147,23 +144,17 @@ class _InvalidInterpretation(ClaudeModelError):
         self.issues = issues
 
 
-_REQUIREMENT_ERRORS = {
-    "company_selection_mismatch": "requirements.companies",
-    "comparison_years_required": "requirements.fiscal_years",
-    "scope_notes_required": "requirements.scope_notes",
-}
 _SCHEMA_ERRORS = {
     "missing", "extra_forbidden", "model_type", "tuple_type", "string_type", "int_type", "bool_type",
     "literal_error", "too_short", "too_long", "string_too_short", "string_too_long", "string_pattern_mismatch",
     "greater_than_equal", "less_than_equal", "json_invalid",
 }
 _MAX_ISSUES = 4
-_INFERRED_FIELDS = ("company_selection", "fiscal_years", "objective", "topic", "comprehensive")
+_INFERRED_FIELDS = ("company_selection", "fiscal_years", "topic")
 _PERMITTED = {
     "mode": "review, generic_synthesis, ai_infrastructure_comparison, ambiguous, unsupported",
     "company_selection": "all, explicit",
     "section_selection": "explicit, risk_factors_default, inferred",
-    "objective": "review, year_over_year",
     "inferred_fields": ", ".join(_INFERRED_FIELDS),
 }
 _REDUNDANT_INFERENCE = frozenset({
@@ -182,13 +173,6 @@ def _normalize_inference(arguments: dict) -> None:
     requirements = arguments.get("requirements")
     if not isinstance(requirements, dict):
         return
-    mode = arguments.get("mode")
-    if mode in ("review", "generic_synthesis", "ai_infrastructure_comparison"):
-        requirements.setdefault("objective", "year_over_year" if mode == "ai_infrastructure_comparison" else "review")
-        if "comprehensive" not in requirements:
-            requirements["comprehensive"] = mode != "review"
-            if mode != "review" and isinstance(requirements.get("inferred_fields", []), list):
-                requirements["inferred_fields"] = [*requirements.get("inferred_fields", []), "comprehensive"]
     selection = requirements.get("section_selection")
     if isinstance(selection, str) and _token(selection) in {"explicit", "risk_factors_default", "inferred"}:
         requirements["section_selection"] = _token(selection)
@@ -204,7 +188,7 @@ def _normalize_inference(arguments: dict) -> None:
             kept.append(item)
             continue
         token = "fiscal_years" if _token(item) == "fiscal_year" else _token(item)
-        if token in _REDUNDANT_INFERENCE or token in kept:
+        if token in _REDUNDANT_INFERENCE or token in {"objective", "comprehensive"} or token in kept:
             continue
         kept.append(token if token in _INFERRED_FIELDS else item)
     requirements["inferred_fields"] = kept
@@ -240,14 +224,11 @@ def _schema_issues(error: ValidationError) -> tuple[ValidationIssue, ...]:
     issues = []
     for item in error.errors(include_url=False, include_context=False, include_input=False):
         code = item["type"]
-        if code in _REQUIREMENT_ERRORS:
-            issue = ValidationIssue(_REQUIREMENT_ERRORS[code], "inconsistent_requirements", code)
-        else:
-            path = _field_path(item["loc"], extra=code == "extra_forbidden")
-            category = ("missing_field" if code == "missing" else
-                        "discovery_phrase" if path.startswith("discovery_phrases") else "schema")
-            code = code if code in _SCHEMA_ERRORS else "invalid_value"
-            issue = ValidationIssue(path, category, code, _permitted(path, code))
+        path = _field_path(item["loc"], extra=code == "extra_forbidden")
+        category = ("missing_field" if code == "missing" else
+                    "discovery_phrase" if path.startswith("discovery_phrases") else "schema")
+        code = code if code in _SCHEMA_ERRORS else "invalid_value"
+        issue = ValidationIssue(path, category, code, _permitted(path, code))
         if issue not in issues:
             issues.append(issue)
         if len(issues) == _MAX_ISSUES:
@@ -266,6 +247,11 @@ def _normalize_redundant_fields(arguments: dict, question: str) -> dict:
     if isinstance(requirements, dict):
         requirements = requirements.copy()
         normalized["requirements"] = requirements
+    # Older providers may still emit these fields. Their values have no authority.
+    for container in (normalized, requirements):
+        if isinstance(container, dict):
+            container.pop("objective", None)
+            container.pop("comprehensive", None)
     for container, prefix in ((normalized, ""), (requirements, "requirements.")):
         if isinstance(container, dict) and "question" in container:
             if container["question"] != question:
@@ -320,7 +306,7 @@ def _inventory(corpus: CorpusEnvironment, budget: InterpretationBudget) -> dict:
 _SCOPE_FIELDS = {
     name: TypeAdapter(_Requirements.model_fields[name].rebuild_annotation(),
                       config=ConfigDict(strict=True, str_strip_whitespace=True))
-    for name in ("objective", "company_selection", "companies", "fiscal_years", "comprehensive",
+    for name in ("company_selection", "companies", "fiscal_years",
                  "section_selection", "section_ids", "inferred_fields")
 }
 
@@ -342,13 +328,12 @@ def _scope_to_preserve(arguments: dict, latest_year: int, question: str, invento
     requirements = arguments.get("requirements")
     if mode in ("ambiguous", "unsupported"):
         return {}
+    preserved_mode = {"interpretation_mode": mode} if mode in (
+        "generic_synthesis", "ai_infrastructure_comparison"
+    ) else {}
     if not isinstance(requirements, dict):
-        if mode == "ai_infrastructure_comparison":
-            return {"objective": "year_over_year"}
-        if mode == "generic_synthesis":
-            return {"objective": "review", "interpretation_mode": "generic_synthesis"}
-        return {}
-    scope = {}
+        return preserved_mode
+    scope = preserved_mode
     for name, adapter in _SCOPE_FIELDS.items():
         if name in requirements:
             try:
@@ -356,14 +341,6 @@ def _scope_to_preserve(arguments: dict, latest_year: int, question: str, invento
             except (ValueError, TypeError, RecursionError):
                 # A malformed field can be repaired. It does not authorize a scope value.
                 continue
-    if mode == "ai_infrastructure_comparison":
-        scope["objective"] = "year_over_year"
-    elif mode == "generic_synthesis":
-        # The generic executor keeps objective review. The mode preserves the comparison.
-        scope["objective"] = "review"
-        scope["interpretation_mode"] = "generic_synthesis"
-    if mode in ("ai_infrastructure_comparison", "generic_synthesis") and not scope.get("comprehensive"):
-        scope.pop("comprehensive", None)
     operands = requirements.get("required_operands")
     if isinstance(operands, list):
         valid_operands = []
@@ -379,7 +356,7 @@ def _scope_to_preserve(arguments: dict, latest_year: int, question: str, invento
                 for item in valid_operands
             )
     inferred = scope.pop("inferred_fields", ())
-    if "fiscal_years" in inferred and (scope.get("objective") == "year_over_year"
+    if "fiscal_years" in inferred and (mode == "ai_infrastructure_comparison"
                                        or set(scope.get("fiscal_years", ())) != {latest_year}):
         scope.pop("fiscal_years", None)
     if "company_selection" in inferred and scope.get("company_selection") != "all":
@@ -543,7 +520,7 @@ def _bound_operands(
 
 def _preserve_scope(requirements: _Requirements, previous: dict, inventory: dict, mode: str) -> None:
     for field, original in previous.items():
-        if field in {"interpretation_mode", "required_operands", "reuse_operands", "comprehensive"}:
+        if field in {"interpretation_mode", "required_operands", "reuse_operands"}:
             continue
         corrected = getattr(requirements, field)
         if field == "companies":
@@ -558,14 +535,12 @@ def _preserve_scope(requirements: _Requirements, previous: dict, inventory: dict
                 corrected = {item.lower() for item in corrected}
         elif field == "fiscal_years":
             original, corrected = set(original), set(corrected)
-            if previous.get("objective") == "year_over_year" and len(original) == 1 and original <= corrected:
+            if previous.get("interpretation_mode") == "ai_infrastructure_comparison" and len(original) == 1 and original <= corrected:
                 continue
         if original != corrected:
             raise _inconsistent(f"requirements.{field}", "correction_changed_scope")
     if previous.get("interpretation_mode") not in (None, mode):
         raise _inconsistent("mode", "correction_changed_scope")
-    if "comprehensive" in previous and previous["comprehensive"] != requirements.comprehensive:
-        raise _inconsistent("requirements.comprehensive", "correction_changed_scope")
     if "required_operands" in previous:
         original_operands = {_operand_identity(item, inventory) for item in previous["required_operands"]}
         corrected_operands = {_operand_identity(item, inventory) for item in requirements.required_operands}
@@ -666,29 +641,22 @@ class BedrockIntentInterpreter(BedrockRootClient):
         years = set(requirements.fiscal_years)
         if parsed.mode == "generic_synthesis" and _exceeds_operand_capacity(requirements, inventory):
             return InterpretationOutcome("unsupported", "unsupported_operand_capacity", _CAPACITY_EXPLANATION)
-        if parsed.mode == "ai_infrastructure_comparison":
-            if requirements.objective != "year_over_year":
-                raise _inconsistent("requirements.objective", "objective_mode_mismatch")
-            if len(years) != 2:
-                return InterpretationOutcome("unsupported", "unsupported_comparison_years",
-                                             "Comparative execution requires exactly two fiscal years.")
-            if not requirements.comprehensive:
-                raise _inconsistent("requirements.comprehensive", "comprehensive_required_for_comparison")
-            if requirements.required_operands:
-                raise _inconsistent("requirements.required_operands", "operands_not_allowed")
-        elif parsed.mode == "generic_synthesis":
-            if requirements.objective != "review":
-                raise _inconsistent("requirements.objective", "objective_mode_mismatch")
-            if not requirements.comprehensive:
-                raise _inconsistent("requirements.comprehensive", "comprehensive_required_for_synthesis")
-        elif requirements.objective != "review":
-            raise _inconsistent("requirements.objective", "objective_mode_mismatch")
-        elif requirements.required_operands:
+        comparative = parsed.mode != "review"
+        objective = "year_over_year" if parsed.mode == "ai_infrastructure_comparison" else "review"
+        if objective == "year_over_year" and len(years) < 2:
+            raise _inconsistent("requirements.fiscal_years", "comparison_years_required")
+        if objective == "year_over_year" and len(years) > 2:
+            return InterpretationOutcome("unsupported", "unsupported_comparison_years",
+                                         "Comparative execution requires exactly two fiscal years.")
+        if parsed.mode != "generic_synthesis" and requirements.required_operands:
             raise _inconsistent("requirements.required_operands", "operands_not_allowed")
+        if bool(requirements.companies) != (requirements.company_selection == "explicit"):
+            raise _inconsistent("requirements.companies", "company_selection_mismatch")
         inferred = requirements.inferred_fields
-        if "fiscal_years" in inferred and (requirements.objective != "review"
-                                           or years != {inventory["latest_fiscal_year"]}):
+        if "fiscal_years" in inferred and (objective != "review" or years != {inventory["latest_fiscal_year"]}):
             raise _inconsistent("requirements.fiscal_years", "invalid_inferred_years")
+        if inferred and requirements.scope_notes is None:
+            raise _inconsistent("requirements.scope_notes", "scope_notes_required")
         if "company_selection" in inferred and requirements.company_selection != "all":
             raise _inconsistent("requirements.company_selection", "invalid_inferred_company_selection")
         if requirements.section_selection == "explicit" and not requirements.section_ids:
@@ -715,6 +683,12 @@ class BedrockIntentInterpreter(BedrockRootClient):
                     if parsed.mode == "generic_synthesis" else ())
         intent_data = requirements.model_dump(exclude={"section_selection", "required_operands"})
         intent_data["required_operands"] = operands
+        intent_data["objective"] = objective
+        intent_data["comprehensive"] = comparative or requirements.company_selection == "all" or bool(
+            re.search(r"\b(?:all|each|every)\s+(?:of\s+(?:the\s+)?)?(?:(?:requested|named|available|relevant|material|filing)\s+)?"
+                      r"(?:companies|issuers|firms|filings|reports|sections|years|risks|disclosures|sources)\b",
+                      question, re.IGNORECASE)
+        )
         if requirements.section_selection == "risk_factors_default":
             intent_data.update(
                 section_ids=(_RISK_SECTION_ID,), inferred_fields=(*inferred, "section_ids"),
