@@ -14,6 +14,7 @@ from evidenceroute.research.rlm.discovery import (
     ScannedSection as ScannedSection, scan_research_plan as scan_research_plan,
 )
 from evidenceroute.research.rlm.findings import Finding
+from evidenceroute.research.rlm.retrieval_runtime import _cached_sentence_vectors, _cosine
 from evidenceroute.research.rlm.tools import Identifier, StrictInput
 from evidenceroute.retrieval.tokenization import tokenize
 
@@ -105,7 +106,8 @@ class CompactAssessment(StrictInput):
 class CompactComparisonDraft(StrictInput):
     risk: str = Field(min_length=1, max_length=120, description="Short mechanism label, ideally 2–8 words and at most 120 characters. Omit claims and explanations.")
     relationship: RiskRelationship = Field(
-        description="Relationship between disclosures. Silence is nonmention, and different risks are distinct from conflict."
+        description="Judge whether the exact cited spans describe the same causal mechanism, including paraphrases. "
+                    "Shared settings and vocabulary alone do not establish a match. Silence is nonmention.",
     )
     assessments: list[CompactAssessment] = Field(min_length=1, max_length=8)
 
@@ -196,6 +198,9 @@ def _resolve_comparison(draft, selected, lookup_context, years: tuple[int, int])
     sources = [item.source for finding in selected for item in finding.evidence]
     if len({source.ticker for source in sources}) != 1 or any(source.fiscal_year not in years for source in sources):
         raise ValueError("A comparison must use evidence from one company and the requested years.")
+    if any(len({(part.source.document_id, part.source.fiscal_year, part.source.section_id)
+                for part in finding.evidence}) != 1 for finding in selected):
+        raise ValueError("Each finding must bind one filing and section.")
     if any(not item.span_id for finding in selected for item in finding.evidence):
         raise ValueError("Comparison assessments require source-backed spans.")
     assessments = tuple(item.model_copy(update={"relevance": "uncertain"})
@@ -206,9 +211,6 @@ def _resolve_comparison(draft, selected, lookup_context, years: tuple[int, int])
     contradicts = any(item.relevance == "infrastructure" and item.entailment == "contradicts"
                       for item in assessments)
     relationship = draft.relationship if isinstance(draft, CompactComparisonDraft) else None
-    same_mechanism = _shares_mechanism(selected)
-    if not same_mechanism and (relationship in {"same", "more_specific"} or draft.same_risk == "yes"):
-        relationship = "unclear"
     if relationship is not None:
         opposing_years = {finding.evidence[0].source.fiscal_year
                           for assessment, finding in zip(assessments, selected)
@@ -224,10 +226,12 @@ def _resolve_comparison(draft, selected, lookup_context, years: tuple[int, int])
     if (supported and contradicts) or (isinstance(draft, ComparisonDraft)
                                         and any(f.analysis_status == "conflicting" for f in selected)):
         outcome = "conflicting"
-    elif supported == set(years) and same_mechanism and (
+    elif supported == set(years) and (
         relationship in {"same", "more_specific"} or relationship is None and getattr(draft, "same_risk", None) == "yes"
     ):
         outcome = "comparable_both_years"
+    elif max(years) in supported:
+        outcome = "possible_new_needs_review"
     else:
         outcome = "insufficient"
     evidence_years = tuple(sorted({source.fiscal_year for source in sources}))
@@ -257,7 +261,8 @@ def _resolve_comparison(draft, selected, lookup_context, years: tuple[int, int])
             resolved.append(assessment)
     referenced = {finding.finding_id: finding for finding in selected}
     referenced.update(contexts)
-    return Comparison(draft.risk, sources[0].ticker, years, outcome, draft.same_risk, tuple(resolved),
+    same_risk = draft.same_risk if draft.same_risk != "yes" or supported == set(years) else "uncertain"
+    return Comparison(draft.risk, sources[0].ticker, years, outcome, same_risk, tuple(resolved),
                       tuple(referenced),
                       tuple(sorted({item.source.chunk_id for finding in referenced.values() for item in finding.evidence})),
                       evidence_years, evidence_years == years, tuple(sorted(explicit)), tuple(sorted(contextual - explicit)), relationship)
@@ -293,8 +298,9 @@ def render_comparisons(comparisons: tuple[Comparison, ...] | list[Comparison]) -
         earlier, later = (f"FY{year}" for year in item.years)
         conclusion = {
             "comparable_both_years": f"The assessed spans support the same underlying infrastructure risk in {earlier} and {later}.",
-            "possible_new_needs_review": (f"The assessed spans support a risk in {later}. Whether it is new remains unresolved. "
-                                          "New wording alone cannot establish a new underlying risk."),
+            "possible_new_needs_review": (
+                f"The assessed spans support a risk in {later}. Whether it is new remains unresolved."
+            ),
             "conflicting": "The assessed evidence is conflicting. Novelty remains unresolved.",
             "insufficient": ("The assessed evidence is insufficient to establish that the disclosures are the same risk. "
                              "A missing excerpt does not establish that a risk is new or absent. "
@@ -362,25 +368,10 @@ def _mechanism_stems(text: str) -> set[str]:
     return stems
 
 
-def _shares_mechanism(findings: list[Finding]) -> bool:
-    """True when both years share a specific mechanism, not only a related topic word."""
-    by_year: dict[int, set[str]] = {}
-    for finding in findings:
-        year = finding.evidence[0].source.fiscal_year
-        text = " ".join(item.quote for item in finding.evidence)
-        by_year.setdefault(year, set()).update(_mechanism_stems(text))
-    if len(by_year) < 2:
-        return True
-    shared = set.intersection(*by_year.values())
-    distinctive = {stem for stem in shared if stem not in _FAMILY_STEMS}
-    smaller = min(len(stems) for stems in by_year.values())
-    # A place word or a shared verb is a related topic. The same mechanism shares
-    # most of the smaller year's specific stems.
-    return smaller > 0 and len(distinctive) >= 2 and len(distinctive) / smaller >= 0.5
-
-
-def ranked_cross_year_pairs(findings: tuple[Finding, ...], years: tuple[int, int]) -> list[tuple[Finding, Finding]]:
-    """Rank a bounded sample by shared informative words in exact excerpts."""
+def ranked_cross_year_pairs(
+    findings: tuple[Finding, ...], years: tuple[int, int], *, embedder=None,
+) -> list[tuple[Finding, Finding]]:
+    """Rank bounded cross-year candidates using lexical and available dense similarity."""
     by_year = {year: {} for year in years}
     for finding in findings:
         source = finding.evidence[0].source
@@ -390,16 +381,19 @@ def ranked_cross_year_pairs(findings: tuple[Finding, ...], years: tuple[int, int
         text = " ".join(item.quote for item in finding.evidence)
         if len(bucket) < 12:
             bucket.setdefault(text, finding)
-    earlier, later = ([(finding, _mechanism_stems(text)) for text, finding in by_year[year].items()] for year in years)
+    texts = list(dict.fromkeys(text for bucket in by_year.values() for text in bucket))
+    vectors = _cached_sentence_vectors(embedder, texts) if embedder is not None and all(by_year.values()) else None
+    by_text = dict(zip(texts, vectors or ()))
+    earlier, later = ([(finding, _mechanism_stems(text) - _FAMILY_STEMS, by_text.get(text))
+                       for text, finding in by_year[year].items()] for year in years)
     scored = []
-    for left, left_words in earlier:
-        for right, right_words in later:
-            common_words = left_words & right_words
-            distinctive = {stem for stem in common_words if stem not in _FAMILY_STEMS}
-            smaller = min(len(left_words), len(right_words))
-            if (left.evidence[0].source.ticker == right.evidence[0].source.ticker and smaller
-                    and len(distinctive) >= 2 and len(distinctive) / smaller >= 0.5):
-                common = len(common_words)
-                scored.append((common / len(left_words | right_words), common, left, right))
+    for left, left_words, left_vector in earlier:
+        for right, right_words, right_vector in later:
+            if left.evidence[0].source.ticker != right.evidence[0].source.ticker:
+                continue
+            common = len(left_words & right_words)
+            lexical = common / (len(left_words | right_words) or 1)
+            semantic = max(0.0, _cosine(left_vector, right_vector)) if by_text else 0.0
+            scored.append((lexical + semantic, common, left, right))
     scored.sort(key=lambda row: (-row[0], -row[1], row[2].finding_id, row[3].finding_id))
     return [(left, right) for _, _, left, right in scored]

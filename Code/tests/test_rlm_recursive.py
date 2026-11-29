@@ -20,6 +20,7 @@ from evidenceroute.research.rlm.claude import ClaudeConfig, ClaudeRootClient, Pr
 from evidenceroute.research.rlm.controller import RootLimits, ScriptedModelClient
 from evidenceroute.research.rlm.coverage import SectionTarget
 from evidenceroute.research.rlm.discovery import CorpusScan
+from evidenceroute.research.rlm.obligations import compile_information, compile_obligations, slot_id
 from evidenceroute.research.rlm.planned_research import execute_research_plan
 from evidenceroute.research.rlm.planning import interpret_intent, resolve_research_plan
 from evidenceroute.research.rlm.recursive import RecursiveResearch as ResearchRunner
@@ -3094,10 +3095,25 @@ def test_coordinated_information_requires_values_and_repairs_exact_support(snaps
     wrong_span = {**value, "evidence": [{"chunk_id": current.chunk_id, "span_id": reason_span}]}
     reason = _span_draft(current, claim="Storage revenue fell in 2024 due to weaker demand.", span=metric_span)
     reason["evidence"].append({"chunk_id": current.chunk_id, "span_id": reason_span})
-    weak = {"statement": "Storage revenue fell in 2023 due to lower orders and in 2024 due to weaker demand.",
+    explanations = ("Storage revenue fell in 2023 due to lower orders.", reason["claim"])
+    weak = {"statement": " ".join(explanations),
             "disposition": "answered", "refs": ["d2", "d3"]}
     full = {"statement": value["claim"] + " " + weak["statement"],
             "disposition": "answered", "refs": ["d1", "d2", "d3"]}
+    slots = compile_information(plan, compile_obligations(plan, corpus))
+    drafts = (value, prior_reason, reason)
+    rationales = ("The passage gives both reported levels and the percent change.",
+                  "The earlier passage attributes the decline to lower orders.",
+                  "The later passage attributes the decline to weaker demand.")
+    for draft, slot, rationale in zip(drafts, slots, rationales):
+        draft["requirement_assessments"] = [{"requirement_id": slot_id(slot), "entailment": "supports",
+                                             "rationale": rationale}]
+    full["requirement_assessments"] = [
+        {**draft["requirement_assessments"][0], "refs": [f"d{index}"],
+         "answer": answer}
+        for index, (draft, answer) in enumerate(zip(drafts, (value["claim"], *explanations)), 1)
+    ]
+    weak["requirement_assessments"] = full["requirement_assessments"][1:]
     sessions = stub_bedrock(monkeypatch, [
         [converse_reply(tool("submit_findings", findings=[prior_reason, duplicate, reason, wrong_span],
                              sufficiency="sufficient"), "initial"),
@@ -3115,7 +3131,7 @@ def test_coordinated_information_requires_values_and_repairs_exact_support(snaps
     )
     assert result.answer_disposition == "answered", (result.errors, result.synthesis)
     assert [item.disposition for item in result.synthesis.conclusions] == ["answered"]
-    assert [item.code for item in result.synthesis.issues] == ["missing_information", "incomplete_coverage"]
+    assert [item.code for item in result.synthesis.issues] == ["missing_information"]
     assert [row.slot.requirement.kind for row in result.synthesis.information] == ["change", "explanation", "explanation"]
     assert all(row.gap is None for row in result.synthesis.information)
     assert result.usage.accepted_submissions == 3 and result.usage.rejected_submission_records == 1
@@ -3147,12 +3163,17 @@ def test_planned_claim_repair_retrieves_and_binds_unread_excerpt(snapshot, monke
     chunk = corpus.read_chunks(document_id, BUSINESS).items[0]
     wrong, exact = passage_spans(chunk.text)
     claim = "Storage revenue was $80 million in 2024."
+    slot, = compile_information(plan, compile_obligations(plan, corpus))
+    assessment = {"requirement_id": slot_id(slot), "entailment": "supports",
+                  "rationale": "The cited sentence states the requested total for 2024."}
+    repaired = {**_span_draft(chunk, span=exact, claim=claim), "requirement_assessments": [assessment]}
     sessions = stub_bedrock(monkeypatch, [
         [converse_reply(tool("get_spans", chunk_id=chunk.chunk_id, span_ids=[wrong]), "read-wrong"),
          converse_reply(tool("submit_findings", findings=[_span_draft(chunk, span=wrong, claim=claim)]), "reject"),
-         converse_reply(tool("submit_findings", findings=[_span_draft(chunk, span=exact, claim=claim)]), "repair")],
+         converse_reply(tool("submit_findings", findings=[repaired]), "repair")],
         [converse_reply(tool("synthesize_research", conclusions=[
-            {"statement": claim, "disposition": "answered", "refs": ["d1"]},
+            {"statement": claim, "disposition": "answered", "refs": ["d1"],
+             "requirement_assessments": [{**assessment, "refs": ["d1"]}]},
         ]), "answer")],
     ])
     runner = ResearchRunner(corpus, lambda _: BedrockRootClient.from_env(disable_retries=True),

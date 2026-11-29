@@ -239,7 +239,7 @@ def run_investigator(controller, question, scope, session) -> ExecutionTrace:
         configure(model, "set_finish_allowed", False)
         configure(model, "set_research_budget_notice",
                    ("Record scoped observations from these filing sections " + observation_json(tuple(candidates))
-                   + ". Prioritize unresolved information and copy a requirement id only when the excerpt grounds it. "
+                   + ". For unresolved information, use requirement_assessments to judge whether this finding’s exact spans answer the requirement. Explain the link or the gap. "
                    "Bind exact excerpts for every value, period and stated "
                    "reason. A rejected claim is a draft. Resubmit it only if the excerpts support it. "
                    "Claims are local to one source. Empty findings are permitted."

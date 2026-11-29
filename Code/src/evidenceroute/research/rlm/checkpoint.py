@@ -148,7 +148,7 @@ class ResearchCheckpoint(_CheckpointModel):
 
     def _coordinated_record(self, run: CheckpointRun) -> SynthesisRecord:
         record = run.synthesis
-        if record.information is not None:
+        if record.assessed_information:
             return record
         obligations = tuple(row.obligation for row in run.obligations)
         information = compile_information(self.plan, obligations)
@@ -163,7 +163,8 @@ class ResearchCheckpoint(_CheckpointModel):
         conclusions = tuple(
             item.model_copy(update={"disposition": "partial"})
             if item.disposition == "answered" and any(
-                not slot.covered(tuple(findings[b.finding_id] for b in item.bindings), item.statement)
+                not slot.covered(tuple(findings[b.finding_id] for b in item.bindings), item.statement,
+                                 item.requirement_assessments)
                 for slot in information
             ) else item for item in record.conclusions
         )

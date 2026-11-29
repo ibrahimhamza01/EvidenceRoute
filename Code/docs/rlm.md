@@ -422,7 +422,7 @@ The original comparative demo scanned the resolved inventory for case-insensitiv
 
 Comparative chunk observations include compact span IDs alongside the original text. An ID is a pair of character offsets within one canonical chunk. The model selects the pair and Python copies the exact source characters. Selection is limited to acknowledged span IDs or the identical span from a declared, acknowledged child finding. This preserves Unicode and prevents a parent from expanding a delegated excerpt. The existing observation byte cap applies and the legacy exact-quote interface remains available.
 
-Children submit structured relevance and entailment assessments over selected spans. The root can reassess the delivered supporting and counterevidence spans in its existing budgeted session. An assessed prior-year match can support a `comparable_both_years` result when the excerpts share the same specific mechanism. Contradictory assessments can yield `conflicting`. A later-year support paired with an earlier assessment of a different topic, or with silence, stays `insufficient`. A search miss is not evidence that a risk is new or absent. `possible_new_needs_review` remains readable for older checkpoints and is not assigned by the current resolver. This path issues no verified novelty or absence verdict. It reports model-assisted judgments without independent semantic verification. Protected finish attempts also reserve local decisions, so returned child provider slots cannot consume those decisions.
+Children submit structured relevance and entailment assessments over selected spans. The root can reassess those spans within its existing budget. The model judges whether both years describe the same mechanism, including when the wording differs. Python requires relevant supporting spans from both years for `comparable_both_years` and checks references, issuer and year. Contradictory assessments can yield `conflicting`. Later-year support without an established earlier match yields `possible_new_needs_review`. This provisional outcome leaves novelty unresolved. Independent verification remains separate.
 
 ```bash
 PYTHONPATH=Code/src python Code/examples/demo_rlm_comparative.py
@@ -1639,7 +1639,7 @@ Scope notes are no longer a provider field. `_normalize_inference` drops a missi
 
 A conclusion is checked against the findings it cites: acknowledged aliases, authorized source, period text, and literal amounts. It does not have to bind every required source. Conclusions with the same evidence are replaced when a correction arrives. A later conclusion replaces an earlier one only when the statements are nearly the same and one evidence set contains the other. Distinct companies and sections both remain. After the packet, Python records `incomplete_coverage` when the combined conclusions still omit a required source, and that hint can use the existing correction attempt. Publication marks the answer answered when those conclusions together cover the required sources and no information gap remains. One company or section conclusion stays partial on its own.
 
-Information requirements get a stable `r` plus ten hex characters id from the kind, subject, related entity, periods, section, and source. Capture and synthesis packets include the id. The model may return `requirement_ids` on a finding or conclusion. Python keeps an id only when the cited finding is in the requirement's locations, satisfies required periods, and, for a value or change, contains a quantity. Lexical subject overlap still orders retrieval. It does not by itself reject a finding or conclusion. A location with no analyzed finding is `no_responsive_evidence`. A location with findings that fail the period or quantity check is `semantic_match_unresolved`. Neither gap is a claim that the wording entails the question. Conclusions remain `semantic_status="unverified"`.
+Each information requirement has a stable id derived from its kind, subject, related entity, periods, section and source. Investigator `requirement_assessments` judge the claim against the finding’s exact spans. Synthesis assessments cite a subset of the conclusion’s evidence aliases and assess whether those excerpts answer the requirement. Each assessment records `supports`, `does_not_support`, or `uncertain` with a rationale. For a multi-part conclusion the assessment can quote the portion it addresses. The host resolves references and checks source identity, authorized scope, periods and literal quantities. Bare `requirement_ids` cannot close a gap. Conclusions remain `semantic_status="unverified"` pending independent verification.
 
 `compile_information` adds a fallback requirement only when no interpreted requirement already covers that component. Coverage means a compatible kind, a compatible section, and subject words that are a subset either way. A change does not cover its explanation, so a reason asked for in the question is still added when the interpretation omitted it.
 
@@ -1677,7 +1677,7 @@ Scripted interpretation now accepts an inferred topic with `scope_notes` null an
 
 ### Trade-offs and limitations
 
-Lexical ranking can still miss a paraphrase that shares no quantity and no requested term, so retrieval can leave a supported passage unread. `semantic_match_unresolved` means the host found text in the right location and could not confirm the period or quantity. It is not an entailment judgment. A conclusion can be published as answered when the combined citations cover every required source and every information row is clear, while `semantic_status` stays unverified. Live answer quality, whether Cisco now surfaces the total-revenue contribution, and whether META and NVDA FY2023 are captured inside the existing tool ceiling were not measured. The saved reports are the baseline. A new live acceptance run is required before treating those outcomes as fixed.
+Retrieval can leave a supported passage unread. `semantic_match_unresolved` indicates that in-scope evidence has yet to establish support for the requirement. Publication can mark the combined answer complete when its conclusions cover the required sources and information requirements. Semantic status remains unverified until independent review.
 
 ## Hybrid retrieval in RLM
 
@@ -1803,7 +1803,7 @@ Fiscal-year labels match `FY`, `fiscal`, and `fiscal year` of the same year. A f
 
 `retain_supported_sentences` keeps sentences that pass the amount and assertion checks and drops the others. A conclusion whose only sentence fails still fails, including an unsupported amount. A negation the excerpt itself states is kept. Filing-wide absence, an unsupported reporting-history claim, and a relative period that no quote expresses are still rejected. `_keep_conclusion` does not replace a conclusion with a similar one that drops a supported amount or a supported cause. `present_supported_text` drops near-duplicate sentences and a gap sentence that the cited excerpts already state, including the same gap repeated as uncertainty or qualification.
 
-Comparison no longer assigns `possible_new_needs_review`. A later supported risk with an earlier `other` or silent assessment is `insufficient`, and both finding ids remain. `same` and `more_specific` become `unclear` unless the years share at least two specific stems and those stems are at least half of the smaller year's specific stems. Generic filing words and family words such as infrastructure, capacity, demand, supply, and risk do not count. Ranked cross-year pairing uses that same overlap test. The outcome literal remains in the type so older checkpoints still load.
+At this point in the implementation, comparison used an overlap threshold to gate cross-year mechanism decisions. The semantic decision boundary described below supersedes that behavior.
 
 Rejected alternatives: embedding every sentence in the corpus, adding a cross-encoder, raising `max_operations` or `max_scan_pages`, and adding a mandatory model call. Those would change cost or architecture rather than the selection rule.
 
@@ -1832,14 +1832,29 @@ The behavior above is what the offline tests lock in. The saved hybrid reports r
 
 ### Trade-offs and limitations
 
-`support` is lexical. A pure paraphrase that shares no subject terms with the requirement is not treated as coverage, even when a person would accept it. Semantic retrieval is expected to surface a passage that does contain those terms. The sentence window uses the execution embedder's dot product as a ranking signal, not as entailment. Hashing embeddings do not measure that ranking. The sentence cache holds 256 entries in the process and does not survive a new process.
+The sentence window uses the execution embedder’s dot product to rank excerpts. The sentence cache holds 256 entries per process. Requirement support is decided by the evidence-bound assessments described below.
 
-Follow-up semantic queries are skipped only when the current windows already cover the query's content tokens. A section the primary query missed still receives the follow-up, until the page budget stops the scan. Unscoped hybrid search still fans out across filings. Cache hits still consume a discovery page. The requirement-query cap is still three. `semantic_match_unresolved` is still a period or quantity gap from `grounded`, and continuation does not reopen it.
+Follow-up semantic queries are skipped only when the current windows already cover the query's content tokens. A section the primary query missed still receives the follow-up, until the page budget stops the scan. Unscoped hybrid search still fans out across filings. Cache hits still consume a discovery page. The requirement-query cap is still three. Continuation does not reopen `semantic_match_unresolved`.
 
-The mechanism test can reject two passages that describe the same risk in different words, and it can accept two long passages that share most of their specific stems for a related reason. It does not infer that a risk is absent from a filing because retrieval did not return it.
+A retrieval miss leaves the earlier-year mechanism unresolved. The model evaluates the cited excerpts when judging whether the disclosures concern the same risk.
 
-Qdrant embedded mode still warns above 20,000 points. There is still no cross-encoder. `rerank=True` still fails closed. `possible_new_needs_review` can still appear in a checkpoint written before this change.
+Qdrant embedded mode still warns above 20,000 points. There is still no cross-encoder. `rerank=True` still fails closed.
 
 ## Ongoing engineering record
 
 For each future milestone, add a short entry to this guide with the **problem and baseline**, **hypothesis**, **solution and alternatives**, **verification method**, **before-and-after results**, and **trade-offs and limitations**. Include a reproduction command and, where applicable, the model and provider, corpus scope, execution limits, commit reference, and whether verification was scripted, offline, or live. Identify which variables changed, how many trials ran, and which metrics were unavailable. Link to the relevant design decision when it already explains the architecture.
+
+### Semantic decision boundaries
+
+The investigator and synthesis use their existing calls to assess meaning against acknowledged filing spans. Lexical scores and, when an execution embedder is already available, dense similarity order comparison candidates. The comparison resolver uses the model’s relationship judgment and per-finding entailment to decide the outcome. High similarity can bring an unrelated passage into the packet while leaving its assessment unresolved or different. Candidate similarity and model assessments leave independent verification available through the existing verification path.
+
+Offline fixtures exercise the boundary with synthetic excerpts and scripted assessments.
+
+| Requirement or comparison | Evidence and assessment | Result |
+| --- | --- | --- |
+| FY2024 berth revenue | “Docking charges brought in $4.2 million in fiscal year 2024.” The assessment binds the excerpt and explains the equivalence. | Covered despite low lexical overlap. |
+| FY2024 berth revenue | “Berth revenue was discussed. Fuel expense was $4.2 million in FY2024.” The assessment identifies an unrelated amount. | Revenue remains unresolved. A bare requirement id has the same result. |
+| Vessel arrival constraints | “Too few harbor navigators limit ship arrivals” and “Pilot shortages constrain vessel calls at the coastal terminal.” Both assessments support the same mechanism. | `comparable_both_years`. |
+| Vessel arrival constraints | An earlier passage describes warehouse leases constraining storage at the same coastal terminal. The later passage supports a vessel arrival constraint. | `possible_new_needs_review`. Both findings remain available and novelty remains unresolved. |
+
+The fixtures also reject unresolved aliases, wrong periods and unsupported amounts. They exercise host decisions with scripted judgments. Live model judgment quality was outside this offline check.

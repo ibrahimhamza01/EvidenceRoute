@@ -9,6 +9,7 @@ from pydantic import ConfigDict, Field, ValidationError
 
 from evidenceroute.research.rlm.coverage import CoverageReport, SectionTarget
 from evidenceroute.research.rlm.findings import (
+    BoundRequirementAssessment,
     Finding, FindingValidationIssue, finding_schema_issues, present_supported_text, unsupported_assertion,
 )
 from evidenceroute.research.rlm.tools import FiscalYear, Identifier, StrictInput
@@ -67,6 +68,7 @@ class Conclusion(Assessment):
     semantic_status: Literal["unverified"] = "unverified"
     bindings: tuple[BoundOperand, ...] = Field(max_length=8)
     requirement_ids: tuple[str, ...] = ()
+    requirement_assessments: tuple[BoundRequirementAssessment, ...] = Field(default=(), max_length=8)
 
 
 def assign_distinct_findings(

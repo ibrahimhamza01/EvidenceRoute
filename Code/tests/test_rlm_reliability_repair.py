@@ -5,6 +5,7 @@ companies, or gold chunk ids.
 """
 
 import csv
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -18,16 +19,17 @@ from evidenceroute.research.rlm.coordination import _generic, _keep_conclusion
 from evidenceroute.research.rlm.coverage import SectionTarget
 from evidenceroute.research.rlm.discovery import Candidate, DiscoverySpec, discover_research_plan
 from evidenceroute.research.rlm.findings import (
-    Finding, FindingEvidence, FindingValidationError, gap_contradicted, present_supported_text,
+    Finding, FindingEvidence, FindingValidationError, RequirementAssessment, SpanFindingDraft, gap_contradicted, present_supported_text,
     retain_supported_sentences, unsupported_assertion,
 )
-from evidenceroute.research.rlm.obligations import InformationSlot, text_has_period
+from evidenceroute.research.rlm.obligations import InformationSlot, slot_id, text_has_period
 from evidenceroute.research.rlm.planning import (
     CompanyPartition, InformationRequirement, ResearchIntent, ResearchPlan,
 )
 from evidenceroute.research.rlm.retrieval_runtime import (
     RetrievalConfiguration, bound_section_candidates, bounded_evidence_window, fusion_score, retrieval_queries,
 )
+from evidenceroute.research.rlm.recursive import RecursiveSession
 from evidenceroute.research.rlm.spans import passage_spans
 from evidenceroute.research.rlm.synthesis import BoundOperand, Conclusion
 from evidenceroute.research.rlm.tools import EvidenceRef
@@ -123,12 +125,66 @@ def test_equivalent_reporting_periods_stay_distinct_from_calendar_and_comparativ
     assert change.grounded(comparative_finding)
 
 
-def test_requirement_id_and_bare_quantity_do_not_cover_a_value_slot():
+def test_requirement_assessments_bind_paraphrases_but_overlap_is_not_support():
     slot = _slot("value", "berth revenue", ("FY2024",))
-    bare = _finding("qty", "The total was $4.2 million in fiscal year 2024.")
-    responsive = _finding("hit", "Berth revenue was $4.2 million in fiscal year 2024.")
-    assert slot.covered((bare,), requirement_ids=("r1",)) is False
-    assert slot.covered((responsive,), requirement_ids=()) is True
+    ident = slot_id(slot)
+    paraphrase = _finding("match", "Docking charges brought in $4.2 million in fiscal year 2024.")
+    unrelated = _finding("other", "Berth revenue was discussed. Fuel expense was $4.2 million in FY2024.")
+    assert slot.rank(paraphrase.claim, 2024)[0] == 0
+    assert not slot.covered((replace(unrelated, requirement_ids=(ident,)),))
+    assert not slot.covered((paraphrase,))
+    assert not slot.covered((_finding("words", "Berth revenue was $4.2 million in FY2024."),))
+
+    assessed = RequirementAssessment(requirement_id=ident, entailment="supports",
+                                    rationale="Docking charges are the income from berths.")
+    draft = SpanFindingDraft(
+        claim=paraphrase.claim, analysis_status="analyzed",
+        evidence=[{"chunk_id": "c1", "span_id": "0:10"}], requirement_assessments=[assessed],
+    )
+    session = SimpleNamespace(runner=SimpleNamespace(_ledger=SimpleNamespace(information=(slot,))))
+    kept = RecursiveSession._requirement_assessments(session, draft, paraphrase)
+    assert slot.covered((replace(paraphrase, requirement_assessments=kept),))
+    assert not slot.covered((replace(unrelated, requirement_assessments=(
+        assessed.model_copy(update={"entailment": "does_not_support"}),)),))
+
+    answer = "Berth revenue totaled $4.2 million in FY2024."
+    refs = {"d1": paraphrase, "d2": unrelated}
+    payload = {"statement": answer, "disposition": "answered", "refs": ["d1", "d2"]}
+    assessment = {**assessed.model_dump(), "refs": ["d1"]}
+    result = _generic({**payload, "requirement_assessments": [assessment]}, refs, (), None, (slot,))
+    assert slot.covered(tuple(refs.values()), answer, result.requirement_assessments)
+    for rejected in (
+        {**assessment, "refs": ["d9"]},
+        {**assessment, "refs": ["d2"], "entailment": "does_not_support"},
+        {**assessment, "answer": "A different statement."},
+    ):
+        result = _generic({**payload, "requirement_assessments": [rejected]}, refs, (), None, (slot,))
+        assert not slot.covered(tuple(refs.values()), answer, result.requirement_assessments)
+    assert not slot.covered((unrelated,), answer)
+    assert not slot.grounded_binding((paraphrase,), answer.replace("FY2024", "FY2023"))
+    assert not slot.grounded_binding((paraphrase,), answer.replace("$4.2", "$5.2"))
+
+
+def test_change_can_bind_two_periods_but_cannot_borrow_an_uncited_value():
+    slot = _slot("change", "berth revenue", ("FY2023", "FY2024"))
+    earlier = _finding("old", "Docking charges brought in $5 million.", 2023)
+    later = _finding("new", "Docking charges brought in $4 million.", 2024)
+    answer = "Berth revenue went from $5 million in FY2023 to $4 million in FY2024."
+    refs = {"d1": earlier, "d2": later}
+    assessment = {"requirement_id": slot_id(slot), "entailment": "supports", "refs": ["d1", "d2"],
+                  "rationale": "The receipts from docking charges decreased across the two filing periods."}
+    payload = {"statement": answer, "disposition": "answered", "refs": ["d1", "d2"],
+               "requirement_assessments": [assessment]}
+    result = _generic(payload, refs, (), None, (slot,))
+    assert slot.covered((earlier, later), answer, result.requirement_assessments)
+
+    wrong_source = replace(earlier, evidence=tuple(
+        replace(part, source=replace(part.source, document_id="out-of-scope")) for part in earlier.evidence
+    ))
+    assert not slot.covered((wrong_source, later), answer, result.requirement_assessments)
+    result = _generic({**payload, "requirement_assessments": [{**assessment, "refs": ["d2"]}]},
+                      refs, (), None, (slot,))
+    assert not slot.covered((earlier, later), answer, result.requirement_assessments)
 
 
 def test_mixed_conclusion_keeps_the_supported_sentence():
@@ -189,7 +245,7 @@ def test_different_topics_and_silence_are_not_novelty():
         "2", "Pilot shortages constrain vessel calls at the coastal terminal.", 2024,
     )
     draft = ComparisonDraft.model_validate({
-        "risk": "Terminal constraint", "same_risk": "yes",
+        "risk": "Terminal constraint", "same_risk": "no",
         "assessments": [
             {"finding_index": 1, "relevance": "infrastructure", "entailment": "supports",
              "rationale": "Scoped judgment.", "infrastructure_connection": "Storage constraint."},
@@ -198,8 +254,8 @@ def test_different_topics_and_silence_are_not_novelty():
         ],
     })
     comparison = resolve_comparison(draft, [earlier, later], (2023, 2024))
-    assert comparison.outcome == "insufficient"
-    assert comparison.relationship == "unclear"
+    assert comparison.outcome == "possible_new_needs_review"
+    assert comparison.same_risk == "no"
     assert comparison.finding_ids == ("1", "2")
     silent = ComparisonDraft.model_validate({
         "risk": "Terminal constraint", "same_risk": "uncertain",
@@ -211,15 +267,29 @@ def test_different_topics_and_silence_are_not_novelty():
         ],
     })
     missed = resolve_comparison(silent, [earlier, later], (2023, 2024))
-    assert missed.outcome == "insufficient"
-    assert "possible_new" not in missed.outcome
+    assert missed.outcome == "possible_new_needs_review"
     rendered = render_comparisons((missed,))
-    assert "does not establish that a risk is new or absent" in rendered
+    assert "Whether it is new remains unresolved" in rendered
     assert "1" in missed.finding_ids and "2" in missed.finding_ids
-    same = _finding("3", "Pilot shortages constrain vessel calls during peak season.", 2023)
-    pairs = ranked_cross_year_pairs((same, later), (2023, 2024))
-    unrelated = ranked_cross_year_pairs((earlier, later), (2023, 2024))
-    assert pairs and not unrelated
+    same = _finding("3", "Too few harbor navigators limit ship arrivals.", 2023)
+    prior_match = draft.assessments[0].model_copy(update={
+        "rationale": "Harbor navigators are the pilots who guide vessels into port.",
+        "infrastructure_connection": "Too few pilots limit arrivals.",
+    })
+    matched = resolve_comparison(draft.model_copy(update={
+        "same_risk": "yes", "assessments": [prior_match, draft.assessments[1]],
+    }), [same, later], (2023, 2024))
+    assert matched.outcome == "comparable_both_years"
+
+    class MechanismVectors:
+        def embed_documents(self, texts):
+            return [(0.0, 1.0) if "Warehouse" in text else (1.0, 0.0) for text in texts]
+
+    candidates = (same, earlier, later)
+    assert ranked_cross_year_pairs(candidates, (2023, 2024)) == [(earlier, later), (same, later)]
+    assert ranked_cross_year_pairs(candidates, (2023, 2024), embedder=MechanismVectors()) == [
+        (same, later), (earlier, later),
+    ]
 
 
 def test_retrieval_queries_drop_a_query_already_contained_in_another():

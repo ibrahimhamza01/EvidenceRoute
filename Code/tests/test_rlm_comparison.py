@@ -79,11 +79,11 @@ def _assessment(index, relevance="infrastructure", entailment="supports"):
 
 @pytest.mark.parametrize(("assessments", "same_risk", "expected"), [
     ([_assessment(1), _assessment(2)], "yes", "comparable_both_years"),
-    ([_assessment(2)], "yes", "insufficient"),
-    ([_assessment(1, "other"), _assessment(2)], "uncertain", "insufficient"),
+    ([_assessment(2)], "yes", "possible_new_needs_review"),
+    ([_assessment(1, "other"), _assessment(2)], "uncertain", "possible_new_needs_review"),
     ([_assessment(1, entailment="contradicts"), _assessment(2)], "yes", "conflicting"),
     ([_assessment(1), _assessment(2, "other")], "no", "insufficient"),
-    ([_assessment(1), _assessment(2)], "uncertain", "insufficient"),
+    ([_assessment(1), _assessment(2)], "uncertain", "possible_new_needs_review"),
 ])
 def test_comparison_requires_relevant_support_and_handles_counterevidence(amd, assessments, same_risk, expected):
     data = {"risk": "Data-center capacity", "same_risk": same_risk, "assessments": assessments}
@@ -124,7 +124,7 @@ def test_water_risk_requires_separate_support_for_contextual_ai(corpus, category
     assert result.ai_specific_years == explicit and result.ai_contextual_years == contextual
     assert result.finding_ids == (("test-1", "test-2") if contextual else ("test-1",))
     answer = render_comparisons([result])
-    assert "Datacenter water supply" in answer and chunk.chunk_id in answer and "insufficient" in answer
+    assert "Datacenter water supply" in answer and chunk.chunk_id in answer and "Whether it is new remains unresolved" in answer
 
 
 def test_explicit_ai_supply_risk_uses_exact_span(corpus):
@@ -139,7 +139,7 @@ def test_explicit_ai_supply_risk_uses_exact_span(corpus):
     ]})
     result = resolve_comparison(draft, [finding], (2023, 2024))
     assert result.ai_specific_years == (2024,) and not result.ai_contextual_years
-    assert result.outcome == "insufficient"
+    assert result.outcome == "possible_new_needs_review"
 
 
 def _finish(item, used=()):
@@ -200,7 +200,7 @@ def test_root_combines_direct_and_inherited_spans_with_same_year_ai_context(corp
     assert len(trace.findings) == 1 and trace.findings[0].evidence == prior.evidence
     assert [f.evidence for f in trace.selected_inherited_findings] == [water.evidence, context.evidence]
     comparison = trace.comparisons[0]
-    assert comparison.outcome == "insufficient" and comparison.ai_contextual_years == (2024,)
+    assert comparison.outcome == "possible_new_needs_review" and comparison.ai_contextual_years == (2024,)
     assert comparison.assessments[1].context_finding_id == "child-1:finding-2"
     assert comparison.finding_ids == ("root:finding-1", "child-1:finding-1", "child-1:finding-2")
     assert trace.cited_chunk_ids == ("4815881d3fdefcf0a17e31d7", "4f9a71476fee75c3bb848dd2")
@@ -462,10 +462,10 @@ def test_possible_novelty_remains_unresolved_in_public_answer(amd, examples, mon
         "risk": "Capacity constraint", "same_risk": "uncertain",
         "assessments": [_assessment(1, "other"), _assessment(2)],
     }), amd, (2023, 2024))
-    assert comparison.outcome == "insufficient"
+    assert comparison.outcome == "possible_new_needs_review"
     result = SimpleNamespace(answer_status="incomplete", groups=[SimpleNamespace(ticker="AMD", admitted=True)])
     answer = demo["_scope_answer"](result, (comparison,), render_comparisons([comparison]))
-    assert "does not establish that a risk is new or absent" in answer
+    assert "Whether it is new remains unresolved" in answer
     assert "Supported novelty. The validated comparisons establish no novelty conclusion." in answer
     assert "Admitted companies with unresolved assessments. AMD" in answer
 

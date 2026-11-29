@@ -198,7 +198,7 @@ def test_native_capture_is_reserved_and_independent_records_survive(corpus, term
         assert result.usage.provider_attempts == 8 and result.usage.reported_tokens == 8 * 550
     else:
         assert result.execution_status == "finished"
-        assert {item.outcome for item in result.acknowledged_child_comparisons} == {"insufficient"}
+        assert {item.outcome for item in result.acknowledged_child_comparisons} == {"possible_new_needs_review"}
         assert all(item.relationship == "unclear" for item in result.acknowledged_child_comparisons)
         assert all(item["disagreement_unresolved"] for item in verification_report(
             create_checkpoint(corpus, result))["conclusions"])
@@ -261,9 +261,9 @@ def test_explicit_reinvestigation_keeps_old_reviews_and_checks_new_conclusions(c
 
 @pytest.mark.parametrize(("relationship", "earlier", "expected_relationship", "outcome"), [
     ("more_specific", "supports", "more_specific", "comparable_both_years"),
-    ("different", "supports", "different", "insufficient"),
+    ("different", "supports", "different", "possible_new_needs_review"),
     ("conflicting", "contradicts", "conflicting", "conflicting"),
-    ("conflicting", "nonmention", "unclear", "insufficient"),
+    ("conflicting", "nonmention", "unclear", "possible_new_needs_review"),
 ])
 def test_comparison_separates_passage_support_relationship_and_ai_connection(
     corpus, monkeypatch, relationship, earlier, expected_relationship, outcome,
@@ -397,7 +397,7 @@ def test_capture_replays_exact_amd_evidence(corpus, monkeypatch, case):
         item, = result.acknowledged_child_comparisons
         assert item.ai_specific_years == ()
         assert item.evidence_years == ((2024,) if case == "later_only" else (2023, 2024))
-        assert item.outcome == ("insufficient" if case == "later_only" else "comparable_both_years")
+        assert item.outcome == ("possible_new_needs_review" if case == "later_only" else "comparable_both_years")
         assert all(finding.uncertainty for finding in result.acknowledged_child_findings)
 
 

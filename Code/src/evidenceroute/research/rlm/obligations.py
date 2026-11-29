@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import hashlib
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 from evidenceroute.research.rlm.coverage import SectionTarget
 from evidenceroute.research.rlm.discovery import _MEASURE_QUALIFIERS, _SECTION_ALIASES
 from evidenceroute.research.rlm.environment import CorpusEnvironment
-from evidenceroute.research.rlm.findings import Finding, _CAUSAL, finding_signature, quantities
+from evidenceroute.research.rlm.findings import BoundRequirementAssessment, Finding, _CAUSAL, finding_signature, quantities
 from evidenceroute.research.rlm.planning import InformationRequirement, ResearchPlan
 from evidenceroute.research.rlm.synthesis import SourceOperand, distinct_operand_support
 from evidenceroute.research.rlm.tools import EvidenceRef
@@ -310,27 +311,61 @@ class InformationSlot:
         return (int(direct), attached, period_count, overlap)
 
     def in_scope(self, finding: Finding) -> bool:
-        first = finding.evidence[0].source
-        return (SectionTarget(first.document_id, first.section_id) in self.locations
-                and (self.source is None or self.source.period_text is None
-                     or any(text_has_period(self.source.period_text, item.quote) for item in finding.evidence)))
+        return bool(finding.evidence) and all(
+            SectionTarget(part.source.document_id, part.source.section_id) in self.locations
+            and (self.source is None or (
+                part.source.ticker == self.source.ticker and part.source.fiscal_year == self.source.filing_year
+                and self.source.section_id in (None, part.source.section_id)
+            ))
+            for part in finding.evidence
+        ) and (self.source is None or self.source.period_text is None
+               or any(text_has_period(self.source.period_text, part.quote) for part in finding.evidence))
 
-    def grounded(self, finding: Finding, *, analyzed_only: bool = True) -> bool:
-        """Scope, period and literal-quantity checks. They do not decide semantic entailment."""
-        if not self.in_scope(finding) or (analyzed_only and (finding.analysis_status != "analyzed" or finding.conflict)):
+    def grounded(self, finding: Finding) -> bool:
+        return self.grounded_binding((finding,))
+
+    def grounded_binding(self, findings: tuple[Finding, ...], answer: str | None = None) -> bool:
+        """Check scope, reporting periods and quantities for an explicit evidence binding."""
+        if not findings or any(not self.in_scope(f) or f.analysis_status != "analyzed" or f.conflict
+                               or any(not part.span_id for part in f.evidence) for f in findings):
             return False
         item = self.requirement
-        evidence = " ".join(part.quote for part in finding.evidence)
-        if item.periods and not all(
-            _period_in(period, evidence, reporting_only=item.kind == "value")
-            or _filing_reports(period, finding.evidence[0].source.fiscal_year)
-            for period in item.periods
-        ):
+        passages = [(text, finding.evidence[0].source.fiscal_year)
+                    for finding in findings for text in self.passages(finding)]
+        if not all(any(
+            _period_in(period, text, reporting_only=item.kind == "value")
+            or ((item.kind == "change" or not _EXPLICIT_YEAR.search(text)) and _filing_reports(period, year))
+            for text, year in passages
+        ) for period in item.periods):
             return False
-        if item.kind in {"value", "change"} and not quantities(
-            " ".join(part.quote for part in finding.evidence), include_counts=True,
-        ):
+        if answer is not None and self.source and not text_has_period(self.source.period_text, answer):
             return False
+        quantitative = item.kind in {"value", "change"}
+        if answer is None and not quantitative:
+            return True
+        if answer is not None:
+            years = {str(year) for _, year in passages} | set(_EXPLICIT_YEAR.findall(" ".join(text for text, _ in passages)))
+            if set(_EXPLICIT_YEAR.findall(answer)) - years:
+                return False
+        evidence_values = set().union(*(quantities(text, include_counts=True) for text, _ in passages))
+        if answer is None:
+            return bool(evidence_values)
+        values = quantities(answer, include_counts=True)
+        if not values <= evidence_values:
+            return False
+        if quantitative and (not values or not all(_period_in(period, answer) for period in item.periods)):
+            return False
+        if item.kind == "change" and len(item.periods) > 1:
+            pairs = []
+            for text, year in passages:
+                if not all(_period_in(period, text) or _filing_reports(period, year) for period in item.periods):
+                    continue
+                for unit in ("currency", "count"):
+                    levels = {value for value in quantities(text, include_counts=True) if value[0] == unit}
+                    if len(levels) == 2:
+                        pairs.append(levels)
+            if pairs and not any(pair <= values for pair in pairs):
+                return False
         return True
 
     def responsive_clauses(self, text: str, *, require_change: bool = False) -> tuple[str, ...]:
@@ -365,15 +400,9 @@ class InformationSlot:
             previous = clause
         return tuple(direct)
 
-    def support(self, finding: Finding, *, analyzed_only: bool = True, claim: bool = True) -> tuple[str, ...]:
-        first = finding.evidence[0].source
-        if (SectionTarget(first.document_id, first.section_id) not in self.locations
-                or (analyzed_only and (finding.analysis_status != "analyzed" or finding.conflict))
-                or self.source and self.source.period_text
-                and not any(text_has_period(self.source.period_text, item.quote) for item in finding.evidence)):
-            return ()
-        # Reporting periods may be supplied by canonical filing metadata. Join
-        # only adjoining spans in the same chunk to handle a split antecedent.
+    @staticmethod
+    def passages(finding: Finding) -> tuple[str, ...]:
+        """Include adjacent spans from one chunk for split periods and quantities."""
         passages = []
         previous = None
         for item in sorted(finding.evidence, key=lambda item: (
@@ -385,53 +414,37 @@ class InformationSlot:
                 if 0 <= gap <= 8:
                     passages.append(previous.quote + " " + item.quote)
             previous = item
-        # Lexical overlap ranks retrieval. It does not decide that a finding is unresponsive.
-        return tuple(text for text in passages if self.rank(text, first.fiscal_year)[0]
-                     and (not claim or self.rank(finding.claim, first.fiscal_year)[0]))
+        return tuple(passages)
+
+    def support(self, finding: Finding) -> bool:
+        ident = slot_id(self)
+        assessments = [item for item in finding.requirement_assessments if item.requirement_id == ident]
+        return (len(assessments) == 1 and assessments[0].entailment == "supports"
+                and bool(assessments[0].rationale.strip()) and self.grounded_binding((finding,), finding.claim))
 
     def evidence_periods(self, findings: tuple[Finding, ...]) -> set[str]:
-        return {period for finding in findings for text in self.support(finding) for period in self.requirement.periods
+        """Use local ranking signals to prioritize retrieval of missing periods."""
+        return {period for finding in findings if self.in_scope(finding) and finding.analysis_status == "analyzed"
+                for text in self.passages(finding) if self.rank(text, finding.evidence[0].source.fiscal_year)[0]
+                for period in self.requirement.periods
                 if _period_in(period, text, reporting_only=self.requirement.kind == "value")
                 or _filing_reports(period, finding.evidence[0].source.fiscal_year)}
 
     def covered(self, findings: tuple[Finding, ...], answer: str | None = None,
-                requirement_ids: tuple[str, ...] = ()) -> bool:
-        """Provenance, period and literal-quantity coverage. A paraphrase is not a rejection."""
-        # A quantity, or a requirement id the model attached, is not support.
-        # The excerpt has to answer the requirement. ``requirement_ids`` is ignored on purpose.
-        del requirement_ids
-        linked = tuple(finding for finding in findings if self.support(finding, claim=False))
-        if not linked:
-            return False
-        item = self.requirement
+                assessments: Sequence[BoundRequirementAssessment] = ()) -> bool:
         if answer is None:
-            return True
-        if self.source and self.source.period_text and not text_has_period(self.source.period_text, answer):
+            return any(self.support(finding) for finding in findings)
+        matches = [item for item in assessments if item.requirement_id == slot_id(self)]
+        if len(matches) != 1 or matches[0].entailment != "supports" or not matches[0].rationale.strip():
             return False
-        if item.kind not in {"value", "change"}:
-            return True
-        evidence = " ".join(part.quote for finding in linked for part in finding.evidence)
-        values = quantities(answer, include_counts=True)
-        evidence_values = quantities(evidence, include_counts=True)
-        if not values & evidence_values:
+        assessment = matches[0]
+        component = assessment.answer or answer
+        if component not in answer:
             return False
-        if item.kind == "change" and len(item.periods) > 1:
-            # If an exact comparison gives both levels, require those levels
-            # in the answer. A rate alone can support a comparison when the
-            # excerpts provide no pair of levels.
-            pairs = []
-            for finding in linked:
-                text = " ".join(part.quote for part in finding.evidence)
-                year = finding.evidence[0].source.fiscal_year
-                if not all(_period_in(period, text) or _filing_reports(period, year) for period in item.periods):
-                    continue
-                for unit in ("currency", "count"):
-                    level = {value for value in quantities(text, include_counts=True) if value[0] == unit}
-                    if len(level) == 2:
-                        pairs.append(level)
-            if pairs and not any(pair <= values for pair in pairs):
-                return False
-        return True
+        ids = assessment.finding_ids
+        bound = {finding.finding_id: finding for finding in findings}
+        return (len(ids) == len(set(ids)) and all(fid in bound for fid in ids)
+                and self.grounded_binding(tuple(bound[fid] for fid in ids), component))
 
 
 @dataclass(frozen=True)
@@ -569,8 +582,10 @@ class ObligationLedger:
         for finding in sorted(self.findings.values(), key=lambda f: (f.analysis_status != "analyzed", bool(f.uncertainty))):
             key = (finding_signature(finding), tuple(item.operand for item in self.obligations if item.accepts(finding)),
                    tuple(max((slot.rank(text, finding.evidence[0].source.fiscal_year)
-                              for text in slot.support(finding, analyzed_only=False)), default=(0, 0, 0, 0))
+                              for text in slot.passages(finding) if slot.in_scope(finding)), default=(0, 0, 0, 0))
                          for slot in self.information),
+                   tuple((assessment.requirement_id, assessment.entailment)
+                         for assessment in finding.requirement_assessments),
                    frozenset(quantities(" ".join(e.quote for e in finding.evidence))))
             unique.setdefault(key, finding)
         return tuple(unique.values())
@@ -586,11 +601,11 @@ class ObligationLedger:
             selected = tuple(fid for fid in offered if fid in self.selected)
             answered = any(slot.covered(
                 tuple(self.findings[binding.finding_id] for binding in conclusion.bindings),
-                conclusion.statement, getattr(conclusion, "requirement_ids", ()),
+                conclusion.statement, conclusion.requirement_assessments,
             ) for conclusion in conclusions if conclusion.disposition != "insufficient_evidence")
             gap = (None if answered else "unavailable_source" if not slot.locations
                    else "no_responsive_evidence" if not in_scope
-                   else "semantic_match_unresolved" if not validated
+                   else "semantic_match_unresolved" if not validated or selected
                    else "not_delivered_to_synthesis" if not offered
                    else "not_addressed_in_answer")
             rows.append(InformationProgress(slot, validated, offered, selected, gap))

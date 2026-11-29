@@ -602,7 +602,8 @@ def execute_corpus_research(
                 used[counter] += getattr(synthesis_usage, counter)
         else:
             synthesis = SynthesisRecord(stop_reason="synthesis_not_admitted",
-                                        information=ledger.information_progress() if ledger.information else None)
+                                        information=ledger.information_progress() if ledger.information else None,
+                                        assessed_information=bool(ledger.information))
     groups = tuple(CorpusGroupOutcome(ticker, scheduled.get(ticker), outcomes.get(ticker),
                                      pending.get(ticker, stop if scheduled.get(ticker, 0) > len(batches) else None))
                    for ticker in plan.requested_companies)

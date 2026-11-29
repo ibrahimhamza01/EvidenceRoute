@@ -36,6 +36,7 @@ from evidenceroute.research.rlm.findings import (
 )
 from evidenceroute.research.rlm.synthesis import Conclusion, SourceOperand, render_conclusion, resolve_conclusions
 from evidenceroute.research.rlm.planning import ResearchPlan
+from evidenceroute.research.rlm.retrieval_runtime import passage_embedder
 from evidenceroute.research.rlm.scoped import ScopedCorpus
 from evidenceroute.research.rlm.spans import passage_spans
 from evidenceroute.research.rlm.tools import (
@@ -917,15 +918,18 @@ class RecursiveSession:
         refs = tuple(dict.fromkeys(item.source for _, fid in offered for item in self.prior_findings[fid].evidence))
         return DispatchResult(validated, content, refs), tuple(offered)
 
-    def _requirement_ids(self, draft: SpanFindingDraft, finding: Finding) -> tuple[str, ...]:
+    def _requirement_assessments(self, draft: SpanFindingDraft, finding: Finding):
         ledger = self.runner._ledger
-        requested = getattr(draft, "requirement_ids", ())
-        if ledger is None or not requested:
+        if ledger is None:
             return ()
-        known = {slot_id(slot): slot for slot in ledger.information}
-        return tuple(dict.fromkeys(
-            ident for ident in requested if ident in known and known[ident].support(finding, claim=False)
-        ))
+        slots = {slot_id(slot): slot for slot in ledger.information}
+        return tuple(
+            item for item in draft.requirement_assessments
+            if (slot := slots.get(item.requirement_id)) is not None
+            and sum(row.requirement_id == item.requirement_id for row in draft.requirement_assessments) == 1
+            and slot.in_scope(finding) and item.rationale.strip()
+            and (item.entailment != "supports" or slot.grounded_binding((finding,), finding.claim))
+        )
 
     def submit_findings(
         self, arguments: dict, coverage: CoverageReport, deadline: float, *, batch_share: int | None,
@@ -956,12 +960,15 @@ class RecursiveSession:
                 draft = SpanFindingDraft.model_validate(raw)
                 staged: dict[FindingKey, Finding] = {}
                 finding = self._stage_finding(draft, coverage, (), staged, path, index, resolved_sources=resolved_sources)
-                accepted_ids = self._requirement_ids(draft, finding)
-                if accepted_ids:
-                    finding = replace(finding, requirement_ids=accepted_ids)
-                    for key, item in staged.items():
-                        if item.finding_id == finding.finding_id:
-                            staged[key] = finding
+                assessments = self._requirement_assessments(draft, finding)
+                if assessments:
+                    assessed_ids = {item.requirement_id for item in assessments}
+                    retained = tuple(item for item in finding.requirement_assessments
+                                     if item.requirement_id not in assessed_ids)
+                    finding = replace(finding, requirement_assessments=retained + assessments)
+                    key = (finding.claim, frozenset(finding.evidence), finding.analysis_status,
+                           finding.uncertainty, finding.conflict)
+                    staged[key] = finding
                 if self.runner.clock() >= deadline:
                     raise FindingValidationError(path, "limit", "deadline", "Finding validation deadline reached.")
             except ValidationError as exc:
@@ -1185,7 +1192,7 @@ class RecursiveSession:
             years = self.runner.comparison_scan.years
             groups = [tuple(by_id[fid] for fid in item.finding_ids) for item in child.comparisons
                       if item.both_years_contributed and set(item.finding_ids).issubset(by_id)]
-            groups += ranked_cross_year_pairs(retained, years)
+            groups += ranked_cross_year_pairs(retained, years, embedder=passage_embedder(self.runner.corpus))
             # Even without shared lexical words, represent both years when a pair fits.
             groups += [(left, right) for left in retained for right in retained
                        if (left.evidence[0].source.fiscal_year, right.evidence[0].source.fiscal_year) == years]
@@ -1564,7 +1571,7 @@ class RecursiveSession:
         if self.runner._ledger is not None:
             signature = finding_signature(finding)
             for previous in (*self.retained_findings.values(), *staged.values()):
-                if finding_signature(previous) != signature:
+                if finding_signature(previous) != signature or getattr(draft, "requirement_assessments", ()):
                     continue
                 if (previous.analysis_status == "analyzed" or finding.analysis_status != "analyzed") and (
                     set(item.quote for item in finding.evidence) <= set(item.quote for item in previous.evidence)

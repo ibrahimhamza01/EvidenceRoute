@@ -334,7 +334,7 @@ def _validate_results(run: CheckpointRun, plan: ResearchPlan, canonical: _Canoni
 
 
 def _validate_coordinated(run, plan, canonical, known: dict[str, Finding]) -> None:
-    from evidenceroute.research.rlm.obligations import ObligationLedger, compile_information, compile_obligations, required_for_answer
+    from evidenceroute.research.rlm.obligations import ObligationLedger, compile_information, compile_obligations, required_for_answer, slot_id
 
     record = run.synthesis
     scope = set(plan.resolved_targets)
@@ -374,21 +374,48 @@ def _validate_coordinated(run, plan, canonical, known: dict[str, Finding]) -> No
                                 required if conclusion.disposition == "answered" else (), tuple(scope))
         except ValueError as exc:
             raise CheckpointError(f"Invalid coordinated conclusion: {exc}") from exc
+    _require(not record.assessed_information or record.information is not None,
+             "Checkpoint omits assessed information progress.")
     if record.information is not None:
         obligations = tuple(row.obligation for row in run.obligations)
         information = compile_information(plan, obligations)
         ledger = ObligationLedger(obligations, findings=known, synthesis_acknowledged=acknowledged,
                                   selected=selected, information=information)
         expected = ledger.information_progress(record.conclusions)
-        _require(len(expected) == len(record.information) and all(
-            a.slot == b.slot and a.gap == b.gap and set(a.validated_findings) == set(b.validated_findings)
-            and set(a.synthesis_acknowledged) == set(b.synthesis_acknowledged)
-            and set(a.selected_findings) == set(b.selected_findings) for a, b in zip(expected, record.information)
-        ), "Checkpoint information progress disagrees with accepted evidence.")
-        _require(all(
-            slot.covered(tuple(known[b.finding_id] for b in conclusion.bindings), conclusion.statement)
-            for conclusion in record.conclusions if conclusion.disposition == "answered" for slot in information
-        ), "Checkpoint whole answer omits an information requirement.")
+        _require(tuple(row.slot for row in record.information) == information,
+                 "Checkpoint information requirements differ from its canonical plan.")
+        if record.assessed_information:
+            _require(all(
+                a.gap == b.gap and set(a.validated_findings) == set(b.validated_findings)
+                and set(a.synthesis_acknowledged) == set(b.synthesis_acknowledged)
+                and set(a.selected_findings) == set(b.selected_findings) for a, b in zip(expected, record.information)
+            ), "Checkpoint information progress disagrees with accepted evidence.")
+        else:
+            # Legacy rows recorded lexical coverage. Publication recomputes their gaps.
+            _require(all(
+                set(row.validated_findings).issubset(known)
+                and set(row.synthesis_acknowledged) == set(row.validated_findings) & acknowledged
+                and set(row.selected_findings) == set(row.synthesis_acknowledged) & selected
+                and all(row.slot.in_scope(known[fid]) for fid in row.validated_findings)
+                for row in record.information
+            ), "Checkpoint information rows cite evidence outside their source or packet.")
+        slots = {slot_id(slot): slot for slot in information}
+        for conclusion in record.conclusions:
+            bound = {binding.finding_id: known[binding.finding_id] for binding in conclusion.bindings}
+            assessments = conclusion.requirement_assessments
+            _require(len({item.requirement_id for item in assessments}) == len(assessments),
+                     "Checkpoint has duplicate requirement assessments.")
+            for item in assessments:
+                slot = slots.get(item.requirement_id)
+                _require(slot is not None and item.rationale.strip() and len(set(item.finding_ids)) == len(item.finding_ids)
+                         and all(fid in bound and slot.in_scope(bound[fid]) for fid in item.finding_ids)
+                         and (item.answer is None or item.answer in conclusion.statement)
+                         and (item.entailment != "supports" or slot.covered(
+                             tuple(bound.values()), conclusion.statement, assessments
+                         )), "Checkpoint requirement assessment lacks its cited evidence.")
+            if record.assessed_information and information and conclusion.disposition == "answered":
+                _require(any(item.entailment == "supports" for item in assessments),
+                         "Checkpoint whole answer lacks a supported requirement assessment.")
         for conclusion in record.conclusions:
             if conclusion.disposition != "insufficient_evidence":
                 quotes = tuple(item.quote for binding in conclusion.bindings for item in known[binding.finding_id].evidence)

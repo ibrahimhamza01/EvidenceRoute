@@ -216,12 +216,28 @@ class FindingDraft(StrictInput):
     conflict: str | None = Field(default=None, max_length=400)
 
 
+class RequirementAssessment(StrictInput):
+    requirement_id: str = Field(pattern=r"^r[0-9a-f]{10}$")
+    entailment: Literal["supports", "does_not_support", "uncertain"]
+    rationale: str = Field(min_length=1, max_length=250)
+
+
+class BoundRequirementAssessment(RequirementAssessment):
+    finding_ids: tuple[Identifier, ...] = Field(min_length=1, max_length=8)
+    answer: str | None = Field(default=None, min_length=1, max_length=1200)
+
+
 class SpanFindingDraft(FindingDraft):
     evidence: list[SpanEvidenceDraft] = Field(min_length=1, max_length=3,
         description="Select directly acknowledged spans in one document and section.")
     requirement_ids: list[str] = Field(
         default_factory=list, max_length=8,
-        description="Information requirement ids this finding supports. Omit an id you cannot ground.",
+        description="Legacy field. Use requirement_assessments for semantic support.",
+    )
+
+    requirement_assessments: list[RequirementAssessment] = Field(
+        default_factory=list, max_length=8,
+        description="Assess whether the exact spans in this finding support its claim as an answer to each named requirement.",
     )
 
 
@@ -282,7 +298,7 @@ _FINDING_FIELDS = frozenset({
     "same_risk", "relevance", "entailment", "rationale", "infrastructure_connection", "ai_specificity",
     "ai_specific_connection",
     "conclusions", "statement", "qualification", "disposition", "bindings", "refs", "relationship", "risk_category",
-    "ticker", "filing_year", "section_id", "period_text", "sufficiency", "requirement_ids",
+    "ticker", "filing_year", "section_id", "period_text", "sufficiency", "requirement_ids", "requirement_assessments", "requirement_id",
 })
 
 
@@ -329,6 +345,7 @@ class Finding:
     uncertainty: str | None
     conflict: str | None
     requirement_ids: tuple[str, ...] = ()
+    requirement_assessments: tuple[RequirementAssessment, ...] = ()
 
 
 def finding_signature(finding: Finding) -> tuple:
