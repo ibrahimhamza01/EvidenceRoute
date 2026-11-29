@@ -1,4 +1,4 @@
-# Evaluation utilities and benchmark (Issues #10 and #18)
+# Evaluation utilities, benchmark and strategy evaluation (Issues #10, #18 and #25)
 
 [Quick start](../README.md) · [Documentation index](../../README.md#documentation)
 
@@ -92,6 +92,80 @@ Quotes are the remapper's source of truth. For rows marked `mapped` or `section_
 - **Full coverage@K**: whether every required group is found. Average these booleans to report the share of questions with complete retrieved evidence.
 
 Answer evaluation also needs factual correctness, completeness, evidence support and citation validity. Track correct abstentions on unanswerable questions, false answers on unanswerable questions, and incorrect abstentions on answerable questions separately. Routing reports should include accuracy, macro F1, per-class precision/recall and confusion matrices; a correct scope label does not establish the best strategy for cost or answer quality.
+
+## End-to-end strategy evaluation (Issue #25)
+
+Status: the scoring pipeline is in place and tested with synthetic outputs. Standard RAG, Agentic RAG (#15), RLM (#16) and the routed system (#24) are not on `main` yet, so no live results exist and the tables below this section are still to be produced.
+
+### Pipeline
+
+```
+strategy run -> adapter -> StrategyRecord (records.jsonl) -> judge (judgments.jsonl) -> score_strategies.py -> summary.{json,md}
+```
+
+| File | Purpose |
+| --- | --- |
+| `evaluation/strategy_records.py` | `StrategyRecord`: one system's output for one question, stored as JSON Lines |
+| `evaluation/strategy_adapters.py` | Converts Standard RAG, Agentic RAG and RLM output into records; rule-based abstention flag |
+| `evaluation/judge.py` | Fixed judge prompts, cached judgments, Cohen's kappa against human grades, offline `MockJudge` |
+| `evaluation/strategy_scoring.py` | Per-question scores, summaries by split, system and scope, routing gap, coverage checks |
+| `evaluation/companies.py` | Company aliases for the 25 filers |
+| `evaluation/resources/corpus_wide_answer_sets.csv` | Qualifying and distractor companies per answerable corpus-wide question (draft, needs review) |
+| `scripts/make_mock_strategy_outputs.py` | Synthetic records for testing only; never report them as results |
+| `scripts/judge_strategies.py` | Judges records not yet in the cache (`--judge mock` offline; `--judge claude` after #15 is merged) |
+| `scripts/score_strategies.py` | Scores cached records and judgments; makes no API calls |
+
+Records store no question labels. The scorer joins split, scope, answerability and gold evidence from `data/benchmark/`, so a record cannot carry a stale label. Records are unique per `(run_id, system, question_id)`.
+
+### Systems
+
+`rag`, `agentic` and `rlm` are forced strategies. `routed_predicted` uses the router's scope; `routed_oracle` uses the true scope with the same strategy mapping. Routed records carry the router label, confidence, chosen strategy and fallback reason. The scorer reports whether every system answered the same questions with a single retrieval configuration.
+
+### Metrics
+
+| Group | Metric | Definition |
+| --- | --- | --- |
+| Evidence | `cited_recall`, `cited_full_coverage` | Recall and full coverage over the chunks the answer cites (order ignored); comparable across strategies |
+| Evidence | `retrieved_recall_at_{5,10}`, `mrr_at_10` | Only for strategies with one ranked list (Standard RAG); reported as n/a for multi-step strategies rather than imposing a ranking |
+| Evidence | `retrieved_recall_all`, `retrieved_full_coverage_all` | Over every chunk a strategy retrieved or assessed |
+| Citations | `citation_validity` | Share of cited chunk IDs that exist in `chunks.parquet` |
+| Citations | `citation_gold_rate` | Share of cited chunks that are gold supporting chunks (a lower bound on support) |
+| Citations | `citation_support` | Share of valid cited chunks the judge says support a claim in the answer |
+| Answer | `correctness_score` | Judge label against `expected_answer`: correct 1, partially correct 0.5, incorrect 0 |
+| Answer | `completeness` | Corpus-wide answerable questions: share of qualifying companies the answer claims; `distractors_claimed` counts listed non-qualifying companies |
+| Abstention | `correct_abstention`, `false_abstention` | Abstention rate on unanswerable and on answerable questions |
+| Cost | latency, LLM calls, tokens | Mean and median per question; `usage_complete_rate` shows how often a strategy reported full token usage |
+
+All evidence metrics call `evaluation/metrics.py`. Gold evidence uses rows with `mapping_status=mapped` and `quote_verified=true` for answerable questions whose `gold_evidence_status` is `complete` (59 questions). Unanswerable questions count only for abstention and correctness.
+
+Completeness uses the judge's `companies_claimed`. Without judge output it falls back to companies named in the answer, which is an upper bound because an answer can name a company to exclude it. The `tickers` column is not used as the qualifying set: for several corpus-wide questions it also lists contrast companies (for example Pfizer in q055, Visa in q059, Goldman Sachs in q061).
+
+### Validity rules
+
+- Runners record any metadata filters they pass to a strategy in `runner_filters`. A corpus-wide record with ticker or fiscal-year filters is reported as a validity violation.
+- Tune on `dev` only; report `heldout` separately (the scorer always splits by `eval_split`).
+- Raw strategy traces stay out of Git; records, judgments and summaries are small enough to commit.
+
+### Judge
+
+Claude Sonnet 4.6 is the intended judge. Prompts are `ANSWER_PROMPT` and `CITATION_PROMPT` in `evaluation/judge.py` (version `v1`); every judgment stores the prompt version and the SHA-256 of the exact prompt text. Agreement with a human-graded sample is read from a CSV with columns `run_id, system, question_id, correctness` and reported as exact agreement and Cohen's kappa.
+
+### Commands (offline dry run)
+
+```bash
+export PYTHONPATH=Code/src
+python Code/scripts/make_mock_strategy_outputs.py --output /tmp/er_mock/records.jsonl
+python Code/scripts/judge_strategies.py --judge mock --records /tmp/er_mock/records.jsonl --cache /tmp/er_mock/judgments.jsonl
+python Code/scripts/score_strategies.py --records /tmp/er_mock/records.jsonl --judgments /tmp/er_mock/judgments.jsonl --output-dir /tmp/er_mock/out
+python -m pytest Code/tests/test_strategy_evaluation.py
+```
+
+### Known limitations of the strategy outputs (as of the open #15 and #16 branches)
+
+- Standard RAG and Agentic RAG replace an answer with the abstention message when a citation ID is invalid (`unsupported`). Those cases count as abstentions with status `unsupported`, so false abstention partly reflects citation failures; report both.
+- Standard RAG keeps only citations that were retrieved, so its `citation_validity` is 1 by construction.
+- RLM reports a combined token count without an input/output split.
+- The RLM branch has no reranker; until it does, the shared configuration is hybrid retrieval without reranking.
 
 ## Current limitations
 
