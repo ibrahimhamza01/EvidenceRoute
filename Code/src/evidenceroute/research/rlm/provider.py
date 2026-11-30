@@ -1,0 +1,291 @@
+"""One JSON completion per research stage, with a Bedrock transport and a fake one."""
+
+from __future__ import annotations
+
+import json
+import re
+from time import perf_counter
+from typing import Any, Protocol
+
+from evidenceroute.research.rlm.limits import Budget
+
+
+class ProviderTransportError(RuntimeError):
+    """A model call failed before a usable response was accepted."""
+
+    def __init__(self, code: str, *, retryable: bool = False):
+        super().__init__(code)
+        self.code = code
+        self.retryable = retryable
+
+
+class Transport(Protocol):
+    def send(self, payload: dict, *, timeout_seconds: float) -> dict: ...
+
+
+def text_response(
+    text: str,
+    *,
+    stop: str = "end_turn",
+    input_tokens: int = 10,
+    output_tokens: int = 5,
+    model: str = "fake-claude",
+) -> dict:
+    """Bedrock-shaped response for offline tests."""
+
+    return {
+        "model": model,
+        "stopReason": stop,
+        "output": {"message": {"role": "assistant", "content": [{"text": text}]}},
+        "usage": {"inputTokens": input_tokens, "outputTokens": output_tokens},
+    }
+
+
+class ScriptedTransport:
+    """Replay canned responses. Raises ``ProviderTransportError`` when the script is empty."""
+
+    def __init__(self, items: list, on_send=None):
+        self.items = list(items)
+        self.payloads: list[dict] = []
+        self.on_send = on_send
+
+    def send(self, payload: dict, *, timeout_seconds: float) -> dict:
+        self.payloads.append(payload)
+        if self.on_send is not None:
+            self.on_send(payload)
+        if not self.items:
+            raise ProviderTransportError("script_exhausted")
+        item = self.items.pop(0)
+        if isinstance(item, ProviderTransportError):
+            raise item
+        if isinstance(item, Exception):
+            raise ProviderTransportError("provider_failed") from item
+        if isinstance(item, tuple):
+            text = item[0]
+            stop = item[1] if len(item) > 1 else "end_turn"
+            incoming = item[2] if len(item) > 2 else 10
+            outgoing = item[3] if len(item) > 3 else 5
+            return text_response(text, stop=stop, input_tokens=incoming, output_tokens=outgoing)
+        if isinstance(item, str):
+            return text_response(item)
+        if isinstance(item, dict) and "stopReason" in item:
+            return item
+        return text_response(json.dumps(item))
+
+
+def _payload(model_name: str, system: str, user: str, max_output_tokens: int) -> dict:
+    return {
+        "modelId": model_name,
+        "system": [{"text": system}],
+        "messages": [{"role": "user", "content": [{"text": user}]}],
+        "inferenceConfig": {"maxTokens": max_output_tokens, "temperature": 0},
+    }
+
+
+def _message_text(response: dict) -> tuple[str, str]:
+    output = response.get("output") if isinstance(response, dict) else None
+    message = output.get("message") if isinstance(output, dict) else None
+    content = message.get("content") if isinstance(message, dict) else None
+    parts: list[str] = []
+    if isinstance(content, list):
+        for block in content:
+            if isinstance(block, dict) and isinstance(block.get("text"), str):
+                parts.append(block["text"])
+    stop = response.get("stopReason") if isinstance(response, dict) else None
+    return "".join(parts), stop if isinstance(stop, str) else "end_turn"
+
+
+def _usage(response: dict, system: str, user: str, text: str) -> tuple[int, int, bool]:
+    usage = response.get("usage") if isinstance(response, dict) else None
+    if isinstance(usage, dict):
+        incoming = usage.get("inputTokens", usage.get("input_tokens"))
+        outgoing = usage.get("outputTokens", usage.get("output_tokens"))
+        if isinstance(incoming, int) and isinstance(outgoing, int) and incoming >= 0 and outgoing >= 0:
+            return incoming, outgoing, False
+    return max(1, (len(system) + len(user)) // 4), max(1, len(text) // 4), True
+
+
+def parse_json_object(text: str) -> dict:
+    """Parse one JSON object, ignoring a surrounding fence or a short preamble."""
+
+    cleaned = text.strip()
+    cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
+    cleaned = re.sub(r"\s*```$", "", cleaned)
+    try:
+        value = json.loads(cleaned)
+    except json.JSONDecodeError:
+        start = cleaned.find("{")
+        end = cleaned.rfind("}")
+        if start < 0 or end <= start:
+            raise ValueError("model output is not a JSON object")
+        try:
+            value = json.loads(cleaned[start:end + 1])
+        except json.JSONDecodeError as exc:
+            raise ValueError("model output is not a JSON object") from exc
+    if not isinstance(value, dict):
+        raise ValueError("model output is not a JSON object")
+    return value
+
+
+class JsonClient:
+    """Call the transport and accept only one JSON object."""
+
+    def __init__(self, transport: Transport, model_name: str):
+        self.transport = transport
+        self.model_name = model_name
+
+    def complete_json(
+        self,
+        *,
+        stage: str,
+        system: str,
+        user: str,
+        budget: Budget,
+        trace: list[dict],
+        task_id: str | None,
+        max_output_tokens: int,
+    ) -> dict | None:
+        retries_left = budget.limits.max_retries
+        current_user = user
+        while True:
+            budget.begin_provider_attempt()
+            started = perf_counter()
+            try:
+                response = self.transport.send(
+                    _payload(self.model_name, system, current_user, max_output_tokens),
+                    timeout_seconds=budget.limits.request_timeout_seconds,
+                )
+            except ProviderTransportError as exc:
+                trace.append({
+                    "event": "provider",
+                    "stage": stage,
+                    "task_id": task_id,
+                    "accepted": False,
+                    "error": exc.code,
+                    "retryable": exc.retryable,
+                    "latency_seconds": round(perf_counter() - started, 6),
+                })
+                if exc.retryable and retries_left > 0:
+                    retries_left -= 1
+                    continue
+                budget.errors.append(exc.code)
+                return None
+            text, stop = _message_text(response if isinstance(response, dict) else {})
+            incoming, outgoing, estimated = _usage(
+                response if isinstance(response, dict) else {}, system, current_user, text,
+            )
+            budget.add_usage(incoming, outgoing, estimated=estimated)
+            try:
+                parsed = parse_json_object(text)
+            except ValueError:
+                parsed = None
+            accepted = parsed is not None
+            trace.append({
+                "event": "provider",
+                "stage": stage,
+                "task_id": task_id,
+                "accepted": accepted,
+                "stop_reason": stop,
+                "input_tokens": incoming,
+                "output_tokens": outgoing,
+                "usage_estimated": estimated,
+                "latency_seconds": round(perf_counter() - started, 6),
+            })
+            if accepted:
+                return parsed
+            if retries_left > 0:
+                retries_left -= 1
+                if stop == "max_tokens":
+                    note = "The previous response was cut off. Return one complete JSON object only, shorter if needed."
+                else:
+                    note = "The previous response was not a JSON object. Return one JSON object and nothing else."
+                current_user = user + "\n\n" + note
+                continue
+            budget.errors.append("truncated_model_output" if stop == "max_tokens" else "invalid_model_json")
+            return None
+
+
+def _transport_error(error: Any) -> ProviderTransportError:
+    code = ""
+    response = getattr(error, "response", None)
+    if isinstance(response, dict):
+        code = str(response.get("Error", {}).get("Code") or "")
+    if code in {"ThrottlingException", "TooManyRequestsException", "ServiceUnavailableException",
+                "InternalServerException", "ModelNotReadyException"}:
+        return ProviderTransportError("aws_throttled" if "Throttl" in code or "TooMany" in code else "aws_unavailable",
+                                      retryable=True)
+    if code in {"ExpiredToken", "ExpiredTokenException", "UnrecognizedClientException",
+                "InvalidClientTokenId", "AccessDeniedException", "UnauthorizedException"}:
+        return ProviderTransportError("aws_authentication")
+    if code in {"ValidationException", "ResourceNotFoundException"}:
+        return ProviderTransportError("aws_configuration")
+    if code in {"ModelTimeoutException", "RequestTimeout", "RequestTimeoutException"}:
+        return ProviderTransportError("aws_timeout", retryable=True)
+    return ProviderTransportError("aws_request_failed")
+
+
+class BedrockConverseTransport:
+    """Claude Sonnet on Amazon Bedrock Converse. Constructing it does not send a request."""
+
+    def __init__(self, session: Any, region: str, model_id: str):
+        self._session = session
+        self._region = region
+        self.model_id = model_id
+
+    @classmethod
+    def from_env(cls, model_id: str | None = None, region: str | None = None) -> BedrockConverseTransport:
+        import os
+
+        import boto3
+        from botocore.exceptions import BotoCoreError
+
+        model_id = model_id or os.getenv("BEDROCK_MODEL_ID")
+        if not model_id:
+            raise ValueError("Set BEDROCK_MODEL_ID to a Claude Sonnet 4.5 model or inference profile.")
+        try:
+            session = boto3.Session()
+        except BotoCoreError as exc:
+            raise ValueError("Could not load AWS configuration.") from exc
+        region = (
+            region
+            or os.getenv("BEDROCK_REGION")
+            or os.getenv("AWS_REGION")
+            or os.getenv("AWS_DEFAULT_REGION")
+            or session.region_name
+        )
+        if not region:
+            raise ValueError("Set BEDROCK_REGION or AWS_REGION.")
+        return cls(session, region, model_id)
+
+    def send(self, payload: dict, *, timeout_seconds: float) -> dict:
+        from contextlib import closing
+
+        from botocore.config import Config
+        from botocore.exceptions import (
+            BotoCoreError,
+            ClientError,
+            ConnectTimeoutError,
+            NoCredentialsError,
+            ReadTimeoutError,
+        )
+
+        body = dict(payload)
+        body["modelId"] = self.model_id
+        config = Config(
+            connect_timeout=timeout_seconds,
+            read_timeout=timeout_seconds,
+            retries={"mode": "standard", "total_max_attempts": 1},
+        )
+        try:
+            with closing(self._session.client("bedrock-runtime", region_name=self._region, config=config)) as client:
+                return client.converse(**body)
+        except ClientError as exc:
+            raise _transport_error(exc) from None
+        except NoCredentialsError:
+            raise ProviderTransportError("aws_authentication") from None
+        except ConnectTimeoutError:
+            raise ProviderTransportError("aws_timeout", retryable=True) from None
+        except ReadTimeoutError:
+            raise ProviderTransportError("aws_timeout", retryable=True) from None
+        except BotoCoreError:
+            raise ProviderTransportError("aws_transport_failed") from None

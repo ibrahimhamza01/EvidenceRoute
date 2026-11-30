@@ -1,0 +1,692 @@
+"""Offline tests for the minimal RLM research path. No paid model calls."""
+
+from datetime import date
+
+import pytest
+
+from evidenceroute.ingestion.downloader import load_canonical_manifest
+from evidenceroute.research.rlm.corpus import CorpusView
+from evidenceroute.research.rlm.limits import ResourceLimits
+from evidenceroute.research.rlm.partition import partition_filings
+from evidenceroute.research.rlm.provider import ProviderTransportError, ScriptedTransport
+from evidenceroute.research.rlm.scope import resolve_scope
+from evidenceroute.research.rlm.workflow import run_research
+from evidenceroute.schemas import Chunk, Filing, RetrievalResult
+
+
+def _filing(ticker, year, name):
+    return Filing(
+        document_id=f"{ticker}-{year}",
+        company_name=name,
+        ticker=ticker,
+        cik=f"{sum(ord(char) for char in ticker):010d}",
+        accession_number=f"0000000000-{year % 100:02d}-000001",
+        form_type="10-K",
+        fiscal_year=year,
+        report_period_end=date(year, 12, 31),
+        filing_date=date(year, 12, 31),
+        primary_document=f"{ticker.lower()}.htm",
+        source_url=f"https://www.sec.gov/Archives/edgar/data/1/{ticker.lower()}-{year}.htm",
+    )
+
+
+def _chunk(filing, text, chunk_id, section_id="item_7"):
+    return Chunk(
+        chunk_id=chunk_id,
+        document_id=filing.document_id,
+        company_name=filing.company_name,
+        ticker=filing.ticker,
+        fiscal_year=filing.fiscal_year,
+        section_id=section_id,
+        section_name="Management discussion",
+        chunk_index=0,
+        text=text,
+        char_start=0,
+        char_end=len(text),
+        source_url=filing.source_url,
+    )
+
+
+ALPHA = _filing("ALP", 2024, "Alpha Industries Inc.")
+BETA = _filing("BET", 2024, "Beta Mills Corp")
+GAMMA = _filing("GAM", 2024, "Gamma Foods Inc.")
+ALPHA_2023 = _filing("ALP", 2023, "Alpha Industries Inc.")
+
+
+def _plan(query="pricing", **extra):
+    payload = {
+        "objective": "Find the relevant disclosures",
+        "criteria": ["relevant disclosure"],
+        "queries": [query],
+        "tickers": None,
+        "fiscal_years": None,
+        "document_ids": None,
+        "section_ids": None,
+    }
+    payload.update(extra)
+    return payload
+
+
+def _finding(claim, *ids):
+    return {"claim": claim, "evidence_ids": list(ids), "uncertainty": None}
+
+
+def _analysis(findings, follow_ups=()):
+    return {
+        "findings": findings,
+        "follow_ups": list(follow_ups),
+        "unresolved": [],
+        "calculations": [],
+        "answer": None,
+    }
+
+
+def _answer(text, calculations=()):
+    return {
+        "findings": [],
+        "follow_ups": [],
+        "unresolved": [],
+        "calculations": list(calculations),
+        "answer": text,
+    }
+
+
+def _limits(**overrides):
+    values = dict(
+        max_depth=2,
+        max_provider_attempts=12,
+        max_partitions=8,
+        max_tokens=100_000,
+        deadline_seconds=30,
+        max_retries=1,
+        max_corpus_operations=40,
+        passages_per_call=6,
+        max_queries=3,
+        aggregate_threshold=8,
+    )
+    values.update(overrides)
+    return ResourceLimits(**values)
+
+
+class MapRetriever:
+    def __init__(self, pairs):
+        self.pairs = list(pairs)
+
+    def search(self, query, top_k=10, filters=None):
+        rows = []
+        for key, hits in self.pairs:
+            if key.lower() in query.lower():
+                rows = hits
+                break
+        if filters is not None:
+            rows = [row for row in rows if filters.matches(row.chunk)]
+        return rows[:top_k]
+
+
+def _hit(chunk, score=1.0):
+    return RetrievalResult(chunk=chunk, score=score)
+
+
+def _run(question, filings, chunks, script, pairs, **kwargs):
+    transport = ScriptedTransport(script, on_send=kwargs.pop("on_send", None))
+    corpus = CorpusView(filings, chunks, retriever=MapRetriever(pairs))
+    result = run_research(
+        question,
+        corpus,
+        transport,
+        limits=kwargs.pop("limits", _limits()),
+        **kwargs,
+    )
+    return result, transport
+
+
+def _users(transport):
+    return [payload["messages"][0]["content"][0]["text"] for payload in transport.payloads]
+
+
+def _companies():
+    filings = [ALPHA, BETA, GAMMA]
+    chunks = [
+        _chunk(ALPHA, "Alpha reported pricing of 10.", "c-alp"),
+        _chunk(BETA, "Beta reported pricing of 12.", "c-bet"),
+        _chunk(GAMMA, "Gamma reported pricing of 14.", "c-gam"),
+    ]
+    pairs = [("pricing", [_hit(chunk) for chunk in chunks])]
+    return filings, chunks, pairs
+
+
+def test_explicit_companies_and_years_are_preserved():
+    filings = [ALPHA, ALPHA_2023, BETA, GAMMA]
+    scope = resolve_scope(
+        "How did Alpha Industries and Beta Mills describe pricing in 2024?",
+        _plan(tickers=["GAM"], fiscal_years=[2023]),
+        filings,
+        set(),
+    )
+    assert scope.scope_source == "explicit_companies"
+    assert {(filing.ticker, filing.fiscal_year) for filing in scope.filings} == {("ALP", 2024), ("BET", 2024)}
+    assert scope.missing == ()
+
+
+def test_every_company_expands_and_unknown_targets_are_recorded():
+    filings = [ALPHA, BETA, GAMMA]
+    scope = resolve_scope(
+        "What pricing did every company describe in 2024?",
+        _plan(tickers=["NOPE"]),
+        filings,
+        set(),
+    )
+    assert scope.scope_source == "all_companies"
+    assert len(scope.filings) == 3
+    assert scope.missing == ("ticker NOPE",)
+
+    unnamed = resolve_scope("Which companies described pricing?", _plan(), filings, set())
+    assert unnamed.scope_source == "all_companies"
+    assert len(unnamed.filings) == 3
+
+    unknown = resolve_scope("How did liquidity change?", _plan(tickers=["NOPE"]), filings, set())
+    assert unknown.filings == ()
+    assert unknown.scope_source == "model"
+    assert "ticker NOPE" in unknown.missing
+
+    missing_year = resolve_scope(
+        "What did Alpha Industries report in 2026?",
+        _plan(),
+        filings,
+        set(),
+    )
+    assert missing_year.filings == ()
+    assert "year 2026" in missing_year.missing
+
+
+def test_partitions_keep_every_filing_and_are_deterministic():
+    filings = [ALPHA, BETA, GAMMA, _filing("DEL", 2024, "Delta Works Inc.")]
+    full = partition_filings(filings, max_partitions=4, objective="compare", queries=("pricing",))
+    packed = partition_filings(filings, max_partitions=2, objective="compare", queries=("pricing",))
+    assert [partition.tickers for partition in full] == [("ALP",), ("BET",), ("DEL",), ("GAM",)]
+    assert len(packed) == 2
+    assert sorted(doc for partition in packed for doc in partition.document_ids) == sorted(
+        filing.document_id for filing in filings
+    )
+    again = partition_filings(filings, max_partitions=2, objective="compare", queries=("pricing",))
+    assert [partition.document_ids for partition in packed] == [partition.document_ids for partition in again]
+    assert partition_filings(filings, max_partitions=0, objective="compare", queries=()) == []
+
+
+def test_canonical_questions_resolve_without_dropping_named_companies():
+    filings = load_canonical_manifest()
+    broad = resolve_scope(
+        "Which companies described a supplier risk in 2024 that was not discussed in 2023?",
+        _plan(tickers=["ZZZZ"]),
+        filings,
+        set(),
+    )
+    assert broad.scope_source == "all_companies"
+    assert len(broad.filings) == 50
+    assert {filing.fiscal_year for filing in broad.filings} == {2023, 2024}
+    packed = partition_filings(broad.filings, max_partitions=5, objective="risk", queries=("supplier",))
+    assert len(packed) == 5
+    assert sum(len(partition.document_ids) for partition in packed) == 50
+
+    names = sorted({(filing.ticker, filing.company_name) for filing in filings})
+    first, second = names[0], names[1]
+    named = resolve_scope(
+        f"How did {first[1]} and {second[1]} describe liquidity in 2024?",
+        _plan(),
+        filings,
+        set(),
+    )
+    assert {filing.ticker for filing in named.filings} == {first[0], second[0]}
+    assert {filing.fiscal_year for filing in named.filings} == {2024}
+
+    gate = {
+        "How did Bank of America and Goldman Sachs describe the change in net interest income between 2023 and 2024, and what causes did each company give?": ({"BAC", "GS"}, {2023, 2024}),
+        "How do Pfizer and Johnson & Johnson describe patent expirations or loss of exclusivity in their fiscal 2024 annual reports?": ({"PFE", "JNJ"}, {2024}),
+        "Across Visa, Cisco, Intel, and Meta, what did each fiscal 2024 filing say about share repurchases, and how do those descriptions differ?": ({"V", "CSCO", "INTC", "META"}, {2024}),
+    }
+    for question, (tickers, years) in gate.items():
+        scope = resolve_scope(question, _plan(), filings, set())
+        assert {filing.ticker for filing in scope.filings} == tickers
+        assert {filing.fiscal_year for filing in scope.filings} == years
+        assert scope.missing == ()
+
+
+def test_initial_sources_run_before_follow_ups_even_when_budget_is_tight():
+    filings, chunks, pairs = _companies()
+    follow = {"objective": "pondweed-followup", "queries": ["pondweed"], "document_ids": None, "evidence_ids": None}
+    script = [
+        _plan(),
+        _analysis([_finding("Alpha priced goods.", "c-alp")], [follow]),
+        _analysis([_finding("Beta priced goods.", "c-bet")]),
+        _analysis([_finding("Gamma priced goods.", "c-gam")]),
+        _answer("Should not be called."),
+    ]
+    result, transport = _run(
+        "What pricing did every company describe in 2024?",
+        filings,
+        chunks,
+        script,
+        pairs,
+        limits=_limits(max_provider_attempts=3),
+    )
+    users = _users(transport)
+    assert len(users) == 3
+    assert "ALP 2024" in users[1]
+    assert "BET 2024" in users[2]
+    assert "GAM 2024" not in "\n".join(users)
+    assert "pondweed-followup" not in "\n".join(users)
+    assert result.report["incomplete"]["stopped_reason"] == "provider_attempt_limit"
+    assert "c-alp" in result.report["inspected_evidence_ids"]
+
+
+def test_follow_up_is_a_later_recursive_call_and_duplicate_work_is_skipped():
+    overview = _chunk(ALPHA, "Alpha has two businesses: Northwind and Southwind.", "c-overview")
+    north = _chunk(ALPHA, "Northwind revenue was 30.", "c-north")
+    south = _chunk(ALPHA, "Southwind revenue was 20.", "c-south")
+    beta = _chunk(BETA, "Beta is outside the question.", "c-beta")
+    follow = [
+        {"objective": "Northwind results", "queries": ["Northwind"], "document_ids": None, "evidence_ids": None},
+        {"objective": "Northwind results", "queries": ["Northwind"], "document_ids": None, "evidence_ids": None},
+        {"objective": "Southwind results", "queries": ["Southwind"], "document_ids": [BETA.document_id], "evidence_ids": None},
+    ]
+    script = [
+        _plan(query="businesses"),
+        _analysis([_finding("Alpha operates Northwind and Southwind.", "c-overview")], follow),
+        _analysis([_finding("Northwind produced revenue.", "c-north")]),
+        _answer("Northwind produced revenue. [chunk:c-north] Southwind was also reported. [chunk:c-south]"),
+    ]
+    result, transport = _run(
+        "What did Alpha Industries report about its businesses?",
+        [ALPHA, BETA],
+        [overview, north, south, beta],
+        script,
+        [("Northwind", [_hit(north)]), ("Southwind", [_hit(south)]), ("businesses", [_hit(overview), _hit(beta)])],
+    )
+    users = _users(transport)
+    assert [text for text in users if "Local objective: Northwind results" in text]
+    assert not any("Local objective: Southwind results" in text for text in users)
+    assert users.index(next(text for text in users if "Northwind results" in text)) > users.index(
+        next(text for text in users if "Task: p1" in text)
+    )
+    statuses = [task["status"] for task in result.report["tasks"]]
+    assert statuses.count("skipped_duplicate") == 1
+    assert "outside the authorized scope" in result.response.answer
+    assert result.report["findings"]
+    north_finding = next(item for item in result.report["findings"] if "Northwind" in item["claim"])
+    evidence = north_finding["evidence"][0]
+    assert evidence["ticker"] == "ALP"
+    assert evidence["source_url"] == ALPHA.source_url
+    assert evidence["document_id"] == ALPHA.document_id
+    assert evidence["char_start"] == 0
+    assert all(chunk.ticker == "ALP" for chunk in result.response.citations)
+
+
+def test_depth_limit_blocks_the_follow_up_and_keeps_the_parent_finding():
+    chunk = _chunk(ALPHA, "Alpha reported a cloud segment.", "c-alp")
+    script = [
+        _plan(),
+        _analysis(
+            [_finding("Alpha has a cloud segment.", "c-alp")],
+            [{"objective": "Cloud revenue", "queries": ["cloud"], "document_ids": None, "evidence_ids": None}],
+        ),
+        _answer("Alpha has a cloud segment. [chunk:c-alp]"),
+    ]
+    result, transport = _run(
+        "What did Alpha Industries report about pricing?",
+        [ALPHA],
+        [chunk],
+        script,
+        [("pricing", [_hit(chunk)]), ("cloud", [_hit(chunk)])],
+        limits=_limits(max_depth=1),
+    )
+    assert len(transport.payloads) == 3
+    assert any(task["status"] == "skipped_depth" for task in result.report["tasks"])
+    assert result.response.verification_status == "partial"
+    assert result.response.citations[0].chunk_id == "c-alp"
+
+
+def test_hierarchical_aggregation_does_not_resend_raw_passages():
+    marker = "UNIQUE_MARKER_END"
+    chunks = []
+    for index in range(1, 5):
+        text = f"Support for finding {index}. " + ("A" * 400) + " " + marker
+        chunks.append(_chunk(ALPHA, text, f"c{index}"))
+    script = [
+        _plan(query="support"),
+        _analysis([_finding(f"ORIGINAL_{index}", f"c{index}") for index in range(1, 5)]),
+        _analysis([_finding("CONSOLIDATED_ONE", "c1")]),
+        _analysis([_finding("CONSOLIDATED_TWO", "c3")]),
+        _answer("Consolidated result. [chunk:c1] [chunk:c3]"),
+    ]
+    result, transport = _run(
+        "What did Alpha Industries report?",
+        [ALPHA],
+        chunks,
+        script,
+        [("support", [_hit(chunk) for chunk in chunks])],
+        limits=_limits(aggregate_threshold=2),
+    )
+    users = _users(transport)
+    assert any(marker in text and "Stage:" not in text for text in users)
+    assert all(marker not in text for text in users if "Stage:" in text)
+    assert "ORIGINAL_1" in next(text for text in users if "Stage: intermediate" in text)
+    assert "CONSOLIDATED_ONE" in users[-1]
+    assert "ORIGINAL_1" not in users[-1]
+    assert {chunk.chunk_id for chunk in result.response.citations} == {"c1", "c3"}
+
+
+def test_identical_text_from_two_filings_keeps_both_provenances():
+    sentence = "The company depends on one foundry."
+    alpha = _chunk(ALPHA, sentence, "c-alp")
+    beta = _chunk(BETA, sentence, "c-bet")
+    script = [
+        _plan(),
+        _analysis([
+            _finding("The company depends on one foundry.", "c-alp"),
+            _finding("The company depends on one foundry.", "c-alp"),
+            _finding("The company depends on one foundry.", "c-bet"),
+        ]),
+        _answer("Both filings use the same sentence. [chunk:c-alp] [chunk:c-bet]"),
+    ]
+    result, _transport = _run(
+        "How did Alpha Industries and Beta Mills describe pricing?",
+        [ALPHA, BETA],
+        [alpha, beta],
+        script,
+        [("pricing", [_hit(alpha), _hit(beta)])],
+        limits=_limits(max_partitions=1),
+    )
+    assert len(result.report["findings"]) == 2
+    companies = {item["evidence"][0]["ticker"] for item in result.report["findings"]}
+    assert companies == {"ALP", "BET"}
+    assert {chunk.chunk_id for chunk in result.response.citations} == {"c-alp", "c-bet"}
+    assert result.response.verification_status == "not_checked"
+
+
+def test_conflicting_findings_are_both_kept():
+    alpha = _chunk(ALPHA, "Alpha reported material water risk.", "c-yes")
+    other = _chunk(ALPHA, "Alpha reported no water scarcity.", "c-no")
+    script = [
+        _plan(query="water"),
+        _analysis([
+            _finding("Alpha faces material water risk.", "c-yes"),
+            _finding("Alpha reported no water scarcity.", "c-no"),
+        ]),
+        _answer("The filing both states water risk and denies scarcity. [chunk:c-yes] [chunk:c-no]"),
+    ]
+    result, transport = _run(
+        "What did Alpha Industries report about pricing?",
+        [ALPHA],
+        [alpha, other],
+        script,
+        [("water", [_hit(alpha), _hit(other)])],
+    )
+    synthesis = _users(transport)[-1]
+    assert "material water risk" in synthesis
+    assert "no water scarcity" in synthesis
+    assert len(result.report["findings"]) == 2
+
+
+def test_retrieval_miss_is_not_reported_as_absence():
+    chunk = _chunk(ALPHA, "Alpha discussed unrelated machinery.", "c-alp")
+    result, transport = _run(
+        "What did Alpha Industries report about pricing?",
+        [ALPHA],
+        [chunk],
+        [_plan(query="missingword")],
+        [("missingword", [])],
+    )
+    assert len(transport.payloads) == 1
+    answer = result.response.answer.lower()
+    assert "not an exhaustive review" in answer
+    assert "retrieval miss is not evidence" in answer
+    assert "absent" not in answer
+    assert "no company" not in answer
+    assert result.response.verification_status == "unsupported"
+    assert result.response.citations == []
+
+
+def test_calculations_keep_the_answer_when_one_operation_fails():
+    current = _chunk(ALPHA, "Net interest income was 120.", "c-now")
+    prior = _chunk(ALPHA, "The prior figure was 100.", "c-then")
+    good = {
+        "op": "subtract",
+        "operands": [
+            {"value": 120, "unit": "USD", "evidence_id": "c-now"},
+            {"value": 100, "unit": "USD", "evidence_id": "c-then"},
+        ],
+        "result": 20,
+        "result_unit": "USD",
+    }
+    bad = {**good, "result": 50}
+    mismatched = {
+        "op": "add",
+        "operands": [
+            {"value": 120, "unit": "USD", "evidence_id": "c-now"},
+            {"value": 100, "unit": "percent", "evidence_id": "c-then"},
+        ],
+        "result": 220,
+        "result_unit": "USD",
+    }
+    script = [
+        _plan(query="interest"),
+        _analysis([_finding("Income was 120 then 100.", "c-now", "c-then")]),
+        _answer("Income changed. [chunk:c-now]", [good, bad, mismatched]),
+    ]
+    result, _transport = _run(
+        "What did Alpha Industries report?",
+        [ALPHA],
+        [current, prior],
+        script,
+        [("interest", [_hit(current), _hit(prior)])],
+        limits=_limits(input_usd_per_million=3.3, output_usd_per_million=16.5),
+    )
+    assert "120 - 100 = 20 USD" in result.response.answer
+    assert "omitted" in result.response.answer
+    assert result.response.verification_status == "partial"
+    assert {chunk.chunk_id for chunk in result.response.citations} >= {"c-now", "c-then"}
+    report = result.report
+    expected = (report["input_tokens"] * 3.3 + report["output_tokens"] * 16.5) / 1_000_000
+    assert report["approximate_cost_usd"] == round(expected, 6)
+
+
+def test_invalid_citation_is_removed_and_the_valid_one_is_kept():
+    chunk = _chunk(ALPHA, "Alpha grew.", "c-alp")
+    script = [
+        _plan(),
+        _analysis([_finding("Alpha grew.", "c-alp")]),
+        _answer("Alpha grew. [chunk:c-alp] Ghost. [chunk:not-real]"),
+    ]
+    result, _transport = _run(
+        "What did Alpha Industries report about pricing?",
+        [ALPHA],
+        [chunk],
+        script,
+        [("pricing", [_hit(chunk)])],
+    )
+    assert [item.chunk_id for item in result.response.citations] == ["c-alp"]
+    assert "not-real" not in result.response.answer
+    assert result.response.strategy == "rlm"
+    assert result.response.verification_status == "partial"
+    assert result.response.citations[0].source_url == ALPHA.source_url
+
+
+def test_provider_failure_preserves_earlier_findings():
+    filings, chunks, pairs = _companies()
+    script = [
+        _plan(),
+        _analysis([_finding("Alpha priced goods.", "c-alp")]),
+        ProviderTransportError("aws_unavailable"),
+        _answer("Alpha priced goods. [chunk:c-alp]"),
+    ]
+    result, _transport = _run(
+        "How did Alpha Industries and Beta Mills describe pricing in 2024?",
+        filings,
+        chunks,
+        script,
+        pairs,
+    )
+    assert result.response.citations[0].chunk_id == "c-alp"
+    assert "aws_unavailable" in result.report["errors"]
+    assert "BET-2024" in result.report["incomplete"]["documents_not_analyzed"]
+    assert result.response.verification_status == "partial"
+
+
+def test_truncation_and_retryable_failures_recover_within_the_retry_cap():
+    chunk = _chunk(ALPHA, "Alpha reported pricing.", "c-alp")
+    truncated, transport = _run(
+        "What did Alpha Industries report about pricing?",
+        [ALPHA],
+        [chunk],
+        [("{", "max_tokens"), _plan(), _analysis([_finding("Alpha reported pricing.", "c-alp")]),
+         _answer("Alpha reported pricing. [chunk:c-alp]")],
+        [("pricing", [_hit(chunk)])],
+    )
+    assert truncated.response.citations[0].chunk_id == "c-alp"
+    assert any(event.get("stop_reason") == "max_tokens" for event in truncated.trace)
+    assert truncated.report["provider_attempts"] == 4
+
+    recovered, retry_transport = _run(
+        "What did Alpha Industries report about pricing?",
+        [ALPHA],
+        [chunk],
+        [_plan(), ProviderTransportError("aws_throttled", retryable=True),
+         _analysis([_finding("Alpha reported pricing.", "c-alp")]),
+         _answer("Alpha reported pricing. [chunk:c-alp]")],
+        [("pricing", [_hit(chunk)])],
+    )
+    assert recovered.report["errors"] == []
+    assert any(event.get("error") == "aws_throttled" for event in recovered.trace)
+    assert recovered.response.verification_status == "not_checked"
+    assert len(retry_transport.payloads) == 4
+
+
+def test_plan_failure_still_honors_a_named_company():
+    alpha = _chunk(ALPHA, "Alpha reported pricing.", "c-alp")
+    beta = _chunk(BETA, "Beta reported pricing.", "c-bet")
+    result, _transport = _run(
+        "What did Alpha Industries report about pricing?",
+        [ALPHA, BETA],
+        [alpha, beta],
+        [ProviderTransportError("aws_timeout"), _analysis([_finding("Alpha reported pricing.", "c-alp")]),
+         _answer("Alpha reported pricing. [chunk:c-alp]")],
+        [("pricing", [_hit(alpha), _hit(beta)])],
+        limits=_limits(max_retries=0),
+    )
+    assert {filing["ticker"] for filing in result.report["scope"]["assigned_documents"]} == {"ALP"}
+    assert result.response.citations[0].chunk_id == "c-alp"
+
+
+def test_deadline_corpus_and_token_limits_return_incomplete_results():
+    filings, chunks, pairs = _companies()
+    clock = Clock()
+
+    def advance(_payload):
+        clock.now = 1000
+
+    deadline, _transport = _run(
+        "What pricing did every company describe in 2024?",
+        filings,
+        chunks,
+        [_plan(), _answer("too late")],
+        pairs,
+        limits=_limits(deadline_seconds=10),
+        clock=clock,
+        on_send=advance,
+    )
+    assert deadline.report["incomplete"]["stopped_reason"] == "deadline"
+    assert deadline.report["incomplete"]["documents_not_searched"]
+    assert "Research stopped early: deadline." in deadline.response.answer
+
+    corpus_limited, _transport = _run(
+        "What did Alpha Industries report about pricing?",
+        [ALPHA],
+        [chunks[0]],
+        [_plan()],
+        pairs,
+        limits=_limits(max_corpus_operations=0),
+    )
+    assert corpus_limited.report["incomplete"]["stopped_reason"] == "corpus_operation_limit"
+
+    tokens, _transport = _run(
+        "What did Alpha Industries report about pricing?",
+        [ALPHA],
+        [chunks[0]],
+        [_plan(), _answer("too many tokens")],
+        pairs,
+        limits=_limits(max_tokens=1),
+    )
+    assert tokens.report["incomplete"]["stopped_reason"] == "token_limit"
+    assert tokens.report["total_tokens"] >= 1
+
+
+def test_bm25_retrieval_delivers_the_matching_chunk():
+    rare = _chunk(ALPHA, "Alpha disclosed xylophonequartz capacity in the plant.", "c-rare")
+    other = _chunk(ALPHA, "Alpha discussed ordinary office leases.", "c-other")
+    transport = ScriptedTransport([
+        _plan(query="xylophonequartz"),
+        _analysis([_finding("Alpha disclosed xylophonequartz capacity.", "c-rare")]),
+        _answer("Alpha disclosed xylophonequartz capacity. [chunk:c-rare]"),
+    ])
+    corpus = CorpusView([ALPHA], [rare, other])
+    result = run_research("What did Alpha Industries report?", corpus, transport, limits=_limits())
+    assert result.response.citations[0].chunk_id == "c-rare"
+    assert result.report["retrieval_mode"] == "injected"
+
+
+def test_failed_report_write_keeps_the_result(tmp_path):
+    chunk = _chunk(ALPHA, "Alpha reported pricing.", "c-alp")
+    blocked = tmp_path / "blocked"
+    blocked.write_text("not a directory")
+    result, _transport = _run(
+        "What did Alpha Industries report about pricing?",
+        [ALPHA],
+        [chunk],
+        [_plan(), _analysis([_finding("Alpha reported pricing.", "c-alp")]),
+         _answer("Alpha reported pricing. [chunk:c-alp]")],
+        [("pricing", [_hit(chunk)])],
+        question_id="persist-check",
+        report_path=str(blocked / "report.json"),
+        trace_path=str(tmp_path / "trace.jsonl"),
+    )
+    assert result.response.citations[0].chunk_id == "c-alp"
+    assert any(error.startswith("report_persist_failed") for error in result.report["errors"])
+    assert (tmp_path / "trace.jsonl").is_file()
+    assert result.report["question_id"] == "persist-check"
+
+
+def test_canonical_corpus_view_matches_filing_provenance():
+    pytest.importorskip("pyarrow")
+    from pathlib import Path
+
+    processed = Path(__file__).resolve().parents[2] / "data/processed/full-v1/chunks.parquet"
+    if not processed.is_file():
+        pytest.skip("Canonical processed corpus unavailable")
+
+    class Silent:
+        def search(self, query, top_k=10, filters=None):
+            return []
+
+    view = CorpusView.from_canonical(retriever=Silent())
+    assert len(view.filings) == 75
+    assert len(view.companies()) == 25
+    assert len(view.chunks) == 24766
+    sample = view.chunks[0]
+    filing = view.filing(sample.document_id)
+    assert filing is not None
+    assert filing.source_url == sample.source_url
+    assert sample.chunk_id in {chunk.chunk_id for chunk in view.chunks}
+
+
+def test_empty_question_is_rejected():
+    with pytest.raises(ValueError):
+        run_research("  ", CorpusView([ALPHA], [_chunk(ALPHA, "Alpha.", "c-alp")], retriever=MapRetriever([])),
+                     ScriptedTransport([]))
+
+
+class Clock:
+    def __init__(self):
+        self.now = 0.0
+
+    def __call__(self):
+        return self.now

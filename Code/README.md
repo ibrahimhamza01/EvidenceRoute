@@ -74,6 +74,7 @@ Real-filing regressions require original HTML; corpus integration tests require 
 - [Ingestion](docs/ingestion.md): acquisition, parsing, financial statements, Item 1C, chunking, audits, hashes and S3 integrity.
 - [Hybrid retrieval — Issue #4](docs/retrieval.md): BM25, embeddings, Qdrant, RRF, filtering, reproducible indexes and tests.
 - [Standard RAG — Issue #5](docs/standard-rag.md): prompts, Gemini, citations, abstention, tests and limitations.
+- [RLM-inspired research — Issue #16](docs/rlm.md): recursive subset analysis, provenance, budgets, offline tests, and the owner-operated live gate.
 - [Question routing — Issues #6 and #18](docs/routing.md): TF-IDF classifiers, annotation inputs, train/eval splits, training, metrics and full-corpus results.
 - [Evaluation — Issues #10 and #18](docs/evaluation.md): full-corpus benchmark, labeling guidelines, annotation requirements, evidence mapping, metrics, validation and limitations.
 
