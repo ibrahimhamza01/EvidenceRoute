@@ -41,6 +41,10 @@ class BudgetExceeded(RuntimeError):
         self.code = code
 
 
+# Held inside the configured token cap so a follow-up or batch cannot spend the last call.
+FINAL_INPUT_RESERVE = 2000
+
+
 class Budget:
     """Counts attempts, tokens, and corpus operations for a single run."""
 
@@ -54,6 +58,9 @@ class Budget:
         self.input_tokens = 0
         self.output_tokens = 0
         self.usage_estimated_attempts = 0
+        self.estimated_input_tokens = 0
+        self.reserved_output_tokens = 0
+        self.token_overrun = False
         self.errors: list[str] = []
 
     def _check_clock_and_tokens(self) -> None:
@@ -62,11 +69,42 @@ class Budget:
         if self.input_tokens + self.output_tokens >= self.limits.max_tokens:
             raise BudgetExceeded("token_limit")
 
-    def begin_provider_attempt(self) -> None:
-        self._check_clock_and_tokens()
+    def final_reserve_available(self) -> bool:
+        """True when an optional call can still leave one final synthesis."""
+
+        if self.clock() >= self.deadline:
+            return False
+        if self.provider_attempts + 1 >= self.limits.max_provider_attempts:
+            return False
+        cushion = self.limits.max_output_tokens + FINAL_INPUT_RESERVE
+        return self.input_tokens + self.output_tokens + cushion <= self.limits.max_tokens
+
+    def begin_provider_attempt(
+        self,
+        estimated_input: int,
+        max_output: int,
+        *,
+        reserve_final: bool = False,
+    ) -> float:
+        """Reserve input and output before a call. Returns the timeout for this request."""
+
+        remaining = self.deadline - self.clock()
+        if remaining <= 0:
+            raise BudgetExceeded("deadline")
         if self.provider_attempts >= self.limits.max_provider_attempts:
             raise BudgetExceeded("provider_attempt_limit")
+        projected = self.input_tokens + self.output_tokens + estimated_input + max_output
+        if projected > self.limits.max_tokens:
+            raise BudgetExceeded("token_limit")
+        if reserve_final:
+            if self.provider_attempts + 1 >= self.limits.max_provider_attempts:
+                raise BudgetExceeded("final_synthesis_reserved")
+            if projected + self.limits.max_output_tokens + FINAL_INPUT_RESERVE > self.limits.max_tokens:
+                raise BudgetExceeded("final_synthesis_reserved")
         self.provider_attempts += 1
+        self.estimated_input_tokens += estimated_input
+        self.reserved_output_tokens += max_output
+        return min(self.limits.request_timeout_seconds, remaining)
 
     def begin_corpus_operation(self) -> None:
         self._check_clock_and_tokens()
@@ -74,11 +112,31 @@ class Budget:
             raise BudgetExceeded("corpus_operation_limit")
         self.corpus_operations += 1
 
-    def add_usage(self, input_tokens: int, output_tokens: int, *, estimated: bool) -> None:
+    def add_usage(
+        self,
+        input_tokens: int,
+        output_tokens: int,
+        *,
+        estimated: bool,
+        estimated_input: int,
+        reserved_output: int,
+    ) -> dict:
+        """Record actual usage. An overrun is kept and reported; the cap is not raised."""
+
         self.input_tokens += input_tokens
         self.output_tokens += output_tokens
         if estimated:
             self.usage_estimated_attempts += 1
+        input_over = input_tokens > estimated_input
+        output_over = output_tokens > reserved_output
+        cap_over = self.input_tokens + self.output_tokens > self.limits.max_tokens
+        if input_over or output_over or cap_over:
+            self.token_overrun = True
+        return {
+            "input_over_estimate": input_over,
+            "output_over_reserve": output_over,
+            "cap_overrun": cap_over,
+        }
 
     def approximate_cost_usd(self) -> float | None:
         price_in = self.limits.input_usd_per_million

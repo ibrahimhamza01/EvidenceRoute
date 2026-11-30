@@ -18,13 +18,14 @@ Claude interprets the question, states research criteria, reads excerpts, extrac
    - Company names and uppercase tickers in the question are kept even if the plan omits them, and extra companies proposed by the plan are not added.
    - "Which companies" with no named company expands to the whole applicable set.
    - Years named in the question are kept. A year that is not in the corpus is recorded as missing and is not silently replaced.
+   - A section id the question names is kept, and the plan cannot add or drop it. A plan that names sections restricts retrieval to those sections. An explicit section that is not in the corpus is recorded as missing and does not cause a search of every other section. Child tasks inherit that restriction.
    - If the question names nothing and the plan names nothing, the applicable set is the whole corpus. If the plan names only unknown tickers, the scope stays empty and the miss is recorded.
    - There is no global cap on how many sources a question may name.
 3. **Partition.** Filings for the same company stay together so years can be compared. Companies are packed round-robin into at most `max_partitions` partitions. Packing never drops a filing. Partition ids, document ids, and order are stored on the report.
-4. **Investigate.** Each partition is a depth-1 sub-model call. The host searches the partition's documents with the shared retriever and delivers the top passages. The child returns findings and optional follow-ups. A follow-up is another sub-model call at depth + 1, with retrieval scoped to the parent documents. Requests that leave that scope are clipped and recorded. A follow-up that repeats the same objective, documents, and queries is not run again.
-5. **Aggregate.** Findings are grouped and, when there are more than `aggregate_threshold`, consolidated in batches. Those calls receive claims, evidence ids, and short excerpts. They do not receive the raw passages again. A final call writes the answer.
-6. **Reinvestigate.** Follow-ups are a later breadth-first wave. Every partition gets its initial call before any follow-up is started. Duplicate follow-ups are skipped.
-7. **Publish.** The answer cites `[chunk:CHUNK_ID]`. Python keeps citations whose chunk was delivered to a completed model call and whose document was in the resolved scope. Invalid citation markers are removed. Valid findings are kept when the prose or a calculation fails. A host-written coverage note is always appended.
+4. **Investigate.** Each partition is a depth-1 sub-model call. Retrieval is scoped to one required filing at a time and the hits are interleaved, so the first query or filing cannot fill the passage window. Every required filing gets an initial evidence slot before any filing gets a second passage. A filing the corpus budget stops before searching is recorded as not reached. The child returns findings and optional follow-ups. A follow-up is another sub-model call at depth + 1. It inherits the parent documents and any explicit section restriction, and may narrow that restriction but cannot widen it. Requests outside that scope are clipped and recorded. A follow-up that repeats the same objective, documents, queries, and sections is not run again.
+5. **Aggregate.** Original findings and their chunk provenance stay in the report. When there are more than `aggregate_threshold` findings, the host consolidates them in batches of that size, including a simple cross-company batch when each company contributed one finding. Those calls receive claims, evidence ids, and short excerpts. They do not receive the raw passages again. One provider attempt and a token cushion inside the existing cap are held back for the final synthesis before any optional follow-up or aggregation call. A final call writes the answer.
+6. **Reinvestigate.** Follow-ups are a later breadth-first wave. Every partition gets its initial call before any follow-up is started. Duplicate follow-ups are skipped. Follow-ups are skipped when spending them would consume the final-synthesis reserve.
+7. **Publish.** The answer cites `[chunk:CHUNK_ID]`. Python keeps citations whose chunk was delivered to a completed model call and whose document was in the resolved scope. A statement whose only citations were not delivered is removed. A statement that mixes a delivered citation with an unavailable one is kept and qualified. A finding that cites an id the model was not given is omitted, or kept only with its delivered evidence and an explicit qualification. The problem is recorded. Valid findings remain when other prose or a calculation fails. Missing source evidence and a failed analysis stay in the incomplete section. A host-written coverage note is always appended.
 
 Depth counts investigation calls. Planning and aggregation spend provider attempts and tokens, not investigation depth. `max_depth` 1 runs the initial partitions and still allows a final synthesis. `max_depth` 2 also allows one follow-up wave.
 
@@ -66,11 +67,13 @@ Coverage counts are not the same thing as semantic support:
 
 ## Resource limits and reports
 
-`ResourceLimits` is enforced by the host before each provider call and corpus operation: `max_depth`, `max_provider_attempts`, `max_partitions`, `max_tokens`, `deadline_seconds`, `max_retries`, `max_corpus_operations`. `passages_per_call`, `max_queries`, and `aggregate_threshold` bound prompt size. They are not caps on how many sources or conclusions a question may have.
+`ResourceLimits` is enforced by the host before each provider call and corpus operation: `max_depth`, `max_provider_attempts`, `max_partitions`, `max_tokens`, `deadline_seconds`, `max_retries`, `max_corpus_operations`. `passages_per_call`, `max_queries`, and `aggregate_threshold` bound prompt size. They are not caps on how many sources or conclusions a question may have. These configured numbers are not raised to make a call fit.
+
+Before each model call the host reserves a conservative input estimate (about one token per three characters) plus the call's maximum output allowance. If that reservation does not fit in the remaining token budget, the call is not sent. The request timeout is the smaller of `request_timeout_seconds` and the time left before the deadline. After the call, actual usage replaces the reservation. If the provider reports more tokens than the estimate, the output allowance, or `max_tokens`, the report sets `token_overrun` and the answer notes it. The result of that call is kept.
 
 When input and output prices in USD per million tokens are both set, the report includes `approximate_cost_usd`. There is no pricing catalog.
 
-`run_research` returns a `ResearchResponse` with `strategy="rlm"` plus a JSON report. The report records the question id, tasks, assigned and inspected sources, evidence ids, findings, attempts, tokens, latency, incomplete coverage, errors, and cost. An optional JSONL trace records each call. If writing the files fails, the in-memory result is still returned and the report's error list says the write failed.
+`run_research` returns a `ResearchResponse` with `strategy="rlm"` plus a JSON report. The report records the question id, the published answer, tasks, assigned and inspected sources, filings that could not be reached, evidence ids, findings, attempts, actual tokens, the input estimate, the reserved output allowance, overruns, latency, incomplete coverage, errors, and cost. An optional JSONL trace records each call's sanitized system prompt, user prompt, and response text, plus token estimates. It does not record credentials, authorization headers, or hidden reasoning. If writing the files fails, the in-memory result is still returned and the report's error list says the write failed.
 
 ## Files
 
@@ -98,9 +101,22 @@ PYTHONPATH=Code/src /home/ubuntu/dl-venv/bin/python -m pytest Code/tests/test_rl
 
 The tests use synthetic filings and the real manifest. They do not call Bedrock.
 
+## Corrections before the first live run
+
+The simplified architecture is unchanged. These host corrections are in place:
+
+- Retrieval is per filing and interleaved across filings and queries. A filing that is not searched is listed in `documents_not_reached`.
+- Token checks reserve an input estimate and the maximum output allowance before the request. The timeout cannot exceed the remaining deadline. Estimates and overruns are reported. Budgets are unchanged.
+- One-finding-per-company sets are batched across companies when they exceed `aggregate_threshold`. Original findings stay in the report. Optional follow-ups and aggregation leave a final-synthesis reserve.
+- Sections named in the question, or requested by the plan, stay in force for child tasks.
+- A statement or finding that cites evidence the model was not given is removed or qualified, and the problem is reported. Search misses and failed analysis remain in the incomplete section.
+- The JSON report includes the published answer. The optional trace includes the sanitized request and response.
+
+The next milestone is one real Claude Sonnet 4.5 answer. Run only the first command below. Do not run dev-q2, dev-q3, or a 25-company question until that answer has been read.
+
 ## Owner-operated live gate
 
-Do not run these until you intend to spend money. The agent that added this milestone did not run them. Run them from the repository root, one at a time, and stop after each answer. Do not start a 25-company run until these three answers are actually useful.
+Do not run these until you intend to spend money. They have not been run. Run them from the repository root. The exact first live command is dev-q1. Stop after that answer.
 
 Set the model id your account is allowed to call. A typical US inference profile is `us.anthropic.claude-sonnet-4-5-20250929-v1:0`; confirm the id in the Bedrock console.
 
@@ -181,7 +197,8 @@ Reject the gate if the answer is generic, cites the wrong company or year, treat
 - The host schedules recursion. This is not an open-ended root agent with a free corpus tool loop.
 - Citation checks prove that a delivered chunk was named. They do not prove entailment.
 - Only structured calculations are checked. A wrong number written only in prose can survive.
-- Passage, query, and aggregation thresholds bound prompts. They can hide a relevant passage.
+- Passage, query, and aggregation thresholds bound prompts. They can hide a relevant passage. A filing skipped because the corpus budget ran out is reported as not reached.
+- The pre-call token reserve can refuse a call that would have fit the actual, smaller usage. That refusal is `token_limit`, not a larger budget.
 - Unrecognized company names are recorded when the planner emits them, not by guessing from arbitrary words.
 - Aggregation quality and follow-up quality depend on the model.
 - No live answer has been accepted yet.
@@ -204,5 +221,5 @@ Not complete. Offline behavior is implemented and tested. The live demonstration
 | Final claims point at original passages | Implemented offline; not yet shown on a live answer |
 | Incomplete coverage is not called exhaustive | Implemented |
 | Tests run without paid calls | `Code/tests/test_rlm_research.py` |
-| Reproducible Claude demonstration | Commands above; not executed |
+| Reproducible Claude demonstration | First command is dev-q1 above; not executed |
 | Ingestion, retrieval, and RAG tests remain | Not modified by this work |

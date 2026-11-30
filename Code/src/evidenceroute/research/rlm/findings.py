@@ -55,10 +55,11 @@ def parse_payload(data: dict | None) -> ModelPayload:
     )
 
 
-def findings_from_payload(payload: ModelPayload, allowed: dict[str, Chunk]) -> list[Finding]:
-    """Accept claims that cite at least one chunk the model was actually given."""
+def findings_from_payload(payload: ModelPayload, allowed: dict[str, Chunk]) -> tuple[list[Finding], list[str]]:
+    """Accept claims whose evidence was delivered. Invalid references are reported, not silently dropped."""
 
     findings = []
+    problems = []
     for item in payload.findings:
         if not isinstance(item, dict):
             continue
@@ -66,16 +67,30 @@ def findings_from_payload(payload: ModelPayload, allowed: dict[str, Chunk]) -> l
         raw_uncertainty = item.get("uncertainty")
         uncertainty = " ".join(str(raw_uncertainty).split()) if raw_uncertainty else None
         evidence: list[Chunk] = []
+        invalid: list[str] = []
         raw_ids = item.get("evidence_ids")
         if isinstance(raw_ids, list):
             for raw in raw_ids:
                 ident = str(raw).strip()
+                if not ident:
+                    continue
                 chunk = allowed.get(ident)
                 if chunk is not None and all(existing.chunk_id != ident for existing in evidence):
                     evidence.append(chunk)
-        if claim and evidence:
-            findings.append(Finding(claim, tuple(evidence), uncertainty or None))
-    return dedupe(findings)
+                elif ident not in invalid:
+                    invalid.append(ident)
+        if not claim:
+            continue
+        if not evidence:
+            if invalid:
+                problems.append(f"Omitted a finding whose evidence was not delivered: {claim[:160]}")
+            continue
+        if invalid:
+            note = "Some cited evidence was not in the delivered passages."
+            uncertainty = f"{uncertainty} {note}".strip() if uncertainty else note
+            problems.append("Qualified a finding after removing unavailable evidence ids: " + ", ".join(invalid))
+        findings.append(Finding(claim, tuple(evidence), uncertainty or None))
+    return dedupe(findings), problems
 
 
 def dedupe(findings: list[Finding]) -> list[Finding]:

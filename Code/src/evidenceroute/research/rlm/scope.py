@@ -177,7 +177,16 @@ def resolve_scope(
         allowed_documents = set(model_documents)
         chosen = [filing for filing in ordered if filing.document_id in allowed_documents]
 
-    usable_sections = tuple(section_id for section_id in model_sections if section_id in known_sections)
+    question_sections = _explicit_sections(question, known_sections)
+    if question_sections:
+        # The question named these sections. The plan cannot add or drop them.
+        usable_sections = tuple(question_sections)
+    elif model_sections:
+        known = [section_id for section_id in model_sections if section_id in known_sections]
+        # An explicit request that matches nothing must not fall through to every section.
+        usable_sections = tuple(dict.fromkeys(known or model_sections))
+    else:
+        usable_sections = ()
     raw_queries = normalized["queries"]
     omitted = max(0, len(raw_queries) - max_queries)
     objective = normalized["objective"] or " ".join(question.split())
@@ -191,6 +200,20 @@ def resolve_scope(
         missing=tuple(dict.fromkeys(missing)),
         scope_source=scope_source,
     )
+
+
+def _explicit_sections(question: str, known_sections: set[str]) -> list[str]:
+    """Section ids the question names. Matching uses the corpus ids, not a fixed item list."""
+
+    normalized = _normalize(question)
+    padded = f" {normalized} "
+    found = []
+    for section_id in known_sections:
+        readable = section_id.replace("_", " ")
+        if f" {readable} " in padded:
+            found.append((normalized.find(readable), section_id))
+    found.sort()
+    return [section_id for _, section_id in found]
 
 
 def _named_tickers(question: str, companies: dict[str, str]) -> list[str]:

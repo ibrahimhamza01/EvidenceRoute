@@ -47,10 +47,12 @@ class ScriptedTransport:
     def __init__(self, items: list, on_send=None):
         self.items = list(items)
         self.payloads: list[dict] = []
+        self.timeouts: list[float] = []
         self.on_send = on_send
 
     def send(self, payload: dict, *, timeout_seconds: float) -> dict:
         self.payloads.append(payload)
+        self.timeouts.append(timeout_seconds)
         if self.on_send is not None:
             self.on_send(payload)
         if not self.items:
@@ -82,6 +84,26 @@ def _payload(model_name: str, system: str, user: str, max_output_tokens: int) ->
     }
 
 
+_REASONING_KEYS = {"reasoningcontent", "reasoning", "thinking", "redactedthinking"}
+_SECRET_RE = re.compile(
+    r"(?i)(?:authorization\s*:\s*[^\n]+|bearer\s+\S+"
+    r"|aws_secret_access_key\s*[:=]\s*\S+|aws_access_key_id\s*[:=]\s*\S+"
+    r"|x-amz-security-token\s*[:=]\s*\S+)"
+)
+
+
+def estimate_input_tokens(system: str, user: str) -> int:
+    """Conservative input estimate. Characters divided by three overstates a typical tokenizer."""
+
+    return max(1, (len(system) + len(user) + 2) // 3)
+
+
+def sanitize_trace_text(text: str) -> str:
+    """Remove credentials and authorization material from diagnostic text."""
+
+    return _SECRET_RE.sub("[redacted]", text)
+
+
 def _message_text(response: dict) -> tuple[str, str]:
     output = response.get("output") if isinstance(response, dict) else None
     message = output.get("message") if isinstance(output, dict) else None
@@ -89,7 +111,11 @@ def _message_text(response: dict) -> tuple[str, str]:
     parts: list[str] = []
     if isinstance(content, list):
         for block in content:
-            if isinstance(block, dict) and isinstance(block.get("text"), str):
+            if not isinstance(block, dict):
+                continue
+            if any(key.lower() in _REASONING_KEYS for key in block):
+                continue
+            if isinstance(block.get("text"), str):
                 parts.append(block["text"])
     stop = response.get("stopReason") if isinstance(response, dict) else None
     return "".join(parts), stop if isinstance(stop, str) else "end_turn"
@@ -144,16 +170,21 @@ class JsonClient:
         trace: list[dict],
         task_id: str | None,
         max_output_tokens: int,
+        reserve_final: bool = False,
     ) -> dict | None:
         retries_left = budget.limits.max_retries
         current_user = user
         while True:
-            budget.begin_provider_attempt()
+            estimated_input = estimate_input_tokens(system, current_user)
+            timeout = budget.begin_provider_attempt(
+                estimated_input, max_output_tokens, reserve_final=reserve_final,
+            )
             started = perf_counter()
+            request = _trace_request(self.model_name, system, current_user, max_output_tokens)
             try:
                 response = self.transport.send(
                     _payload(self.model_name, system, current_user, max_output_tokens),
-                    timeout_seconds=budget.limits.request_timeout_seconds,
+                    timeout_seconds=timeout,
                 )
             except ProviderTransportError as exc:
                 trace.append({
@@ -163,6 +194,9 @@ class JsonClient:
                     "accepted": False,
                     "error": exc.code,
                     "retryable": exc.retryable,
+                    "request": request,
+                    "estimated_input_tokens": estimated_input,
+                    "reserved_output_tokens": max_output_tokens,
                     "latency_seconds": round(perf_counter() - started, 6),
                 })
                 if exc.retryable and retries_left > 0:
@@ -174,7 +208,13 @@ class JsonClient:
             incoming, outgoing, estimated = _usage(
                 response if isinstance(response, dict) else {}, system, current_user, text,
             )
-            budget.add_usage(incoming, outgoing, estimated=estimated)
+            overrun = budget.add_usage(
+                incoming,
+                outgoing,
+                estimated=estimated,
+                estimated_input=estimated_input,
+                reserved_output=max_output_tokens,
+            )
             try:
                 parsed = parse_json_object(text)
             except ValueError:
@@ -189,6 +229,13 @@ class JsonClient:
                 "input_tokens": incoming,
                 "output_tokens": outgoing,
                 "usage_estimated": estimated,
+                "estimated_input_tokens": estimated_input,
+                "reserved_output_tokens": max_output_tokens,
+                "input_over_estimate": overrun["input_over_estimate"],
+                "output_over_reserve": overrun["output_over_reserve"],
+                "cap_overrun": overrun["cap_overrun"],
+                "request": request,
+                "response_text": sanitize_trace_text(text),
                 "latency_seconds": round(perf_counter() - started, 6),
             })
             if accepted:
@@ -203,6 +250,16 @@ class JsonClient:
                 continue
             budget.errors.append("truncated_model_output" if stop == "max_tokens" else "invalid_model_json")
             return None
+
+
+def _trace_request(model_name: str, system: str, user: str, max_output_tokens: int) -> dict:
+    return {
+        "model": model_name,
+        "system": sanitize_trace_text(system),
+        "user": sanitize_trace_text(user),
+        "max_tokens": max_output_tokens,
+        "temperature": 0,
+    }
 
 
 def _transport_error(error: Any) -> ProviderTransportError:
