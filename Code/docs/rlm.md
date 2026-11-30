@@ -1685,23 +1685,71 @@ Recursive execution is unchanged. Hybrid retrieval replaces the BM25-only search
 
 ### Architecture
 
-`RetrievalConfiguration` selects `lexical` or `hybrid` for one research execution. Every investigator uses that environment. `prepare_retrieval` builds the retriever once. Later searches reuse it.
+`RetrievalConfiguration` supports lexical BM25, hybrid BM25 plus dense retrieval, and hybrid retrieval with an optional cross-encoder. Every investigator uses the same environment. `prepare_retrieval` loads the models once per execution.
 
 Lexical mode scores the existing `BM25Retriever`. When the caller has authorized document-section pairs, each filing is scored with only its own sections. Independent document and section lists do not authorize their Cartesian product. A filter that names filing A with section 1 and filing B with section 2 does not also admit A/section 2 or B/section 1. BM25 IDF remains corpus-wide. Pagination, chunk IDs, and provenance stay on the canonical chunks. Lexical pages return every positive BM25 hit in score order, then `chunk_id`.
 
 Hybrid mode calls `build_hybrid_retriever`. That is the shared `SentenceTransformerEmbedder`, Qdrant cosine search, BM25, and reciprocal rank fusion with `k = 60`. The embedding model is `BAAI/bge-small-en-v1.5`. Its recorded model id includes the BGE query prefix: `sentence-transformers:BAAI/bge-small-en-v1.5#prefix=fb3d45af17fb`. The default index is `data/indexes/full-v1`, beside `data/processed/full-v1`. `prepare_retrieval` reuses that index only when the Qdrant manifest matches the corpus fingerprint, embedding model, dimension, and cosine distance. A mismatch rebuilds through the same factory. There is no second embedding pipeline and no second vector database. Device and batch size are not part of the model id.
 
-Hybrid search runs inside each authorized filing, or inside each filing in an unscoped query. Component ranks stay with the hit. Fused rank is the position after merge. When more than one filing is searched, results are interleaved by best fused score so one company or fiscal year cannot fill the page. Accession number does not decide which filing appears first. A single authorized filing keeps score order.
+Hybrid search runs inside each authorized filing, or inside each filing in an unscoped query. Component ranks stay with each hit. In hybrid-only mode the logged fused rank is the position after the filing lists merge. When more than one filing is searched, results are interleaved by best fused score so one company or fiscal year cannot fill the page. Accession number does not decide which filing appears first. A single authorized filing keeps score order.
 
 Natural-language queries are preserved for dense retrieval. Discovery uses the original question, the interpreted topic when it differs, discovery phrases joined as phrases, and up to three information-requirement sentences. Those queries are not reduced to keyword bags. Identical query and filter pairs are cached. Query embeddings are cached across filings. Hybrid operations count toward `max_operations` (512). Crossing that ceiling raises `RetrievalOperationLimit`. Lexical searches are counted and are not capped by that ceiling. Semantic discovery pages come out of the existing `max_scan_pages` budget, up to one third of it. Provider, token, time, and packet ceilings are unchanged.
 
-Candidates from lexical scanning and hybrid search merge on canonical chunk ID. A lexical hit keeps its terms and spans and gains ranks. A hybrid hit with no exact query phrase stays eligible, marked semantic, with a bounded evidence window of at most three passage spans and 700 characters. Adjacent spans are included when the gap is at most eight characters. Token overlap only chooses which sentences to show. With no overlap, the window is the leading text of the chunk. Similarity is a retrieval signal. It is not proof that the passage supports a claim. `get_spans` and direct section reads still return canonical text.
+Discovery merges candidates on canonical chunk ID. Lexical matches keep their discovery terms. Phrase-free hybrid hits stay eligible and can receive span hints. Hybrid-only mode chooses hints by token overlap, or by sentence-embedding similarity when overlap is absent and the execution embedder is available. `get_spans` and direct section reads return canonical text.
 
 If an information requirement is still unresolved after the ordinary read, hybrid mode issues one focused semantic query per unresolved slot, against that slot's authorized locations. Attempt tracking, source obligations, capture reservations, and stopping rules stay in place. Investigator prompts in hybrid mode say that a passage can be relevant without the question's exact words and that similarity is not proof. Lexical prompts are unchanged.
 
-This branch has no cross-encoder reranker. `rerank=True` or `EVIDENCEROUTE_RERANK=1` raises `RetrievalConfigurationError` and does not fall back to lexical search. Recorded `reranking_mode` is `none`. A missing model, a corrupt index, or an invalid hybrid configuration fails the same way.
+### Cross-encoder ranking
 
-Checkpoints gain an optional `retrieval` object. The checkpoint version is unchanged, so older files still load. Continuation with hybrid retrieval requires a recorded hybrid configuration and the same mode, embedding model, and index identity. A checkpoint with no retrieval object can continue only in lexical mode. `save_checkpoint` omits `retrieval` when it is absent.
+The cross-encoder uses the implementation shared with PR #22. The RLM keeps
+`HybridRetriever` and passes its retrieved chunks to the shared ranking function.
+It retains the per-filing BM25, dense and RRF ranks and records the cross-encoder
+score and position within the scored pool. RRF rank breaks score ties. Comparative
+similarity and ordinary passage embeddings still use the first-stage embedder.
+
+For a multi-filing query, the first-stage filing lists are interleaved before the
+global scoring pool is selected. The pool contains at most `candidate_k` chunks
+across the entire search. Delivery interleaves filings again, with each filing's
+scored hits ordered by relevance. The first-stage tail remains pageable, including
+filings outside the scoring pool. An early page has room for one result per filing
+only when its page size permits it. Required source reads and per-filing source
+obligations continue to control investigation coverage.
+
+Discovery orders scored candidates by relevance within each section and can reserve
+a place for the best strong lexical match when it would otherwise be excluded.
+A one-slot shortlist can therefore select the direct lexical match. Discovery
+prioritizes sections with less visible evidence and uses supplemental queries
+where lexical coverage is weak. When a candidate occurs in multiple query pools,
+its strongest cross-encoder result supplies its ranking metadata. Adaptive scope
+uses relevance to rank proposals within its existing source allowances. Scope
+comparisons use ordering on scores for the same query, since a score can be
+negative and a ratio of scores is unstable. Complementary direct evidence can
+still qualify a section. Recovery checks the unresolved requirement, period and
+authorized locations before ranking eligible evidence. Relevance does not
+establish entailment.
+
+Where a strong direct span is unavailable, the same cross-encoder can rank up to
+four windows within a selected chunk. Token overlap shortlists window centers.
+Each window holds up to three contiguous canonical spans with room for adjacent
+causes, amounts, units and antecedents. The 700-character limit applies when
+adding context, so an individual longer canonical span can still be returned.
+Focused recovery uses the unresolved requirement as the query and prefers unread
+windows. When a window meets the requirement's existing lexical and structural
+signals, recovery prefers it over a window chosen by relevance alone. Window reranking operates on candidate chunks only.
+
+The execution cache uses model identity, exact query and passage text as the
+scoring key. Repeated text can share scores while each result keeps its own chunk
+and span IDs. Chunk scoring batches unique misses. The same cache serves passage
+windows and overlapping filing filters. The existing hybrid operation, page, and
+provider ceilings still apply. Deadline checks run between work units, and an
+in-flight synchronous inference can run past a deadline before returning. A
+loading or scoring error terminates the reranked path explicitly.
+
+Checkpoints record the retrieval and reranking modes, embedding and index
+identities, reranker model identity, candidate depth, initialization times, and
+scoring totals for the active environment. Older checkpoints remain readable.
+Continuation in hybrid mode compares depth, mode, index and model identities.
+A checkpoint with no retrieval object can continue in lexical mode.
 
 ### Configuration
 
@@ -1711,11 +1759,18 @@ Checkpoints gain an optional `retrieval` object. The checkpoint version is uncha
 | `embedding_model` / `EVIDENCEROUTE_EMBEDDING_MODEL` | `BAAI/bge-small-en-v1.5` | Shared SentenceTransformer model |
 | `index_path` / `EVIDENCEROUTE_INDEX_PATH` | `data/indexes/<processed-dir name>` | Persisted Qdrant index |
 | `embedder` / `EVIDENCEROUTE_EMBEDDER` | `sentence-transformer` | `hashing` is a deterministic fixture, not a quality measurement |
-| `candidate_k` | 50 | BM25 and dense depth inside each filing before fusion |
+| `candidate_k` / `--candidate-k` / `EVIDENCEROUTE_CANDIDATE_K` | 50 | Hybrid depth per filing and maximum cross-encoder pool per search |
 | `max_operations` | 512 | Hybrid retrieval operations for one execution |
-| `rerank` / `EVIDENCEROUTE_RERANK` | off | Requesting reranking fails closed on this branch |
+| `rerank` / `--rerank` / `EVIDENCEROUTE_RERANK=1` | off | Enables cross-encoder ranking in hybrid mode |
+| `reranker_model` / `EVIDENCEROUTE_RERANKER_MODEL` | `BAAI/bge-reranker-base` | Shared SentenceTransformer cross-encoder |
+| `reranker_revision` / `EVIDENCEROUTE_RERANKER_REVISION` | `2cfc18c9415c912f9d8155881c133215df768a70` for BGE | Selects model weights and identifies them in checkpoints |
+| `reranker_device` / `--reranker-device` / `EVIDENCEROUTE_RERANKER_DEVICE` | auto | Cross-encoder inference device |
 
-The runner passes the mode into child corpus demos with `EVIDENCEROUTE_RETRIEVAL_MODE`. Index initialization is timed before the research timer and stored as `index_initialization_seconds`. Research time does not include that initialization. A hybrid failure is reported. The runner does not switch the execution to lexical search.
+The live question runner and child corpus demo time retrieval initialization
+before research and report `research_seconds` separately. Retrieval events report first-stage wall time, total search
+wall time, scores, ranks and scoring-cache counters. Execution scoring totals
+include additional passage-window scoring. Run summaries use the child demo's
+telemetry when the child owns the environment.
 
 Build or reuse the canonical index with the existing factory. The first hybrid open reuses `data/indexes/full-v1` when the manifest matches and otherwise builds it:
 
@@ -1745,9 +1800,9 @@ PYTHONPATH=Code/src python -m pytest Code/tests/test_rlm_hybrid_retrieval.py Cod
 
 The recorded local run used `/home/ubuntu/dl-venv/bin/python` because that environment has `sentence-transformers`, `qdrant-client`, and PyTorch. System Python on this machine does not.
 
-### Findings
+### Hybrid-only baseline measurements
 
-Verification used the canonical 24,766-chunk corpus. No provider budget was increased and no Bedrock call was made.
+The historical verification used the canonical 24,766-chunk corpus. No provider budget was increased and no Bedrock call was made.
 
 - `pytest Code/tests/test_rlm*.py`: 523 passed. That run included the real SentenceTransformer and Qdrant reuse test on `data/indexes/full-v1` for Cisco fiscal 2024 Item 7, with dense, BM25, and fused ranks. A later fair-ordering change was covered by the hybrid unit tests (8 passed, live-index test deselected) and by the comparison below.
 - Hybrid preflight of `q045-v2`: `provider_attempts` 0, mode `hybrid`, `reranking_mode` `none`, `index_reused` true, `index_initialization_seconds` 14.95, model `sentence-transformers:BAAI/bge-small-en-v1.5#prefix=fb3d45af17fb`. Lexical preflight of the same preset stayed on BM25 with the same zero provider attempts.
@@ -1764,11 +1819,7 @@ Hybrid pagination is the fused pool, bounded by `candidate_k` inside each filing
 
 Qdrant embedded mode warns above 20,000 points. This corpus has 24,766. One local client holds the index directory. Close it before another process opens `data/indexes/full-v1`.
 
-There is no cross-encoder reranker on this branch. Similarity and fusion ranks are not entailment. A bounded window lets an investigator read a phrase-free hit. It does not establish support. Hashing embeddings exercise index reuse only.
-
-Child corpus demos called by the runner construct their own environment from the environment variables. The parent's `index_initialization_seconds` is the parent's prepare step. A child process loads the model again, and that load remains inside the child's wall time.
-
-Answer generation and validation were not changed. No live Bedrock research run was executed with hybrid retrieval, so answer completeness was not measured.
+Hashing embeddings exercise index reuse only. The local comparisons measure retrieval and evidence delivery. Answer completeness requires a separate research evaluation.
 
 ## Reliability repair after 3affbbf
 
@@ -1838,7 +1889,7 @@ Follow-up semantic queries are skipped only when the current windows already cov
 
 A retrieval miss leaves the earlier-year mechanism unresolved. The model evaluates the cited excerpts when judging whether the disclosures concern the same risk.
 
-Qdrant embedded mode still warns above 20,000 points. There is still no cross-encoder. `rerank=True` still fails closed.
+Qdrant embedded mode warns above 20,000 points. This historical run used hybrid retrieval before cross-encoder integration.
 
 ## Ongoing engineering record
 
@@ -1975,3 +2026,147 @@ HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 PYTHONPATH=Code/src \
   python -m pytest Code/tests/test_rlm_checkpoint.py Code/tests/test_rlm_discovery.py \
   Code/tests/test_rlm_hybrid_retrieval.py -q
 ```
+
+## Local cross-encoder measurements
+
+The comparison loaded the cached BGE embedding model, the full-v1 Qdrant index,
+and `BAAI/bge-reranker-base` on a four-vCPU AMD EPYC 7R32 host. It made zero
+provider calls. The two labeled checks below use hand-inspected supporting chunks
+from the local filings. Recall counts the fraction of labeled evidence groups
+represented in the delivered top results. These checks are scoped retrieval
+measurements with a local discovery and recovery probe.
+
+### Reproduce
+
+Cache both public models before running offline. Use an environment with the
+dependencies in `Code/requirements.txt`. The commands use the same corpus and
+index for lexical, hybrid and reranked comparisons.
+
+```bash
+python - <<'PY'
+from huggingface_hub import snapshot_download
+
+assets = ["*.json", "*.model", "*.txt", "model.safetensors"]
+snapshot_download("BAAI/bge-small-en-v1.5", allow_patterns=assets)
+snapshot_download("BAAI/bge-reranker-base", revision="2cfc18c9415c912f9d8155881c133215df768a70",
+                  allow_patterns=assets)
+PY
+
+cat > /tmp/rlm-rerank-gold.csv <<'CSV'
+question_id,relevance,evidence_group,chunk_ids
+q029,supporting,FY2023 Gaming revenue and reason,b1264f20bfdf71052fa53895
+q029,supporting,FY2024 Gaming revenue and reason,57aa606c8bd45c12183c644d;acc709e2dd2c5c9220c5faad
+q042,supporting,NVIDIA outside foundry use,c3eb6d21b4968a58906efbc2
+q042,supporting,Intel outside foundry use,0eef30bc9bb14c06d6831160;205effb198029760aa42733e;c91420b80d99be4b31256fbb
+CSV
+
+export HF_HUB_OFFLINE=1 OMP_NUM_THREADS=4 MKL_NUM_THREADS=4
+python Code/examples/run_rlm_experiment.py compare-retrieval --rerank \
+  --reranker-device cpu --question-id q029 --ticker AMD \
+  --fiscal-year 2023 --fiscal-year 2024 --section item_7 \
+  --candidate-k 16 --top-k 10 --gold /tmp/rlm-rerank-gold.csv > /tmp/rlm-q029.json
+python Code/examples/run_rlm_experiment.py compare-retrieval --rerank \
+  --reranker-device cpu --question-id q042 --ticker NVDA --ticker INTC \
+  --fiscal-year 2024 --section item_1 --section item_1a \
+  --top-k 10 --gold /tmp/rlm-rerank-gold.csv > /tmp/rlm-q042.json
+PYTHONPATH=Code/src python -m pytest -q Code/tests/test_rlm*.py
+```
+
+### Ranking and latency
+
+| Question and pool depth | Mode | Evidence-group recall@2 | Evidence-group recall@10 | Search time |
+| --- | --- | ---: | ---: | ---: |
+| q029, 16 | Lexical | 1/2 | 2/2 | 0.071 s |
+| q029, 16 | Hybrid | 1/2 | 2/2 | 1.038 s |
+| q029, 16 | Hybrid + cross-encoder | 2/2 | 2/2 | 27.149 s |
+| q042, 50 | Lexical | 0/2 | 1/2 | 0.039 s |
+| q042, 50 | Hybrid | 0/2 | 1/2 | 0.843 s |
+| q042, 50 | Hybrid + cross-encoder, initial trial | 1/2 | 1/2 | 48.240 s |
+
+- In q029, the 2023 results passage `b1264f20bfdf71052fa53895` moved from
+  delivered rank 4 to 2. It has the revenue and the reason in consecutive
+  spans. The 2023 overview `3d8f0c21add8b9d8de891059` moved from 2 to 4.
+  The 2024 results passage `57aa606c8bd45c12183c644d` stayed at rank 1 and
+  remained first in the FY2024 discovery shortlist. The cross-encoder scored
+  the 2023 results chunk 0.319 and the 2024 results chunk 0.998. The first page
+  still represented both fiscal years.
+- In q042, Intel's explicit outside-foundry passage
+  `0eef30bc9bb14c06d6831160` moved from delivered rank 4 to 1, with
+  BM25 rank 4, dense rank 8, per-filing RRF rank 2, and cross-encoder score
+  0.852. NVIDIA continued to have a position in the first two results, but
+  its labeled supporting chunk `c3eb6d21b4968a58906efbc2` was 42nd in its
+  filing's RRF list and outside the 50-pair interleaved pool. The first
+  NVIDIA result was about workforce practices. Coverage of a filing and
+  recall of responsive evidence are distinct measures.
+- The q029 depth-16 reranked execution spent 13.82 s preparing hybrid
+  retrieval and 3.98 s loading the cross-encoder. The measured search spent
+  1.143 s in first-stage retrieval and 26.006 s scoring 16 pairs in two
+  batches. The repeat returned the same results in 0.67 ms, with 16 score-cache
+  hits and zero new pairs. Across the search and local evidence probe, the
+  model evaluated 40 unique pairs in five batches, with 24 score-cache hits
+  and 59.63 s in scoring.
+- The initial q042 trial spent 8.95 s preparing hybrid retrieval, 2.78 s
+  loading the cross-encoder, 0.721 s on first-stage search and 47.517 s
+  scoring 50 pairs. The repeat took 1.51 ms with 50 cache hits and zero
+  new pairs. An in-flight call overran the 30 s discovery deadline. The
+  implementation now checks the deadline between batches of eight misses
+  and retains completed scores for later use. The q029 depth-16 probe
+  reached the deadline after 34.82 s, including its final in-flight batch.
+  Its hybrid-only discovery and recovery took 2.48 s. CPU demand and local
+  index initialization varied across these runs.
+
+- At depth 4, q029 retained the same first four results and ranked both
+  filings' supporting evidence in the first two. The cold reranked search
+  took 5.20 s, including 4.45 s of scoring. The broad question probe
+  completed in 23.03 s, including 16.38 s for discovery and 6.65 s for
+  recovery. Its generic recovery query selected a Client segment window.
+  A separate recovery probe using an explicit explanation requirement
+  completed in 5.46 s with four chunk pairs scored. It returned
+  `acc709e2dd2c5c9220c5faad` with the Gaming amount in span `927:1036`
+  and the immediately following cause in `1037:1120`. Both excerpts
+  matched the canonical section offsets byte for byte.
+
+Use the q029 command above with `--candidate-k 4 --top-k 4` for the depth-4
+comparison. To reproduce the requirement-specific read:
+
+```bash
+PYTHONPATH=Code/src python - <<'PY'
+from time import perf_counter
+from evidenceroute.research.rlm import CorpusEnvironment
+from evidenceroute.research.rlm.coverage import SectionTarget
+from evidenceroute.research.rlm.evidence_recovery import focused_semantic_read
+from evidenceroute.research.rlm.obligations import InformationSlot
+from evidenceroute.research.rlm.planning import InformationRequirement
+from evidenceroute.research.rlm.retrieval_runtime import RetrievalConfiguration
+from evidenceroute.research.rlm.tools import CorpusToolDispatcher
+
+corpus = CorpusEnvironment(retrieval=RetrievalConfiguration(
+    mode="hybrid", rerank=True, candidate_k=4, reranker_device="cpu",
+))
+corpus.prepare_retrieval()
+chunk = corpus.get_chunk("57aa606c8bd45c12183c644d")
+pair = SectionTarget(chunk.document_id, chunk.section_id)
+requirement = InformationRequirement(kind="explanation", subject="Gaming segment revenue")
+started = perf_counter()
+read = focused_semantic_read(corpus, (InformationSlot(requirement, (pair,)),),
+                             (pair,), {}, expired=lambda: perf_counter() >= started + 30)
+print(perf_counter() - started, corpus.reranking_telemetry)
+assert read is not None
+dispatcher = CorpusToolDispatcher(corpus, max_response_bytes=4000, include_spans=True)
+print(dispatcher.dispatch(read.tool, read.arguments).content)
+corpus._prepared_retriever.retrievers["dense"].close()
+PY
+```
+
+The offline RLM suite passed all 546 tests. The scripted tests exercise ranking through discovery, adaptive scope,
+recovery and scoped investigator search. They verify reserved lexical evidence,
+fair source delivery, checkpoint round-trip and resume, canonical citation
+offsets, overlapping-filter and repeated-query cache reuse, scoring failure,
+deadline handling between batches, and ordering with reranking disabled.
+
+These measurements leave corpus-wide recall, live research latency, and final
+answer quality unmeasured. The model sees only the bounded pool and uses a
+512-token input limit. Cross-encoder scores can favor an incidental passage or
+differ across query formulations. On CPU, the default 50-pair pool can consume
+most of a short investigation deadline even with batched inference. Reducing
+depth reduces scoring cost and also changes the first-stage retrieval pool.

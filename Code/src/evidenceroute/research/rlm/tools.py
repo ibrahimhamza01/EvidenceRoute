@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING, Annotated
 
@@ -18,7 +19,9 @@ from evidenceroute.research.rlm.environment import (
     Page,
     SectionWindow,
 )
+from evidenceroute.research.rlm.retrieval_runtime import RetrievalDeadline, evidence_window
 from evidenceroute.retrieval import ChunkFilter
+from evidenceroute.retrieval.rerank import RerankerError
 from evidenceroute.retrieval.tokenization import tokenize
 from evidenceroute.research.rlm.spans import passage_spans
 from evidenceroute.schemas import Chunk, RetrievalResult
@@ -254,7 +257,7 @@ class CorpusToolDispatcher:
                  delivered_spans: dict[tuple[str, str, str], tuple[str, str]] | None = None,
                  adjacent_bytes: int | None = None, delivered_search_pages: set[tuple] | None = None,
                  delivered_span_ids: dict[str, set[str]] | None = None,
-                 compact_response_bytes: int | None = None) -> DispatchResult:
+                 compact_response_bytes: int | None = None, expired: Callable[[], bool] | None = None) -> DispatchResult:
         if not isinstance(name, str):
             return self._error("unknown_tool", "Tool is outside the SEC corpus allowlist.")
         args_schema = _Spans if self._include_spans and name == "get_spans" else _TOOLS.get(name, (None, None))[1]
@@ -266,6 +269,8 @@ class CorpusToolDispatcher:
             return self._error("invalid_arguments", validation_message(exc))
 
         call_args = validated.copy()
+        if name == "search_chunks" and expired is not None and hasattr(type(self._corpus), "passage_scorer"):
+            call_args["_expired"] = expired
         if name == "search_chunks" and validated["filters"] is not None:
             filters = ChunkFilter.model_validate(validated["filters"])
             validated["filters"] = filters.model_dump(mode="json", exclude_none=True)
@@ -295,7 +300,7 @@ class CorpusToolDispatcher:
                 if name == "search_chunks" and self._candidate_search:
                     words = set(re.findall(r"\w+", validated["query"].casefold()))
                     body["result"] = {"items": [
-                        self._candidate(chunk, ref, words, validated["query"], self._corpus)
+                        self._candidate(chunk, ref, words, validated["query"], self._corpus, expired=expired)
                         for chunk, ref in zip(chunks, evidence)
                     ],
                                       "total": result.total, "next_offset": result.next_offset}
@@ -328,23 +333,26 @@ class CorpusToolDispatcher:
             if response_bytes > self._max_bytes:
                 return self._oversized(name, validated, result, response_bytes, discovered)
             return DispatchResult(validated, content, evidence, discovered)
+        except RetrievalDeadline:
+            return self._error("deadline", "The retrieval deadline was reached.", validated)
+        except RerankerError:
+            raise
         except KeyError:
             return self._error("unknown_id", "No corpus record matches the supplied IDs.", validated)
         except Exception as exc:
             return self._error("tool_error", type(exc).__name__, validated)
 
     @staticmethod
-    def _candidate(chunk: Chunk, ref: EvidenceRef, words: set[str], query: str = "", corpus=None) -> dict:
+    def _candidate(chunk: Chunk, ref: EvidenceRef, words: set[str], query: str = "", corpus=None, *, expired=None) -> dict:
         spans = passage_spans(chunk.text)
         ranked = sorted(spans, key=lambda key: -len(words.intersection(
             re.findall(r"\w+", chunk.text[slice(*spans[key])].casefold())
         )))
-        if ranked and words and not words.intersection(re.findall(r"\w+", chunk.text[slice(*spans[ranked[0]])].casefold())):
-            from evidenceroute.research.rlm.retrieval_runtime import bounded_evidence_window, passage_embedder
-
-            window = bounded_evidence_window(
-                chunk.text, query=query, embedder=passage_embedder(corpus) if corpus is not None else None,
-            )
+        rerank = getattr(corpus, "passage_scorer", None) is not None
+        if rerank or (ranked and words and not words.intersection(
+            re.findall(r"\w+", chunk.text[slice(*spans[ranked[0]])].casefold())
+        )):
+            window = evidence_window(corpus, chunk, query=query, expired=expired)
             return {"source": ref, "span_ids": list(window or ranked[:3])}
         return {"source": ref, "span_ids": ranked[:4]}
 

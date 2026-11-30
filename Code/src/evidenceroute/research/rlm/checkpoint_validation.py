@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+
 import re
 from collections import defaultdict
 from dataclasses import fields
@@ -574,6 +576,13 @@ def validate_checkpoint(checkpoint: ResearchCheckpoint, corpus: CorpusEnvironmen
                      and lexical_candidates <= row.matched_chunks <= row.inventory_chunks,
                      "Checkpoint discovery cache has an invalid candidate inventory.")
             for hit in row.candidates:
+                ranks = dict(hit.ranks)
+                if hit.rerank_score is not None or "reranked" in ranks:
+                    _require(hybrid and checkpoint.retrieval.reranking_mode == "cross-encoder"
+                             and hit.rerank_score is not None and math.isfinite(hit.rerank_score)
+                             and 1 <= ranks.get("reranked", 0) <= checkpoint.retrieval.candidate_k
+                             and 1 <= ranks.get("fused", 0) <= checkpoint.retrieval.candidate_k,
+                             "Checkpoint candidate has invalid cross-encoder ranking metadata.")
                 try:
                     chunk = corpus.get_chunk(hit.chunk_id)
                 except KeyError:

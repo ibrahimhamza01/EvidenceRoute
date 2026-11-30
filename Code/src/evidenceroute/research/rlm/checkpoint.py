@@ -12,7 +12,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from evidenceroute.research.rlm.budget import BudgetUsage
 from evidenceroute.research.rlm.checkpoint_validation import CHECKPOINT_VERSIONS, CheckpointError, checkpoint_version, validate_checkpoint
@@ -34,6 +34,7 @@ from evidenceroute.research.rlm.coverage import SectionTarget
 from evidenceroute.research.rlm.planning import CompanyPartition, ResearchPlan
 from evidenceroute.research.rlm.recursive import RecursiveResearch
 from evidenceroute.research.rlm.research_coverage import ResearchCoverage, merge_research_coverage
+from evidenceroute.research.rlm.retrieval_runtime import ScoringTelemetry
 from evidenceroute.research.rlm.tools import EvidenceRef, observation_json
 from evidenceroute.research.rlm.verification_records import VerificationRun, VerificationUsage
 
@@ -117,9 +118,21 @@ class RetrievalCheckpoint(_CheckpointModel):
     index_path: str | None = None
     index_identity: str | None = None
     index_reused: bool | None = None
-    reranking_mode: Literal["none"] = "none"
+    reranking_mode: Literal["none", "cross-encoder"] = "none"
+    reranker_model_id: str | None = None
+    reranker_initialization_seconds: float = Field(default=0, ge=0)
+    reranking_telemetry: ScoringTelemetry | None = None
     candidate_k: int = Field(default=50, ge=1, le=200)
     initialization_seconds: float = Field(default=0, ge=0)
+
+    @model_validator(mode="after")
+    def validate_reranker(self) -> RetrievalCheckpoint:
+        if self.reranking_mode == "cross-encoder":
+            if self.mode != "hybrid" or not self.reranker_model_id:
+                raise ValueError("Cross-encoder checkpoints require hybrid retrieval and a reranker identity.")
+        elif self.reranker_model_id is not None or self.reranking_telemetry is not None or self.reranker_initialization_seconds:
+            raise ValueError("Reranker metadata requires cross-encoder retrieval.")
+        return self
 
 
 class ResearchCheckpoint(_CheckpointModel):
@@ -418,7 +431,9 @@ def _retrieval_checkpoint(corpus: CorpusEnvironment) -> RetrievalCheckpoint:
         mode=identity.mode, embedding_model=identity.embedding_model, index_path=identity.index_path,
         index_identity=identity.index_identity, index_reused=identity.index_reused,
         reranking_mode=identity.reranking_mode, candidate_k=identity.candidate_k,
-        initialization_seconds=identity.initialization_seconds,
+        initialization_seconds=identity.initialization_seconds, reranker_model_id=identity.reranker_model_id,
+        reranker_initialization_seconds=identity.reranker_initialization_seconds,
+        reranking_telemetry=corpus.reranking_telemetry,
     )
 
 
@@ -430,9 +445,16 @@ def _require_same_retrieval(checkpoint: ResearchCheckpoint, corpus: CorpusEnviro
                 "This checkpoint has no retrieval configuration and cannot continue with hybrid retrieval."
             )
         return
-    current = corpus.prepare_retrieval()
-    if recorded.mode != current.mode:
+    if recorded.mode != corpus.retrieval_mode:
         raise CheckpointError("Continuation retrieval mode differs from the checkpoint.")
+    mode = "cross-encoder" if corpus.retrieval.rerank else "none"
+    if recorded.reranking_mode != mode:
+        raise CheckpointError("Continuation reranking mode differs from the checkpoint.")
+    if recorded.mode == "hybrid" and recorded.candidate_k != corpus.retrieval.candidate_k:
+        raise CheckpointError("Continuation candidate depth differs from the checkpoint.")
+    current = corpus.prepare_retrieval()
+    if recorded.reranker_model_id != current.reranker_model_id:
+        raise CheckpointError("Continuation reranker model identity differs from the checkpoint.")
     if recorded.mode == "hybrid" and (
         recorded.embedding_model != current.embedding_model or recorded.index_identity != current.index_identity
     ):
@@ -479,7 +501,7 @@ def continue_research(
     updated = checkpoint.model_copy(update={
         "version": checkpoint_version(checkpoint.plan, runs, bool(checkpoint.verification_runs)),
         "runs": runs,
-        "retrieval": checkpoint.retrieval or _retrieval_checkpoint(runner.corpus),
+        "retrieval": _retrieval_checkpoint(runner.corpus),
     })
     validate_checkpoint(updated, runner.corpus)
     return updated

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from functools import cached_property
 from hashlib import sha256
@@ -14,9 +14,12 @@ from typing import Generic, TypeVar
 from evidenceroute.ingestion.downloader import DATA_DIR, load_canonical_manifest, load_manifest
 from evidenceroute.retrieval import BM25Retriever, ChunkFilter, CorpusError, load_chunks
 from evidenceroute.research.rlm.retrieval_runtime import (
-    RetrievalConfiguration, RetrievalConfigurationError, RetrievalIdentity, RetrievalLogEntry,
+    CachedCrossEncoder, ScoringTelemetry, RetrievalConfiguration, RetrievalConfigurationError, RetrievalIdentity, RetrievalLogEntry,
     RetrievalOperationLimit, RetrievedHit, configuration_from_environment, document_filters,
-    fair_order, filters_for_pairs,
+    check_retrieval_deadline, fair_order, filters_for_pairs, retrieved_order,
+)
+from evidenceroute.retrieval.rerank import (
+    DEFAULT_RERANKER, DEFAULT_RERANKER_REVISION, SentenceTransformerCrossEncoder, rank_candidates,
 )
 from evidenceroute.schemas import Chunk, Filing, RetrievalResult, Section
 
@@ -109,6 +112,8 @@ class CorpusEnvironment:
         )
         self._injected_retriever = retriever
         self._prepared_retriever = None
+        self._reranker: CachedCrossEncoder | None = None
+        self._score_index: dict[tuple[str, str], float] = {}
         self.retrieval_identity: RetrievalIdentity | None = None
         self.retrieval_log: list[RetrievalLogEntry] = []
         self.retrieval_operations = 0
@@ -182,10 +187,9 @@ class CorpusEnvironment:
         """Construct the shared retriever once. Hybrid failure is reported and not replaced."""
         if self.retrieval_identity is not None:
             return self.retrieval_identity
-        if self.retrieval.rerank:
+        if self.retrieval.rerank and self.retrieval.mode != "hybrid":
             raise RetrievalConfigurationError(
-                "Reranking was requested, but this branch has no shared cross-encoder reranker. "
-                "Retrieval stayed on the requested mode and did not fall back."
+                "Cross-encoder reranking requires hybrid retrieval."
             )
         started = perf_counter()
         try:
@@ -214,12 +218,44 @@ class CorpusEnvironment:
                 "Hybrid retrieval failed and was not replaced with lexical search: "
                 f"{type(exc).__name__}: {exc}"
             ) from exc
+        first_stage_seconds = perf_counter() - started
+        if self.retrieval.rerank:
+            if not hasattr(retriever, "search_with_details"):
+                raise RetrievalConfigurationError("Cross-encoder reranking requires hybrid rank details.")
+            reranker_started = perf_counter()
+            revision = self.retrieval.reranker_revision
+            if revision is None and self.retrieval.reranker_model == DEFAULT_RERANKER:
+                revision = DEFAULT_RERANKER_REVISION
+            try:
+                scorer = SentenceTransformerCrossEncoder(
+                    self.retrieval.reranker_model, revision=revision, device=self.retrieval.reranker_device,
+                )
+            except Exception:
+                if self._injected_retriever is None:
+                    retriever.retrievers["dense"].close()
+                raise
+            self._reranker = CachedCrossEncoder(scorer)
+            identity = replace(
+                identity, reranking_mode="cross-encoder", reranker_model_id=scorer.model_id,
+                reranker_initialization_seconds=perf_counter() - reranker_started,
+            )
         self._prepared_retriever = retriever
-        self.retrieval_identity = replace(identity, initialization_seconds=perf_counter() - started)
+        self.retrieval_identity = replace(identity, initialization_seconds=first_stage_seconds)
         return self.retrieval_identity
 
     def retrieval_ranks_for(self, query: str, chunk_id: str) -> tuple[tuple[str, int], ...]:
         return self._rank_index.get((query, chunk_id), ())
+
+    def retrieval_score_for(self, query: str, chunk_id: str) -> float | None:
+        return self._score_index.get((query, chunk_id))
+
+    @property
+    def reranking_telemetry(self) -> ScoringTelemetry | None:
+        return self._reranker.telemetry if self._reranker is not None else None
+
+    @property
+    def passage_scorer(self) -> CachedCrossEncoder | None:
+        return self._reranker
 
     def _source_filters(
         self, filters: ChunkFilter | None, allowed: frozenset[tuple[str, str]] | None,
@@ -337,6 +373,7 @@ class CorpusEnvironment:
         self, query: str, *, filters: ChunkFilter | None = None,
         offset: int = 0, limit: int = MAX_CHUNK_ROWS,
         _allowed_sections: frozenset[tuple[str, str]] | None = None,
+        _expired: Callable[[], bool] | None = None,
     ) -> Page[RetrievalResult]:
         """Page a ranked chunk list. Lexical mode scores BM25. Hybrid mode fuses BM25 and dense search."""
         _validate_page(offset, limit, MAX_CHUNK_ROWS)
@@ -344,7 +381,7 @@ class CorpusEnvironment:
             raise ValueError(f"query must be a string of at most {MAX_QUERY_CHARS} characters")
         if not query.strip():
             return Page((), 0, None)
-        ranked = self._ranked_hits(query, filters, _allowed_sections)
+        ranked = self._ranked_hits(query, filters, _allowed_sections, _expired)
         page = _page(ranked, offset, limit)
         delivered = tuple(hit.chunk.chunk_id for hit in page.items)
         if self.retrieval_log:
@@ -357,22 +394,28 @@ class CorpusEnvironment:
     def _ranked_hits(
         self, query: str, filters: ChunkFilter | None,
         allowed: frozenset[tuple[str, str]] | None,
+        expired: Callable[[], bool] | None,
     ) -> tuple[RetrievedHit, ...]:
+        expired = expired if self.retrieval.rerank else None
+        check_retrieval_deadline(expired)
         identity = self.prepare_retrieval()
         groups = self._source_filters(filters, allowed)
         started = perf_counter()
         cached = True
         collected: list[RetrievedHit] = []
         for group in groups:
+            check_retrieval_deadline(expired)
             hits, group_cached = self._cached_group(query, group, identity.mode)
             cached = cached and group_cached
             collected.extend(hits)
-        if identity.mode == "hybrid" and len(groups) > 1:
-            ordered = fair_order(collected)
-        else:
-            ordered = sorted(collected, key=lambda hit: (
-                -hit.score, min((rank for _, rank in hit.ranks), default=10**9), hit.chunk.chunk_id,
-            ))
+        multi_source = identity.mode == "hybrid" and len(groups) > 1
+        ordered = fair_order(collected) if multi_source else sorted(collected, key=retrieved_order)
+        first_stage_seconds = perf_counter() - started
+        before = self.reranking_telemetry
+        if self._reranker is not None:
+            check_retrieval_deadline(expired)
+            ordered = self._rerank(query, ordered, multi_source, expired)
+            check_retrieval_deadline(expired)
         deduped: list[RetrievedHit] = []
         seen: set[str] = set()
         for hit in ordered:
@@ -384,17 +427,44 @@ class CorpusEnvironment:
                 ranks = {"bm25": len(deduped) + 1}
             else:
                 ranks.setdefault("fused", len(deduped) + 1)
-            ranked_hit = RetrievedHit(hit.chunk, hit.score, tuple(sorted(ranks.items())))
+            ranked_hit = replace(hit, ranks=tuple(sorted(ranks.items())))
             deduped.append(ranked_hit)
-            self._rank_index[(query, ranked_hit.chunk.chunk_id)] = ranked_hit.ranks
+            key = (query, ranked_hit.chunk.chunk_id)
+            self._rank_index[key] = ranked_hit.ranks
+            if hit.rerank_score is not None:
+                self._score_index[key] = hit.rerank_score
+            else:
+                self._score_index.pop(key, None)
         pool = tuple(deduped)
         self.retrieval_log.append(RetrievalLogEntry(
             query=query, mode=identity.mode, cached=cached, latency_seconds=perf_counter() - started,
             filters={} if filters is None else filters.model_dump(mode="json", exclude_none=True),
             candidate_ids=tuple(hit.chunk.chunk_id for hit in pool),
             ranks={hit.chunk.chunk_id: hit.rank_map() for hit in pool},
+            first_stage_seconds=first_stage_seconds,
+            rerank_scores={hit.chunk.chunk_id: hit.rerank_score for hit in pool if hit.rerank_score is not None},
+            reranking=self.reranking_telemetry.since(before) if before is not None else None,
         ))
         return pool
+
+    def _rerank(self, query: str, ordered: list[RetrievedHit], multi_source: bool,
+                expired: Callable[[], bool] | None) -> list[RetrievedHit]:
+        # Allocate the bounded pool across filings before scoring. Keep the
+        # remaining first-stage rows available to pagination.
+        pool = ordered[:self.retrieval.candidate_k]
+        pool.sort(key=lambda hit: (dict(hit.ranks)["fused"], hit.chunk.chunk_id))
+        ranked = rank_candidates(
+            query, [RetrievalResult(chunk=hit.chunk, score=hit.score) for hit in pool],
+            lambda q, passages: self._reranker.score(q, passages, expired=expired),
+        )
+        originals = {hit.chunk.chunk_id: hit for hit in pool}
+        scored = []
+        for position, hit in enumerate(ranked, start=1):
+            original = originals[hit.chunk.chunk_id]
+            scored.append(replace(original, score=hit.score, rerank_score=hit.score,
+                                  ranks=(*original.ranks, ("reranked", position))))
+        combined = scored + ordered[self.retrieval.candidate_k:]
+        return fair_order(combined) if multi_source else combined
 
     def _cached_group(self, query: str, filters: ChunkFilter, mode: str) -> tuple[tuple[RetrievedHit, ...], bool]:
         key = (mode, query, filters.model_dump_json())
@@ -423,9 +493,8 @@ class CorpusEnvironment:
             )
         fused = retriever.search_with_details(query, self.retrieval.candidate_k, active)
         return tuple(
-            RetrievedHit(
-                hit.chunk, hit.score,
-                ranks=tuple(sorted((name, rank) for name, rank in hit.ranks.items())),
-            )
-            for hit in fused
+            RetrievedHit(hit.chunk, hit.score, tuple(sorted(
+                {**hit.ranks, **({"fused": position} if self.retrieval.rerank else {})}.items()
+            )))
+            for position, hit in enumerate(fused, start=1)
         )

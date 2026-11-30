@@ -10,13 +10,19 @@ from __future__ import annotations
 
 import re
 from collections import OrderedDict, defaultdict
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from time import perf_counter
 from typing import Literal
 
+import numpy as np
 from pydantic import BaseModel, ConfigDict, Field
 
 from evidenceroute.retrieval.filters import ChunkFilter
+from evidenceroute.retrieval.rerank import (
+    DEFAULT_CANDIDATE_K, DEFAULT_RERANKER, CrossEncoderScorer, score_passages,
+)
 from evidenceroute.schemas import Chunk
 
 
@@ -26,6 +32,15 @@ class RetrievalConfigurationError(RuntimeError):
 
 class RetrievalOperationLimit(RuntimeError):
     """The execution's retrieval operation ceiling was reached."""
+
+
+class RetrievalDeadline(RuntimeError):
+    """The execution's retrieval deadline was reached."""
+
+
+def check_retrieval_deadline(expired: Callable[[], bool] | None) -> None:
+    if expired is not None and expired():
+        raise RetrievalDeadline("The retrieval deadline was reached.")
 
 
 class RetrievalConfiguration(BaseModel):
@@ -38,7 +53,10 @@ class RetrievalConfiguration(BaseModel):
     index_path: str | None = None
     embedder: Literal["sentence-transformer", "hashing"] = "sentence-transformer"
     rerank: bool = False
-    candidate_k: int = Field(default=50, ge=1, le=200)
+    candidate_k: int = Field(default=DEFAULT_CANDIDATE_K, ge=1, le=200)
+    reranker_model: str = Field(default=DEFAULT_RERANKER, min_length=1)
+    reranker_revision: str | None = None
+    reranker_device: str | None = None
     max_operations: int = Field(default=512, ge=1)
     device: str | None = None
 
@@ -51,16 +69,18 @@ class RetrievalConfiguration(BaseModel):
 
 @dataclass(frozen=True)
 class RetrievalIdentity:
-    """What was actually prepared. Reranking stays ``none`` on this branch."""
+    """Identity and preparation times of the loaded retrieval stack."""
 
     mode: Literal["lexical", "hybrid"]
     embedding_model: str | None
     index_path: str | None
     index_identity: str | None
     index_reused: bool | None
-    reranking_mode: Literal["none"]
+    reranking_mode: Literal["none", "cross-encoder"]
     candidate_k: int
     initialization_seconds: float
+    reranker_model_id: str | None = None
+    reranker_initialization_seconds: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -68,9 +88,58 @@ class RetrievedHit:
     chunk: Chunk
     score: float
     ranks: tuple[tuple[str, int], ...] = ()
+    rerank_score: float | None = None
 
     def rank_map(self) -> dict[str, int]:
         return dict(self.ranks)
+
+
+class ScoringTelemetry(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
+
+    pairs_scored: int = Field(default=0, ge=0)
+    cache_hits: int = Field(default=0, ge=0)
+    batches: int = Field(default=0, ge=0)
+    seconds: float = Field(default=0, ge=0)
+
+    def since(self, before: ScoringTelemetry) -> ScoringTelemetry:
+        return ScoringTelemetry(
+            pairs_scored=self.pairs_scored - before.pairs_scored,
+            cache_hits=self.cache_hits - before.cache_hits,
+            batches=self.batches - before.batches,
+            seconds=self.seconds - before.seconds,
+        )
+
+
+class CachedCrossEncoder:
+    """Score unique query/text pairs once per model and execution."""
+
+    def __init__(self, scorer: CrossEncoderScorer, *, batch_size: int = 8):
+        self._scorer = scorer
+        self._batch_size = batch_size
+        self.model_id = scorer.model_id
+        self._scores: dict[tuple[str, str, str], float] = {}
+        self.telemetry = ScoringTelemetry()
+
+    def score(self, query: str, passages: Sequence[str], *, expired: Callable[[], bool] | None = None) -> np.ndarray:
+        keys = [(self.model_id, query, passage) for passage in passages]
+        missing = list(dict.fromkeys(key for key in keys if key not in self._scores))
+        self.telemetry = self.telemetry.model_copy(update={
+            "cache_hits": self.telemetry.cache_hits + len(keys) - len(missing),
+        })
+        for offset in range(0, len(missing), self._batch_size):
+            check_retrieval_deadline(expired)
+            batch = missing[offset:offset + self._batch_size]
+            started = perf_counter()
+            scores = score_passages(self._scorer.score, query, [key[2] for key in batch])
+            self._scores.update((key, float(score)) for key, score in zip(batch, scores))
+            self.telemetry = self.telemetry.model_copy(update={
+                "pairs_scored": self.telemetry.pairs_scored + len(batch),
+                "batches": self.telemetry.batches + 1,
+                "seconds": self.telemetry.seconds + perf_counter() - started,
+            })
+        check_retrieval_deadline(expired)
+        return np.asarray([self._scores[key] for key in keys], dtype=np.float32)
 
 
 @dataclass
@@ -83,6 +152,9 @@ class RetrievalLogEntry:
     candidate_ids: tuple[str, ...]
     delivered_ids: tuple[str, ...] = ()
     ranks: dict[str, dict[str, int]] = field(default_factory=dict)
+    first_stage_seconds: float = 0.0
+    rerank_scores: dict[str, float] = field(default_factory=dict)
+    reranking: ScoringTelemetry | None = None
 
     def as_dict(self) -> dict:
         return {
@@ -94,6 +166,9 @@ class RetrievalLogEntry:
             "candidate_ids": list(self.candidate_ids),
             "delivered_ids": list(self.delivered_ids),
             "ranks": self.ranks,
+            "first_stage_seconds": round(self.first_stage_seconds, 6),
+            "rerank_scores": self.rerank_scores,
+            "reranking": self.reranking.model_dump() if self.reranking is not None else None,
         }
 
 
@@ -133,6 +208,11 @@ def configuration_from_environment() -> RetrievalConfiguration | None:
     import os
 
     mode = os.environ.get("EVIDENCEROUTE_RETRIEVAL_MODE")
+    rerank = os.environ.get("EVIDENCEROUTE_RERANK") or "0"
+    if rerank not in {"0", "1"}:
+        raise RetrievalConfigurationError("EVIDENCEROUTE_RERANK must be 0 or 1.")
+    if rerank == "1" and mode != "hybrid":
+        raise RetrievalConfigurationError("Cross-encoder reranking requires EVIDENCEROUTE_RETRIEVAL_MODE=hybrid.")
     if not mode:
         return None
     raw = {
@@ -140,8 +220,16 @@ def configuration_from_environment() -> RetrievalConfiguration | None:
         "embedding_model": os.environ.get("EVIDENCEROUTE_EMBEDDING_MODEL") or "BAAI/bge-small-en-v1.5",
         "index_path": os.environ.get("EVIDENCEROUTE_INDEX_PATH") or None,
         "embedder": os.environ.get("EVIDENCEROUTE_EMBEDDER") or "sentence-transformer",
-        "rerank": os.environ.get("EVIDENCEROUTE_RERANK") == "1",
+        "rerank": rerank == "1",
     }
+    for field_name, env_name in (
+        ("candidate_k", "EVIDENCEROUTE_CANDIDATE_K"),
+        ("reranker_model", "EVIDENCEROUTE_RERANKER_MODEL"),
+        ("reranker_revision", "EVIDENCEROUTE_RERANKER_REVISION"),
+        ("reranker_device", "EVIDENCEROUTE_RERANKER_DEVICE"),
+    ):
+        if value := os.environ.get(env_name):
+            raw[field_name] = value
     device = os.environ.get("EVIDENCEROUTE_EMBEDDING_DEVICE")
     if device:
         raw["device"] = device
@@ -197,6 +285,12 @@ def document_filters(filters: ChunkFilter | None, document_ids: tuple[str, ...])
     ]
 
 
+def retrieved_order(hit: RetrievedHit) -> tuple:
+    if hit.rerank_score is not None:
+        return (0, -hit.rerank_score, dict(hit.ranks)["fused"], hit.chunk.chunk_id)
+    return (1, -hit.score, min((rank for _, rank in hit.ranks), default=10**9), hit.chunk.chunk_id)
+
+
 def fair_order(hits: list[RetrievedHit]) -> list[RetrievedHit]:
     """Interleave filings so one company or fiscal year cannot fill the page.
 
@@ -208,7 +302,7 @@ def fair_order(hits: list[RetrievedHit]) -> list[RetrievedHit]:
         by_document[hit.chunk.document_id].append(hit)
 
     def _rank(hit: RetrievedHit) -> tuple:
-        return (-hit.score, min((rank for _, rank in hit.ranks), default=10**9), hit.chunk.chunk_id)
+        return retrieved_order(hit)
 
     for group in by_document.values():
         group.sort(key=_rank)
@@ -358,14 +452,29 @@ def fusion_score(ranks: tuple[tuple[str, int], ...] | dict[str, int]) -> float:
     return sum(1.0 / (60 + rank) for name, rank in mapping.items() if name in {"dense", "bm25", "fused"} and rank)
 
 
+def candidate_order(hit) -> tuple:
+    """Cross-encoder relevance first, then RRF rank within its search scope."""
+    score = hit.rerank_score
+    if score is not None:
+        return (0, -score, dict(hit.ranks).get("fused", 10**9), hit.chunk_id)
+    return (1, -fusion_score(hit.ranks), 0, hit.chunk_id)
+
+
 def bound_section_candidates(lexical: list, semantic: list, *, limit: int, strong) -> list:
-    """Keep strong lexical matches inside the section budget and fill the rest by fusion rank.
+    """Reserve direct lexical evidence and rank the other candidates inside the section budget.
 
     ``lexical`` is already ordered best-first. ``semantic`` may arrive in query execution order.
     A semantic row cannot occupy every slot while a strong lexical match is waiting.
     """
     if limit < 1:
         return []
+    if any(hit.rerank_score is not None for hit in (*lexical, *semantic)):
+        ranked = sorted((*lexical, *semantic), key=candidate_order)
+        direct = next((hit for hit in lexical if strong(hit)), None)
+        chosen = ranked[:limit]
+        if direct is not None and direct not in chosen:
+            chosen[-1] = direct
+        return chosen
     lexical_ids = {hit.chunk_id for hit in lexical}
     semantic = [hit for hit in semantic if hit.chunk_id not in lexical_ids]
     semantic.sort(key=lambda hit: (-fusion_score(hit.ranks), hit.chunk_id))
@@ -490,14 +599,55 @@ def _with_local_context(text: str, spans: dict, ordered: list[str], chosen: list
     return list(dict.fromkeys((*extra, *chosen)))
 
 
+def evidence_window(corpus, chunk: Chunk, *, query: str,
+                    expired: Callable[[], bool] | None = None,
+                    seen: set[str] | None = None,
+                    matches_requirement: Callable[[str], bool] | None = None) -> tuple[str, ...]:
+    return bounded_evidence_window(
+        chunk.text, query=query, embedder=passage_embedder(corpus),
+        scorer=getattr(corpus, "passage_scorer", None), expired=expired, seen=seen,
+        matches_requirement=matches_requirement,
+    )
+
+
+def _rank_windows(text: str, spans: dict, centers: list[str],
+                  score: Callable[[str, Sequence[str]], np.ndarray], query: str,
+                  matches_requirement: Callable[[str], bool] | None) -> tuple[str, ...]:
+    ordered = list(spans)
+    positions = {span: index for index, span in enumerate(ordered)}
+    windows: list[tuple[str, ...]] = []
+    for center in centers[:4]:
+        index = positions[center]
+        start, end = spans[center]
+        window = [center]
+        for neighbor in (index - 1, index + 1):
+            if 0 <= neighbor < len(ordered):
+                span = ordered[neighbor]
+                left, right = spans[span]
+                if max(left - end, start - right) <= 8 and max(end, right) - min(start, left) <= 700:
+                    window.append(span)
+                    start, end = min(start, left), max(end, right)
+        windows.append(tuple(sorted(window, key=positions.__getitem__)))
+    options = {window: text[spans[window[0]][0]:spans[window[-1]][1]] for window in windows}
+    if matches_requirement is not None:
+        direct = {window: excerpt for window, excerpt in options.items() if matches_requirement(excerpt)}
+        options = direct or options
+    if len(options) < 2:
+        return next(iter(options), ())
+    scores = score_passages(score, query, list(options.values()))
+    return list(options)[int(np.argmax(scores))]
+
+
 def bounded_evidence_window(
     text: str, *, query: str = "", preferred: tuple[str, ...] = (), embedder=None,
+    scorer: CachedCrossEncoder | None = None, expired: Callable[[], bool] | None = None,
+    seen: set[str] | None = None,
+    matches_requirement: Callable[[str], bool] | None = None,
 ) -> tuple[str, ...]:
     """A short canonical window. Exact spans are returned unchanged.
 
-    Token overlap orders a direct lexical hit. When overlap is absent, sentence vectors from the
-    execution embedder order the same chunk. Neighbors are added only for an antecedent or a unit.
-    Similarity does not establish that the sentence supports a claim.
+    The cross-encoder ranks up to four adjacent windows. Without it, use token overlap
+    or sentence vectors from the execution embedder. Relevance is a retrieval signal.
     """
     from evidenceroute.research.rlm.spans import passage_spans
     from evidenceroute.retrieval.tokenization import tokenize
@@ -524,6 +674,15 @@ def bounded_evidence_window(
             overlap = len(terms.intersection(tokenize(text[start:end], remove_stopwords=False))) if terms else 0
             lexical.append((overlap, -start, span))
         lexical.sort(reverse=True)
+        if scorer is not None and query.strip():
+            check_retrieval_deadline(expired)
+            centers = [span for _, _, span in lexical if span not in (seen or ())]
+            if len(spans) > 1 and centers:
+                window = _rank_windows(text, spans, centers,
+                                       lambda q, passages: scorer.score(q, passages, expired=expired), query,
+                                       matches_requirement)
+                check_retrieval_deadline(expired)
+                return window
         semantic = _semantic_order(text, spans, query, embedder) if not (lexical and lexical[0][0] > 0) else None
         positive = [span for score, span in semantic or () if score > 0 and score >= semantic[0][0] * 0.72]
         if positive:

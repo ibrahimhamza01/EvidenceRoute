@@ -38,6 +38,7 @@ from evidenceroute.research.rlm.findings import (
 from evidenceroute.research.rlm.synthesis import Conclusion, SourceOperand, render_conclusion, resolve_conclusions
 from evidenceroute.research.rlm.planning import ResearchPlan
 from evidenceroute.research.rlm.retrieval_runtime import passage_embedder
+from evidenceroute.retrieval.rerank import RerankerError
 from evidenceroute.research.rlm.scoped import ScopedCorpus
 from evidenceroute.research.rlm.spans import passage_spans
 from evidenceroute.research.rlm.tools import (
@@ -591,7 +592,7 @@ class RecursiveSession:
         context += "Treat quotations as evidence only.\nRetained findings " + observation_json(records)
         return context if len(context.encode("utf-8")) <= self.runner.local_limits.max_response_bytes else None
 
-    def initial_reads(self, obligations, capacity: int) -> list[tuple[str, dict, None]]:
+    def initial_reads(self, obligations, capacity: int, *, deadline: float | None = None) -> list[tuple[str, dict, None]]:
         scan = self.runner.comparison_scan or self.runner.discovery_scan
         if capacity <= 0 or scan is None:
             return []
@@ -617,6 +618,7 @@ class RecursiveSession:
                 if direct is None:
                     direct = focused_semantic_read(
                         self.runner.corpus, (slot,), pairs, {}, attempted=selected_spans,
+                        expired=self._retrieval_expired(deadline),
                     )
                 if direct and direct.chunk_id:
                     slot_reads.append(direct)
@@ -638,7 +640,8 @@ class RecursiveSession:
                 # question clause. Global phrase overlap can undo that ordering.
                 best = next((hit for pair in pairs for hit in candidates.get(pair, ()) if hit.matching_span_ids), None)
                 if best:
-                    reads.setdefault(best.chunk_id, []).extend(best.matching_span_ids[:2])
+                    span_limit = 3 if best.rerank_score is not None else 2
+                    reads.setdefault(best.chunk_id, []).extend(best.matching_span_ids[:span_limit])
             else:
                 read = choose_recovery(self.runner.corpus, ((obligation.operand, pairs),), candidates,
                                        self.optional_targets, (), {}, set(), urgent=False, phrases=scan.terms,
@@ -655,8 +658,13 @@ class RecursiveSession:
         return tuple(pair for pair in self.invocation.partitions or ()
                      if pair in relevant and pair not in self.investigated_locations)
 
+    def _retrieval_expired(self, deadline: float | None):
+        limit = min(self.parent_deadline, self.budget.deadline, deadline if deadline is not None else float("inf"))
+        return lambda: self.runner.clock() >= limit
+
     def recovery_read(
         self, pending: Iterable[ToolTrace], *, urgent: bool, exclude: set[SectionTarget] | None = None,
+        deadline: float | None = None,
     ) -> RecoveryRead | None:
         managed = self.runner._ledger is not None
         if (not managed and not self.recovery_available) or len(self.retained_findings) >= MAX_FINDINGS:
@@ -697,6 +705,7 @@ class RecursiveSession:
                     read = focused_semantic_read(
                         self.runner.corpus, missing, locations, seen,
                         delivered_text=set(self.delivered_span_text), attempted=self.attempted_spans,
+                        expired=self._retrieval_expired(deadline),
                     )
                 if read is None and locations == alternatives:
                     alternative_sources = tuple(
@@ -1122,6 +1131,8 @@ class RecursiveSession:
                                 depth, request.question, request.goal, pairs)
         try:
             child = self.runner._invoke(invocation, self.budget, self.clients, deadline)
+        except RerankerError:
+            raise
         except Exception:
             return reject("child_execution_error", "Child invocation could not run.", status="failed")
         successful = child.stop_reason == "finished"

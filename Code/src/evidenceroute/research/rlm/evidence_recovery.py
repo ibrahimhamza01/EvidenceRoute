@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import re
+from collections.abc import Callable
 from typing import Literal
 
 from evidenceroute.research.rlm.adaptive_scope import QuestionFocus, complementary_terms
@@ -12,6 +13,10 @@ from evidenceroute.research.rlm.discovery import Candidate
 from evidenceroute.research.rlm.environment import CorpusEnvironment
 from evidenceroute.research.rlm.findings import Finding
 from evidenceroute.research.rlm.obligations import InformationSlot, text_has_period
+from evidenceroute.research.rlm.retrieval_runtime import (
+    RetrievalConfigurationError, RetrievalDeadline, RetrievalOperationLimit,
+    bounded_evidence_window, evidence_window, passage_embedder, requirement_query,
+)
 from evidenceroute.research.rlm.spans import passage_spans
 from evidenceroute.research.rlm.synthesis import SourceOperand, distinct_operand_support
 
@@ -125,6 +130,8 @@ def information_read(
                     # Keep the adjacent span when the selected sentence depends on it for its antecedent.
                     priority = (max(direct), len(direct), int(needs_context and len(locators) > 1),
                                 -int(needs_context and len(locators) == 1), -len(locators))
+                    if getattr(corpus, "passage_scorer", None) is not None:
+                        priority = (*_relevance(hit), *priority)
                     if best is None or priority > best[0]:
                         best = priority, RecoveryRead(pair, "missing_information", chunk.chunk_id, locators)
     return best[1] if best else None
@@ -133,19 +140,18 @@ def information_read(
 def focused_semantic_read(
     corpus: CorpusEnvironment, slots: tuple[InformationSlot, ...], partitions: tuple[SectionTarget, ...],
     seen: dict[str, set[str]], *, delivered_text: set[tuple[str, str, str]] | None = None,
-    attempted: set[tuple[str, str]] | None = None,
+    attempted: set[tuple[str, str]] | None = None, expired: Callable[[], bool] | None = None,
 ) -> RecoveryRead | None:
     """Search one unresolved requirement in each of its own locations."""
     if getattr(corpus, "retrieval_mode", "lexical") != "hybrid":
         return None
-    from evidenceroute.research.rlm.retrieval_runtime import (
-        bounded_evidence_window, passage_embedder, requirement_query,
-    )
     from evidenceroute.retrieval import ChunkFilter
 
     attempted = attempted or set()
     delivered_text = delivered_text or set()
     authorized = set(partitions)
+    rerank = bool(getattr(getattr(corpus, "retrieval", None), "rerank", False))
+    deadline_args = {"_expired": expired} if rerank and expired is not None else {}
     embedder = passage_embedder(corpus)
     for slot in slots:
         query = requirement_query(slot.requirement)
@@ -155,20 +161,39 @@ def focused_semantic_read(
             try:
                 page = corpus.search_chunks(
                     query, filters=ChunkFilter(document_ids=(pair.document_id,), section_ids=(pair.section_id,)),
-                    limit=4,
+                    limit=4, **deadline_args,
                 )
-            except Exception as exc:
-                if type(exc).__name__ in {"RetrievalConfigurationError", "RetrievalOperationLimit"}:
-                    return None
-                raise
-            for hit in page.items:
+            except (RetrievalDeadline, RetrievalOperationLimit):
+                return None
+            except RetrievalConfigurationError:
+                if rerank:
+                    raise
+                return None
+            hits = page.items
+            if rerank:
+                hits = sorted(hits, key=lambda hit: not slot.rank(hit.chunk.text, hit.chunk.fiscal_year)[0])
+            for hit in hits:
                 chunk = hit.chunk
                 if (chunk.document_id, chunk.section_id) != (pair.document_id, pair.section_id):
                     continue
                 spans = passage_spans(chunk.text)
-                window = tuple(span for span in bounded_evidence_window(
-                    chunk.text, query=query, embedder=embedder,
-                ) if span in spans)
+                if rerank:
+                    known = {
+                        span for span, bounds in spans.items()
+                        if (chunk.chunk_id, span) in attempted or span in seen.get(chunk.chunk_id, ())
+                        or (pair.document_id, pair.section_id, chunk.text[slice(*bounds)]) in delivered_text
+                    }
+                    if len(known) == len(spans):
+                        continue
+                    try:
+                        window = evidence_window(
+                            corpus, chunk, query=query, expired=expired, seen=known,
+                            matches_requirement=lambda text: bool(slot.rank(text, chunk.fiscal_year)[0]),
+                        )
+                    except RetrievalDeadline:
+                        return None
+                else:
+                    window = bounded_evidence_window(chunk.text, query=query, embedder=embedder)
                 if not window or all(
                     (chunk.chunk_id, span) in attempted or span in seen.get(chunk.chunk_id, set()) for span in window
                 ):
@@ -178,6 +203,12 @@ def focused_semantic_read(
                     continue
                 return RecoveryRead(pair, "missing_information", chunk.chunk_id, window)
     return None
+
+
+def _relevance(hit: Candidate) -> tuple[bool, float, int]:
+    return (hit.rerank_score is not None,
+            hit.rerank_score if hit.rerank_score is not None else 0.0,
+            -dict(hit.ranks).get("fused", 10**9))
 
 
 def choose_recovery(
@@ -258,6 +289,12 @@ def choose_recovery(
                     continue
                 priority = (bool(anchored), bool(expected and novel),
                             passage_rank(excerpts[ranked[0]], missing_source=not supported))
+                if getattr(corpus, "passage_scorer", None) is not None:
+                    priority = (*priority[:2], *_relevance(hit), priority[-1])
+                    # Keep the selected canonical window together when its leading
+                    # excerpt meets the operand's period and coverage constraints.
+                    if hit.rerank_score is not None and not supported and not operand.period_text:
+                        ranked = tuple(excerpts)[:3]
                 choices.append((priority, RecoveryRead(pair, reason, hit.chunk_id, ranked)))
         if choices:
             _, best = max(choices, key=lambda choice: choice[0])

@@ -101,12 +101,14 @@ def run_question(config, corpus, setup, provider, directory):
         max_root_reinvestigation_calls=config["max_root_reinvestigation_calls"],
         comparative_capture=config["comparative_capture"],
     )
+    research_started = monotonic()
     result = research_question(
         config["question"], runner, limits=overall, interpretation_limits=interpretation,
         interpreter_factory=lambda: BedrockIntentInterpreter(transport, config=bedrock),
         max_groups=config["max_groups"], detailed_trace=config["detailed_trace"],
     )
-    report = {"mode": "live Bedrock", "independent_semantic_verification": False, "result": result}
+    report = {"mode": "live Bedrock", "independent_semantic_verification": False,
+              "research_seconds": monotonic() - research_started, "result": result}
     if hasattr(result, "response"):
         report["response"] = result.response
     write_json(directory / "report.json", trace_data(json.loads(observation_json(report))))
@@ -160,18 +162,26 @@ def run_corpus_demo(stage, settings, source, directory, checkpoint, provider, re
     env["EVIDENCEROUTE_EMBEDDING_MODEL"] = retrieval.embedding_model
     if retrieval.index_path:
         env["EVIDENCEROUTE_INDEX_PATH"] = retrieval.index_path
+    env["EVIDENCEROUTE_RERANK"] = "1" if retrieval.rerank else "0"
+    env["EVIDENCEROUTE_CANDIDATE_K"] = str(retrieval.candidate_k)
     if retrieval.rerank:
-        env["EVIDENCEROUTE_RERANK"] = "1"
+        env["EVIDENCEROUTE_RERANKER_MODEL"] = retrieval.reranker_model
+        for name, value in (("EVIDENCEROUTE_RERANKER_REVISION", retrieval.reranker_revision),
+                            ("EVIDENCEROUTE_RERANKER_DEVICE", retrieval.reranker_device)):
+            if value:
+                env[name] = value
+            else:
+                env.pop(name, None)
     with (directory / "report.json").open("x") as output, (directory / "stderr.log").open("x") as errors:
         return subprocess.run([sys.executable, str(source / "Code/examples" / demo), *arguments],
                               cwd=source, env=env, stdout=output, stderr=errors).returncode
 
 
-def _top_ids(corpus, query, top_k):
+def _top_ids(corpus, query, top_k, *, filters=None):
     found = []
     offset = 0
     while len(found) < top_k:
-        page = corpus.search_chunks(query, offset=offset, limit=min(10, top_k - len(found)))
+        page = corpus.search_chunks(query, filters=filters, offset=offset, limit=min(10, top_k - len(found)))
         found.extend(page.items)
         if page.next_offset is None:
             break
@@ -179,8 +189,8 @@ def _top_ids(corpus, query, top_k):
     return found
 
 
-def compare_retrieval(catalog, gold_path, top_k):
-    """Rank the saved development questions with lexical and hybrid retrieval. No provider calls."""
+def compare_retrieval(catalog, args):
+    """Compare retrieval and evidence selection locally on development questions."""
     from time import perf_counter
 
     from evidenceroute.research.rlm import CorpusEnvironment
@@ -196,18 +206,26 @@ def compare_retrieval(catalog, gold_path, top_k):
     from evidenceroute.research.rlm.tools import observation_json
     from evidenceroute.retrieval.tokenization import tokenize
 
+    from evidenceroute.retrieval import ChunkFilter
+
+    top_k, gold_path = args.top_k, args.gold
+    filters = ChunkFilter(tickers=args.ticker, fiscal_years=args.fiscal_year, section_ids=args.section)
     if type(top_k) is not int or not 1 <= top_k <= 50:
         raise ValueError("top-k must be an integer from 1 to 50.")
-    questions = [item for key, item in catalog["questions"].items() if not str(key).endswith("-v2")]
+    questions = [item for key, item in catalog["questions"].items()
+                 if not str(key).endswith("-v2") and (not args.question_id or key in args.question_id)]
     lexical = CorpusEnvironment(retrieval=RetrievalConfiguration(mode="lexical"))
     lexical_init = perf_counter()
     lexical.prepare_retrieval()
     lexical_init = perf_counter() - lexical_init
-    hybrid = CorpusEnvironment(retrieval=RetrievalConfiguration(mode="hybrid"))
+    hybrid = CorpusEnvironment(retrieval=RetrievalConfiguration(mode="hybrid", candidate_k=args.candidate_k))
     hybrid_init = perf_counter()
     identity = hybrid.prepare_retrieval()
     hybrid_init = perf_counter() - hybrid_init
     gold_rows = None
+    from evidenceroute.evaluation.benchmark import gold_groups
+    from evidenceroute.evaluation.metrics import recall_at_k
+
     gold_status = "No development gold file was available in this checkout, so recall was not computed."
     if gold_path is not None:
         import csv
@@ -216,14 +234,14 @@ def compare_retrieval(catalog, gold_path, top_k):
         gold_status = f"Scored only catalog question ids in {gold_path}. Other rows, including any held-out questions, were ignored."
 
     rows = []
-    pipeline = None
+    pipeline = probe_chunk = None
     for config in questions:
         question = config["question"]
         lexical_started = perf_counter()
-        lexical_hits = _top_ids(lexical, question, top_k)
+        lexical_hits = _top_ids(lexical, question, top_k, filters=filters)
         lexical_seconds = perf_counter() - lexical_started
         hybrid_started = perf_counter()
-        hybrid_hits = _top_ids(hybrid, question, top_k)
+        hybrid_hits = _top_ids(hybrid, question, top_k, filters=filters)
         hybrid_seconds = perf_counter() - hybrid_started
         lexical_ids = [hit.chunk.chunk_id for hit in lexical_hits]
         hybrid_ids = [hit.chunk.chunk_id for hit in hybrid_hits]
@@ -247,20 +265,21 @@ def compare_retrieval(catalog, gold_path, top_k):
             },
         }
         if gold_rows is not None:
-            from evidenceroute.evaluation.benchmark import gold_groups
-            from evidenceroute.evaluation.metrics import recall_at_k
-
             groups = gold_groups(gold_rows, config["question_id"])
             if groups:
                 row["lexical_recall_at_k"] = recall_at_k(groups, lexical_ids, top_k)
                 row["hybrid_recall_at_k"] = recall_at_k(groups, hybrid_ids, top_k)
         rows.append(row)
         if pipeline is None and hybrid_hits:
-            pipeline = _pipeline_probe(hybrid, question, hybrid_hits[0].chunk, DiscoverySpec, discover_research_plan,
+            probe_chunk = hybrid_hits[0].chunk
+            pipeline = _pipeline_probe(hybrid, question, probe_chunk, DiscoverySpec, discover_research_plan,
                                        ResearchIntent, ResearchPlan, CompanyPartition, InformationRequirement,
                                        InformationSlot, SectionTarget, focused_semantic_read, passage_spans)
     report = {
         "provider_attempts": 0,
+        "candidate_k": args.candidate_k,
+        "top_k": top_k,
+        "filters": filters.model_dump(mode="json", exclude_none=True),
         "reranking_mode": "none",
         "lexical_initialization_seconds": round(lexical_init, 4),
         "index_initialization_seconds": round(hybrid_init, 4),
@@ -278,6 +297,42 @@ def compare_retrieval(catalog, gold_path, top_k):
         "hybrid_operations": hybrid.retrieval_operations,
         "hybrid_cache_hits": hybrid.retrieval_cache_hits,
     }
+    if args.rerank:
+        hybrid._prepared_retriever.retrievers["dense"].close()
+        reranked = CorpusEnvironment(retrieval=RetrievalConfiguration(
+            mode="hybrid", rerank=True, candidate_k=args.candidate_k, reranker_device=args.reranker_device,
+        ))
+        report["reranker"] = reranked.prepare_retrieval()
+        report["reranking_mode"] = "cross-encoder"
+        for row, config in zip(rows, questions):
+            question = config["question"]
+            event_start = len(reranked.retrieval_log)
+            started = perf_counter()
+            hits = _top_ids(reranked, question, top_k, filters=filters)
+            row["reranked_seconds"] = perf_counter() - started
+            row["reranked_ids"] = [hit.chunk.chunk_id for hit in hits]
+            row["reranked_events"] = [event.as_dict() for event in reranked.retrieval_log[event_start:]]
+            if gold_rows is not None:
+                groups = gold_groups(gold_rows, config["question_id"])
+                if groups:
+                    row["reranked_recall_at_k"] = recall_at_k(groups, row["reranked_ids"], top_k)
+            before = reranked.reranking_telemetry
+            started = perf_counter()
+            repeated = _top_ids(reranked, question, top_k, filters=filters)
+            row["repeat_seconds"] = perf_counter() - started
+            row["repeat_scoring"] = reranked.reranking_telemetry.since(before)
+            assert repeated == hits
+        if probe_chunk is not None:
+            report["reranked_evidence_pipeline"] = _pipeline_probe(
+                reranked, questions[0]["question"], probe_chunk, DiscoverySpec, discover_research_plan,
+                ResearchIntent, ResearchPlan, CompanyPartition, InformationRequirement,
+                InformationSlot, SectionTarget, focused_semantic_read, passage_spans,
+            )
+        report["reranking_telemetry"] = reranked.reranking_telemetry
+        report["reranked_operations"] = reranked.retrieval_operations
+        reranked._prepared_retriever.retrievers["dense"].close()
+    else:
+        hybrid._prepared_retriever.retrievers["dense"].close()
     print(json.dumps(json.loads(observation_json(report)), indent=2))
     return 0
 
@@ -295,7 +350,11 @@ def _pipeline_probe(corpus, question, chunk, discovery_spec, discover, intent_ty
     plan = plan_type(intent, (chunk.ticker,), (partition_type(chunk.ticker, question, (pair,)),), ())
     phrase = "exact phrase absent from this retrieved passage"
     spec = discovery_spec(topic=question, phrases=(phrase,), max_candidates_per_section=8)
+    from time import perf_counter
+
+    started = perf_counter()
     scan = discover(corpus, plan, spec, max_chunks=40, max_pages=8, deadline_seconds=30)
+    discovery_seconds = perf_counter() - started
     semantic = [hit for row in scan.sections for hit in row.candidates if hit.semantic]
     shown = semantic[0] if semantic else None
     window_text = None
@@ -304,15 +363,38 @@ def _pipeline_probe(corpus, question, chunk, discovery_spec, discover, intent_ty
         spans = passage_spans(source.text)
         window_text = " ".join(source.text[slice(*spans[span])] for span in shown.matching_span_ids if span in spans)
     slot = slot_type(requirement_type(kind="description", subject=question[:100]), (pair,))
-    recovery = focused_read(corpus, (slot,), (pair,), {})
+    recovery_started = perf_counter()
+    deadline = {"expired": lambda: perf_counter() >= started + 30} if getattr(corpus, "passage_scorer", None) else {}
+    recovery = focused_read(corpus, (slot,), (pair,), {}, **deadline)
+    recovery_seconds = perf_counter() - recovery_started
     recovery_text = None
+    provenance_verified = None
     if recovery and recovery.chunk_id:
         source = corpus.get_chunk(recovery.chunk_id)
         spans = passage_spans(source.text)
-        recovery_text = " ".join(source.text[slice(*spans[span])] for span in recovery.spans if span in spans)
+        from evidenceroute.research.rlm.tools import CorpusToolDispatcher
+
+        delivered = CorpusToolDispatcher(corpus, max_response_bytes=4000, include_spans=True).dispatch(
+            "get_spans", {"chunk_id": source.chunk_id, "span_ids": list(recovery.spans)},
+        )
+        excerpts = json.loads(delivered.content)["result"]["spans"]
+        recovery_text = " ".join(excerpts[span] for span in recovery.spans)
+        for span, excerpt in excerpts.items():
+            start, end = spans[span]
+            original = corpus.get_section(
+                source.document_id, source.section_id, offset=source.char_start + start, limit=end - start,
+            )
+            assert original.text == excerpt
+        provenance_verified = True
     return {
         "section": {"document_id": chunk.document_id, "section_id": chunk.section_id, "ticker": chunk.ticker},
         "semantic_candidate_ids": [hit.chunk_id for hit in semantic],
+        "selected_candidates": [hit for row in scan.sections for hit in row.candidates],
+        "discovery_seconds": discovery_seconds,
+        "focused_recovery_seconds": recovery_seconds,
+        "elapsed_seconds": perf_counter() - started,
+        "stop_reason": scan.stop_reason,
+        "provenance_verified": provenance_verified,
         "phrase_free_candidate": None if shown is None else {
             "chunk_id": shown.chunk_id,
             "exact_phrase_present": phrase.casefold() in corpus.get_chunk(shown.chunk_id).text.casefold(),
@@ -348,13 +430,23 @@ def main(argv=None):
         help="Compare lexical and hybrid retrieval locally. Does not call Bedrock.",
     )
     compare.add_argument("--gold", type=Path, help="Optional development gold_evidence.csv. Held-out rows are not used.")
+    for command in (run, compare):
+        command.add_argument("--rerank", action="store_true", help="Use the shared BGE cross-encoder with hybrid retrieval.")
+        command.add_argument("--candidate-k", type=int, default=50, help="Hybrid depth and maximum cross-encoder pool.")
+        command.add_argument("--reranker-device", help="Cross-encoder device, for example cpu.")
     compare.add_argument("--top-k", type=int, default=10)
+    compare.add_argument("--question-id", action="append", choices=tuple(key for key in catalog["questions"] if not key.endswith("-v2")))
+    compare.add_argument("--ticker", action="append")
+    compare.add_argument("--fiscal-year", action="append", type=int)
+    compare.add_argument("--section", action="append")
     compare.add_argument("--source-root", type=Path, default=ROOT)
     args = parser.parse_args(argv)
     if args.command == "limits":
         print(json.dumps(catalog["limits"][args.name], indent=2))
         return 0
     if args.command == "run":
+        if args.rerank and args.retrieval != "hybrid":
+            parser.error("--rerank requires --retrieval hybrid.")
         stage = args.experiment
         if (stage in {"corpus-continue", "corpus-verify"}) != bool(args.checkpoint):
             parser.error("--checkpoint is required only for corpus-continue and corpus-verify.")
@@ -375,14 +467,22 @@ def main(argv=None):
         from evidenceroute.research.rlm.tools import observation_json
 
         if args.command == "compare-retrieval":
-            return compare_retrieval(catalog, args.gold, args.top_k)
+            return compare_retrieval(catalog, args)
 
         revision = git(source, "rev-parse", "HEAD")
         dirty = bool(git(source, "status", "--porcelain", "--untracked-files=no", "--", "Code/src", "Code/examples"))
         retrieval_mode = getattr(args, "retrieval", "lexical")
-        retrieval = RetrievalConfiguration(mode=retrieval_mode)
+        retrieval_options = {}
+        if args.command == "run" and (args.rerank or args.candidate_k != 50):
+            retrieval_options.update(rerank=args.rerank, candidate_k=args.candidate_k)
+            if args.reranker_device:
+                retrieval_options["reranker_device"] = args.reranker_device
+        retrieval = RetrievalConfiguration(mode=retrieval_mode, **retrieval_options)
         corpus = CorpusEnvironment(retrieval=retrieval)
-        prepare_now = args.command == "run" and (retrieval_mode == "hybrid" or args.live)
+        prepare_now = args.command == "run" and (
+            (not args.live and retrieval_mode == "hybrid")
+            or (args.live and stage in catalog["questions"])
+        )
         retrieval_started = monotonic()
         retrieval_identity = corpus.prepare_retrieval() if prepare_now else None
         retrieval_init_seconds = None if retrieval_identity is None else monotonic() - retrieval_started
@@ -438,7 +538,9 @@ def main(argv=None):
                 "index_path": None if retrieval_identity is None else retrieval_identity.index_path,
                 "index_identity": None if retrieval_identity is None else retrieval_identity.index_identity,
                 "index_reused": None if retrieval_identity is None else retrieval_identity.index_reused,
-                "reranking_mode": "none",
+                "reranking_mode": "cross-encoder" if retrieval.rerank else "none",
+                "reranker_model_id": getattr(retrieval_identity, "reranker_model_id", None),
+                "reranker_initialization_seconds": getattr(retrieval_identity, "reranker_initialization_seconds", None),
                 "candidate_k": retrieval.candidate_k,
                 "index_initialization_seconds": retrieval_init_seconds,
             },
@@ -474,16 +576,20 @@ def main(argv=None):
                          if previous else 0)
                 summary["pass_usage"] = [item.usage for item in runs[start:]]
                 summary["combined_usage"] = checkpoint.combined_usage
-            if config and summary["report"]:
-                result = read_json(report_path)["result"]
-                summary["pass_usage"] = [result["usage"]]
+            report = read_json(report_path) if summary["report"] else {}
+            if config and report:
+                summary["pass_usage"] = [report["result"]["usage"]]
+            summary["research_seconds"] = report.get("research_seconds")
             summary["retrieval"] = {
                 "mode": corpus.retrieval_mode,
                 "operations": corpus.retrieval_operations,
                 "cache_hits": corpus.retrieval_cache_hits,
                 "index_initialization_seconds": retrieval_init_seconds,
                 "events": [entry.as_dict() for entry in corpus.retrieval_log],
+                "reranking": getattr(corpus, "reranking_telemetry", None),
             }
+            if not config and report:
+                summary["retrieval"] = report.get("retrieval", summary["retrieval"])
             write_json(directory / "run-summary.json", json.loads(observation_json(summary)))
         print(directory)
         return exit_code

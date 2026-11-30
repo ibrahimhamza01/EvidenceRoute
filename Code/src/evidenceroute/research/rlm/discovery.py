@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from time import monotonic
 from typing import Annotated
 
@@ -170,6 +170,7 @@ class Candidate:
     matching_span_ids: tuple[str, ...]
     semantic: bool = False
     ranks: tuple[tuple[str, int], ...] = ()
+    rerank_score: float | None = None
 
 
 @dataclass(frozen=True)
@@ -272,6 +273,7 @@ class _SectionScan:
     candidates: list[Candidate] = field(default_factory=list)
     ranks: dict[str, tuple] = field(default_factory=dict)
     passages: list[tuple[str, tuple[str, ...]]] = field(default_factory=list)
+    rerank_queries: dict[str, str] = field(default_factory=dict)
     question_rank: dict[str, tuple[int, float]] = field(default_factory=dict)
 
 
@@ -409,7 +411,9 @@ def _scan(
         meta = section.metadata
         lexical = [hit for hit in section.candidates if not hit.semantic]
         semantic = [hit for hit in section.candidates if hit.semantic]
-        from evidenceroute.research.rlm.retrieval_runtime import bound_section_candidates, fusion_score
+        from evidenceroute.research.rlm.retrieval_runtime import (
+            RetrievalDeadline, bound_section_candidates, candidate_order, evidence_window,
+        )
 
         def _strong(hit, section=section) -> bool:
             rank = section.ranks.get(hit.chunk_id, ())
@@ -421,8 +425,10 @@ def _scan(
 
         if spec is None:
             lexical.sort(key=lambda hit: (-len(hit.terms), hit.chunk_id))
-            semantic.sort(key=lambda hit: (-fusion_score(hit.ranks), hit.chunk_id))
+            semantic.sort(key=candidate_order)
             candidates = [*lexical, *semantic[:8]]
+            if any(hit.rerank_score is not None for hit in candidates):
+                candidates.sort(key=candidate_order)
         else:
             lexical.sort(key=lambda hit: (
                 tuple(-value for value in section.question_rank.get(hit.chunk_id, (0, 0, 0, 0.0))),
@@ -431,6 +437,18 @@ def _scan(
             candidates = bound_section_candidates(
                 lexical, semantic, limit=spec.max_candidates_per_section, strong=_strong,
             )
+        if section.rerank_queries:
+            for index, hit in enumerate(candidates):
+                query = section.rerank_queries.get(hit.chunk_id)
+                if query is None or _strong(hit):
+                    continue
+                try:
+                    window = evidence_window(corpus, corpus.get_chunk(hit.chunk_id), query=query,
+                                             expired=lambda: clock() >= deadline)
+                except RetrievalDeadline:
+                    stop = "deadline"
+                    break
+                candidates[index] = replace(hit, matching_span_ids=window or hit.matching_span_ids)
         rows.append(ScannedSection(section.pair, meta.ticker, meta.fiscal_year, meta.chunk_count, section.scanned,
                                    tuple(candidates), sum(1 for hit in section.candidates if hit.terms)))
     return CorpusScan(terms, tuple(sorted(set(plan.intent.fiscal_years))), tuple(rows), pages, chars, clock() - started,
@@ -442,10 +460,9 @@ def _attach_semantic_candidates(
     clock: Callable[[], float],
 ) -> tuple[int, str | None]:
     """Add per-section hybrid hits. Exact-phrase misses stay in the candidate list."""
-    from dataclasses import replace
-
     from evidenceroute.research.rlm.retrieval_runtime import (
-        best_ranks, bounded_evidence_window, passage_embedder, retrieval_queries,
+        RetrievalDeadline, best_ranks, bounded_evidence_window, candidate_order, passage_embedder,
+        retrieval_queries,
     )
     from evidenceroute.retrieval import ChunkFilter
     from evidenceroute.research.rlm.environment import MAX_CHUNK_ROWS
@@ -456,7 +473,7 @@ def _attach_semantic_candidates(
         return 0, None
     primary = queries[0]
     active = [section for section in sections if section.metadata.chunk_count]
-    schedule = [(section, primary) for section in active]
+    rerank = bool(getattr(getattr(corpus, "retrieval", None), "rerank", False))
     limit = min(MAX_CHUNK_ROWS, spec.max_candidates_per_section if spec is not None else 8)
     embedder = passage_embedder(corpus)
     added = 0
@@ -492,12 +509,10 @@ def _attach_semantic_candidates(
             page = corpus.search_chunks(
                 query, filters=ChunkFilter(
                     document_ids=(section.pair.document_id,), section_ids=(section.pair.section_id,),
-                ), limit=limit,
+                ), limit=limit, **({"_expired": lambda: clock() >= deadline} if rerank else {}),
             )
-        except Exception as exc:
-            if type(exc).__name__ in {"RetrievalConfigurationError", "RetrievalOperationLimit"}:
-                raise
-            raise
+        except RetrievalDeadline:
+            return "deadline"
         added += 1
         by_id = {hit.chunk_id: index for index, hit in enumerate(section.candidates)}
         for result in page.items:
@@ -506,6 +521,23 @@ def _attach_semantic_candidates(
                 continue
             ranks = tuple(corpus.retrieval_ranks_for(query, chunk.chunk_id))
             index = by_id.get(chunk.chunk_id)
+            if rerank:
+                score = corpus.retrieval_score_for(query, chunk.chunk_id)
+                if index is not None:
+                    current = section.candidates[index]
+                    fresh = replace(current, ranks=ranks, rerank_score=score)
+                    if candidate_order(fresh) >= candidate_order(current):
+                        if query != primary and current.semantic:
+                            section.rerank_queries[chunk.chunk_id] = query
+                        continue
+                    section.candidates[index] = fresh
+                else:
+                    window = bounded_evidence_window(chunk.text, query=query)
+                    section.candidates.append(Candidate(chunk.chunk_id, (), window, semantic=True,
+                                                        ranks=ranks, rerank_score=score))
+                    by_id[chunk.chunk_id] = len(section.candidates) - 1
+                section.rerank_queries[chunk.chunk_id] = query
+                continue
             window = bounded_evidence_window(chunk.text, query=query, embedder=embedder)
             if index is not None:
                 current = section.candidates[index]
@@ -520,18 +552,21 @@ def _attach_semantic_candidates(
             by_id[chunk.chunk_id] = len(section.candidates) - 1
         return None
 
-    for section, query in schedule:
+    covered = {section.pair for section in active if _covers(section, primary)} if rerank else set()
+
+    def schedule():
+        yield from ((section, primary) for section in active if section.pair not in covered)
+        for query in queries[1:]:
+            for section in active:
+                if not _covers(section, query):
+                    yield section, query
+        yield from ((section, primary) for section in active if section.pair in covered)
+
+    for section, query in schedule():
         stop = _search(section, query)
         if stop:
             return added, stop
-    for query in queries[1:]:
-        for section in active:
-            if _covers(section, query):
-                continue
-            stop = _search(section, query)
-            if stop:
-                return added, stop
-    return added, stop
+    return added, None
 
 
 def _better_dense(new: tuple[tuple[str, int], ...], old: tuple[tuple[str, int], ...]) -> bool:

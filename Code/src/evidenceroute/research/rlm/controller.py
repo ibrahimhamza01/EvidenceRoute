@@ -545,7 +545,7 @@ class RootController:
                             and decision_slots >= 1 and read_slots >= 2
                             and budget.provider_attempts < budget.limits.max_provider_attempts):
                         read = _recursive.recovery_read(
-                            pending_operations, urgent=min(decision_slots, read_slots) <= 2,
+                            pending_operations, urgent=min(decision_slots, read_slots) <= 2, deadline=deadline,
                         )
                         if read is not None and _recursive.allow_investigation_tool(read.tool, read.arguments, tool_slots):
                             _recursive.recovery_used = True
@@ -605,7 +605,7 @@ class RootController:
                     handoff_blockers = ("no_validated_findings",)
                 if _recursive.focused_investigation and _recursive.submitted_findings:
                     capture_pending = bool(_recursive.capture_candidates(pending_operations))
-                    recovery_pending = bool(_recursive.recovery_read(pending_operations, urgent=False))
+                    recovery_pending = bool(_recursive.recovery_read(pending_operations, urgent=False, deadline=deadline))
                     topical_ready = _recursive.topical_evidence_ready()
                     blockers = []
                     if _recursive.capture_sufficiency != "sufficient":
@@ -978,6 +978,7 @@ class RootController:
                 )
             else:
                 result = self._dispatcher.dispatch(action.name, action.arguments,
+                                                   expired=lambda: self._clock() >= deadline,
                                                    delivered_chunks=recursive.direct_ids if recursive else None,
                                                    delivered_spans=recursive.delivered_span_text
                                                    if recursive and (recursive.compact_comparative or recursive.compact_generic_reads) else None,

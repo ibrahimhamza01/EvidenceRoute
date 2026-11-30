@@ -163,7 +163,7 @@ def run_investigator(controller, question, scope, session) -> ExecutionTrace:
     gaps = session.information_gaps()
     if any(len(set(slot.locations).intersection(session.invocation.partitions or ())) > 1 for slot in gaps):
         initial_capacity = max(min(len(requested), initial_capacity), initial_capacity - 2)
-    initial = session.initial_reads(requested, initial_capacity)
+    initial = session.initial_reads(requested, initial_capacity, deadline=deadline)
     if initial and limits.max_iterations and budget.provider_attempts < budget.limits.max_provider_attempts:
         read_host(initial, 0, "investigation")
 
@@ -205,7 +205,7 @@ def run_investigator(controller, question, scope, session) -> ExecutionTrace:
         open_sources = {pair for item in requested if not any(item.accepts(finding) for finding in retained)
                         for pair in item.locations}
         if not candidates and slots >= 2 and iteration > 1:
-            read = session.recovery_read(pending, urgent=True, exclude=attempted_recovery)
+            read = session.recovery_read(pending, urgent=True, exclude=attempted_recovery, deadline=deadline)
             supplementary = read is not None and read.pair not in open_sources
             open_obligations = sum(not any(item.accepts(finding) for finding in retained) for item in requested)
             if supplementary and slots < open_obligations + 2:

@@ -20,6 +20,10 @@ class ScopedCorpus:
         self._pairs = frozenset((p.document_id, p.section_id) for p in partitions)
         self._documents = frozenset(p.document_id for p in partitions)
 
+    @property
+    def passage_scorer(self):
+        return getattr(self._corpus, "passage_scorer", None)
+
     def get_filing(self, document_id: str):
         self._require(document_id)
         return self._corpus.get_filing(document_id)

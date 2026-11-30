@@ -159,7 +159,8 @@ def test_semantic_candidate_reaches_span_delivery_without_the_query_phrase(tmp_p
     )
 
 
-def test_hybrid_checkpoint_round_trip_resumes_with_phrase_free_candidates(tmp_path):
+@pytest.mark.parametrize("rerank", (False, True))
+def test_hybrid_checkpoint_round_trip_resumes_with_phrase_free_candidates(tmp_path, monkeypatch, rerank):
     manifest, directory, _, chunks = _snapshot(tmp_path)
     semantic = next(chunk for chunk in chunks if "analytics platform" in chunk.text)
     lexical = next(chunk for chunk in chunks if "supply interruptions" in chunk.text)
@@ -167,9 +168,20 @@ def test_hybrid_checkpoint_round_trip_resumes_with_phrase_free_candidates(tmp_pa
         FusedHit(semantic, 0.4, ranks={"dense": 1}),
         FusedHit(lexical, 0.2, ranks={"bm25": 1}),
     ])
+    if rerank:
+        import numpy as np
+
+        class Scorer:
+            model_id = "test-checkpoint-reranker"
+
+            def score(self, query, passages):
+                return np.array([0.9 if "analytics" in text else 0.1 for text in passages])
+
+        monkeypatch.setattr("evidenceroute.research.rlm.environment.SentenceTransformerCrossEncoder",
+                            lambda *args, **kwargs: Scorer())
     corpus = CorpusEnvironment(
         manifest_path=manifest, processed_dir=directory,
-        retrieval=RetrievalConfiguration(mode="hybrid"), retriever=retriever,
+        retrieval=RetrievalConfiguration(mode="hybrid", rerank=rerank), retriever=retriever,
     )
     intent = ResearchIntent(
         question="How did the platform affect subscription sales?",
@@ -204,10 +216,15 @@ def test_hybrid_checkpoint_round_trip_resumes_with_phrase_free_candidates(tmp_pa
     loaded = load_checkpoint(path, corpus)
     assert loaded == checkpoint
 
+    if rerank:
+        assert loaded.retrieval.reranker_model_id == "test-checkpoint-reranker"
+        assert dict(hit.ranks)["reranked"] == 1
+        assert hit.rerank_score > 0
+
     # A legacy or lexical cache still cannot exceed the lexical inventory.
     for retrieval in (None, RetrievalCheckpoint(mode="lexical")):
         save_checkpoint(path, loaded.model_copy(update={"retrieval": retrieval}))
-        with pytest.raises(CheckpointError, match="invalid candidate inventory"):
+        with pytest.raises(CheckpointError, match="invalid (candidate inventory|cross-encoder ranking metadata)"):
             load_checkpoint(path, corpus)
 
     lexical_corpus = CorpusEnvironment(manifest_path=manifest, processed_dir=directory)
@@ -282,13 +299,13 @@ def test_hybrid_failure_is_not_replaced_with_lexical_search(tmp_path, monkeypatc
         environment.search_chunks("supply")
 
 
-def test_reranking_request_fails_when_the_shared_reranker_is_absent(tmp_path):
+def test_reranking_requires_hybrid_retrieval(tmp_path):
     manifest, directory, *_ = _snapshot(tmp_path)
     environment = CorpusEnvironment(
         manifest_path=manifest, processed_dir=directory,
         retrieval=RetrievalConfiguration(mode="lexical", rerank=True),
     )
-    with pytest.raises(RetrievalConfigurationError, match="cross-encoder"):
+    with pytest.raises(RetrievalConfigurationError, match="requires hybrid"):
         environment.search_chunks("supply")
 
 
@@ -385,3 +402,191 @@ def test_real_sentence_transformer_index_is_reused():
     ranks = dict(environment.retrieval_ranks_for(query, page.items[0].chunk.chunk_id))
     assert "dense" in ranks and "bm25" in ranks and "fused" in ranks
     environment._prepared_retriever.retrievers["dense"].close()
+
+
+def test_reranked_pool_survives_selection_and_keeps_coverage_and_provenance(tmp_path, monkeypatch):
+    import json
+
+    import numpy as np
+
+    from evidenceroute.research.rlm.adaptive_scope import QuestionFocus, _rank_probe_passages
+    from evidenceroute.research.rlm.scoped import ScopedCorpus
+    from evidenceroute.research.rlm.tools import EvidenceRef
+
+    manifest, directory, _, chunks = _snapshot(tmp_path)
+    direct = next(chunk for chunk in chunks if "interruptions" in chunk.text)
+    relevant = next(chunk for chunk in chunks if "analytics platform" in chunk.text)
+    other_source = next(chunk for chunk in chunks if chunk.ticker == "ACME" and chunk.section_id == "item_1")
+    fused = [
+        FusedHit(direct, 0.03, {"bm25": 1, "dense": 1}),
+        FusedHit(relevant, 0.02, {"dense": 2}),
+        FusedHit(other_source, 0.01, {"bm25": 2}),
+    ]
+
+    class Scorer:
+        model_id = "test-cross-encoder"
+        calls = []
+
+        def score(self, query, passages):
+            self.calls.append((query, tuple(passages)))
+            return np.array([-1 if "analytics platform" in text else -5 for text in passages])
+
+    scorer = Scorer()
+    monkeypatch.setattr("evidenceroute.research.rlm.environment.SentenceTransformerCrossEncoder",
+                        lambda *args, **kwargs: scorer)
+    config = RetrievalConfiguration(mode="hybrid", rerank=True, candidate_k=3)
+    env = CorpusEnvironment(manifest_path=manifest, processed_dir=directory, retrieval=config,
+                            retriever=_ScriptedHybrid(fused))
+    question = "What disrupted supply and changed subscription sales?"
+    pair = SectionTarget(relevant.document_id, relevant.section_id)
+    other = SectionTarget(other_source.document_id, other_source.section_id)
+    filters = ChunkFilter(document_ids=(pair.document_id,), section_ids=(pair.section_id,))
+
+    assert env.search_chunks(question, filters=filters, limit=2).items[0].chunk == relevant
+    assert dict(env.retrieval_ranks_for(question, relevant.chunk_id)) == {"dense": 2, "fused": 2, "reranked": 1}
+    assert dict(env.retrieval_ranks_for(question, direct.chunk_id)) == {
+        "bm25": 1, "dense": 1, "fused": 1, "reranked": 2,
+    }
+    broader = env.search_chunks(question, limit=2)
+    assert [result.chunk for result in broader.items] == [relevant, other_source]
+    assert len(scorer.calls) == 2
+    assert scorer.calls[-1][1] == (other_source.text,)
+    assert env.search_chunks(question, limit=2) == broader
+    assert env.reranking_telemetry.pairs_scored == 3
+    assert env.reranking_telemetry.cache_hits == 5
+
+    intent = ResearchIntent(
+        company_selection="explicit", companies=(relevant.ticker,), fiscal_years=(relevant.fiscal_year,),
+        section_ids=(relevant.section_id,), objective="review", topic=question,
+        comprehensive=False, inferred_fields=(), question=question,
+    )
+    plan = ResearchPlan(intent, (relevant.ticker,), (CompanyPartition(relevant.ticker, question, (pair,)),), ())
+    spec = DiscoverySpec(topic=question, phrases=("supply interruptions",), max_candidates_per_section=2)
+    scan = discover_research_plan(env, plan, spec, max_chunks=20, max_pages=8)
+    assert [hit.chunk_id for hit in scan.sections[0].candidates] == [relevant.chunk_id, direct.chunk_id]
+
+    focus = QuestionFocus.from_question(question, spec.phrases)
+    scoped_hits = env.search_chunks(question, filters=filters, limit=2).items
+    probed, _, direct_terms = _rank_probe_passages(
+        list(scoped_hits), focus, set(focus.phrases), retain_semantic=True, corpus=env, query=question,
+    )
+    assert [hit.chunk_id for hit in probed] == [relevant.chunk_id, direct.chunk_id]
+    assert direct_terms == {"supply interruptions"}
+    slot = InformationSlot(InformationRequirement(kind="description", subject="subscription sales"), (pair,))
+    recovery = focused_semantic_read(env, (slot,), (pair,), {})
+    assert recovery.chunk_id == relevant.chunk_id
+    assert set(recovery.spans) <= set(passage_spans(relevant.text))
+
+    dispatcher = CorpusToolDispatcher(ScopedCorpus(env, (pair, other)), max_response_bytes=4000,
+                                      include_spans=True, candidate_search=True)
+    response = dispatcher.dispatch("search_chunks", {"query": question, "limit": 2})
+    first, second = json.loads(response.content)["result"]["items"]
+    assert first["source"]["chunk_id"] == relevant.chunk_id
+    assert second["source"]["chunk_id"] == other_source.chunk_id
+    snippet = dispatcher.dispatch("get_spans", {"chunk_id": relevant.chunk_id, "span_ids": first["span_ids"]})
+    assert snippet.evidence == (EvidenceRef.from_chunk(relevant),)
+    for span, quote in json.loads(snippet.content)["result"]["spans"].items():
+        start, end = passage_spans(relevant.text)[span]
+        section = env.get_section(pair.document_id, pair.section_id)
+        assert section.text[relevant.char_start + start:relevant.char_start + end] == quote
+
+    plain = CorpusEnvironment(manifest_path=manifest, processed_dir=directory,
+                              retrieval=config.model_copy(update={"rerank": False}),
+                              retriever=_ScriptedHybrid(fused))
+    assert plain.search_chunks(question, filters=filters, limit=2).items[0].chunk == direct
+    assert plain.reranking_telemetry is None
+
+
+def test_reranking_window_keeps_adjacent_canonical_spans_and_reuses_scores():
+    import numpy as np
+
+    from evidenceroute.research.rlm.retrieval_runtime import CachedCrossEncoder, bounded_evidence_window
+
+    text = ("Sales figures and reasons are detailed separately. "
+            "Administrative notes follow. Page intentionally left blank. "
+            "Prices rose after supply contracted. This raised revenue by 5 percent.")
+    query = "Why did prices rise?"
+
+    class Scorer:
+        model_id = "test-window-cross-encoder"
+
+        def score(self, query, passages):
+            return np.array([len(passage) if "contracted" in passage else -1 for passage in passages])
+
+    scorer = CachedCrossEncoder(Scorer())
+    selected = bounded_evidence_window(text, query=query, scorer=scorer)
+    assert selected == bounded_evidence_window(text, query=query, scorer=scorer)
+    excerpts = [text[slice(*passage_spans(text)[span])] for span in selected]
+    assert "Prices rose after supply contracted." in excerpts
+    assert "This raised revenue by 5 percent." in excerpts
+    assert 1 <= scorer.telemetry.pairs_scored <= 4
+    assert scorer.telemetry.batches == 1
+
+
+def test_reranked_checkpoint_compatibility_and_failed_scoring(tmp_path, monkeypatch):
+    import numpy as np
+
+    from evidenceroute.research.rlm.checkpoint import _retrieval_checkpoint
+    from evidenceroute.research.rlm.retrieval_runtime import RetrievalDeadline
+    from evidenceroute.retrieval.rerank import RerankerError
+
+    manifest, directory, _, chunks = _snapshot(tmp_path)
+
+    class Scorer:
+        model_id = "test-model"
+
+        def score(self, query, passages):
+            return np.array([np.nan] * len(passages))
+
+    monkeypatch.setattr("evidenceroute.research.rlm.environment.SentenceTransformerCrossEncoder", lambda *args, **kwargs: Scorer())
+    config = RetrievalConfiguration(mode="hybrid", rerank=True)
+    env = CorpusEnvironment(manifest_path=manifest, processed_dir=directory, retrieval=config,
+                            retriever=_ScriptedHybrid([FusedHit(chunks[0], 0.01, {"bm25": 1})]))
+    with pytest.raises(RetrievalDeadline):
+        env.search_chunks("supply", _expired=lambda: True)
+    assert env.retrieval_identity is None
+    with pytest.raises(RerankerError, match="non-finite"):
+        env.search_chunks("supply")
+    assert not env.retrieval_log
+    recorded = _retrieval_checkpoint(env)
+    loaded = RetrievalCheckpoint.model_validate_json(recorded.model_dump_json(), strict=True)
+    assert loaded == recorded
+    assert loaded.reranking_telemetry.pairs_scored == 0
+
+    class Saved:
+        retrieval = loaded
+
+    _require_same_retrieval(Saved(), env)
+    for change, message in (({"rerank": False}, "reranking mode"), ({"candidate_k": 49}, "candidate depth")):
+        mismatch = CorpusEnvironment(manifest_path=manifest, processed_dir=directory,
+                                     retrieval=config.model_copy(update=change))
+        with pytest.raises(CheckpointError, match=message):
+            _require_same_retrieval(Saved(), mismatch)
+    Saved.retrieval = loaded.model_copy(update={"reranker_model_id": "different-model"})
+    with pytest.raises(CheckpointError, match="reranker model identity"):
+        _require_same_retrieval(Saved(), env)
+
+
+def test_deadline_stops_new_batches_and_keeps_completed_scores():
+    import numpy as np
+
+    from evidenceroute.research.rlm.retrieval_runtime import CachedCrossEncoder, RetrievalDeadline
+
+    class Scorer:
+        model_id = "test-batching"
+        calls = 0
+
+        def score(self, query, passages):
+            self.calls += 1
+            return np.arange(len(passages))
+
+    model = Scorer()
+    scorer = CachedCrossEncoder(model, batch_size=2)
+    passages = ["one", "two", "three", "four"]
+    with pytest.raises(RetrievalDeadline):
+        scorer.score("question", passages, expired=lambda: model.calls >= 1)
+    assert scorer.telemetry.pairs_scored == 2
+    assert model.calls == 1
+    assert scorer.score("question", passages).tolist() == [0, 1, 0, 1]
+    assert scorer.telemetry.pairs_scored == 4
+    assert scorer.telemetry.cache_hits == 2

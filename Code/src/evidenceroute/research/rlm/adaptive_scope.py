@@ -10,6 +10,9 @@ from evidenceroute.research.rlm.coverage import SectionTarget
 from evidenceroute.research.rlm.discovery import Candidate, DiscoverySpec, _normalize, _section_query_terms, _singularize
 from evidenceroute.research.rlm.environment import MAX_METADATA_ROWS, MAX_QUERY_CHARS, CorpusEnvironment
 from evidenceroute.research.rlm.planning import ResearchPlan, resolve_research_plan
+from evidenceroute.research.rlm.retrieval_runtime import (
+    RetrievalDeadline, candidate_order, evidence_window,
+)
 from evidenceroute.research.rlm.spans import passage_spans
 from evidenceroute.retrieval import ChunkFilter
 from evidenceroute.retrieval.tokenization import tokenize
@@ -121,12 +124,14 @@ def adapt_inferred_scope(
     question_terms = _section_query_terms(intent.question, "", "", intent.companies)
     focus = QuestionFocus.from_question(intent.question, spec.phrases, intent.companies)
     phrase_tokens = tokenize(" ".join(spec.phrases))
+    rerank = bool(getattr(getattr(corpus, "retrieval", None), "rerank", False))
+    expired = {"_expired": lambda: clock() >= deadline} if rerank else {}
     if getattr(corpus, "retrieval_mode", "lexical") == "hybrid":
         from evidenceroute.research.rlm.retrieval_runtime import retrieval_queries
 
         queries = retrieval_queries(plan, spec) or (intent.question[:MAX_QUERY_CHARS],)
         query = queries[0]
-        indexed_query = queries[1] if len(queries) > 1 else query
+        indexed_query = queries[1] if len(queries) > 1 and not rerank else query
     else:
         query = " ".join(dict.fromkeys((*phrase_tokens, *question_terms)))[:MAX_QUERY_CHARS]
         indexed_query = " ".join(dict.fromkeys(phrase_tokens))[:MAX_QUERY_CHARS] or query
@@ -151,10 +156,14 @@ def adapt_inferred_scope(
             if clock() >= deadline:
                 stop_reason = "deadline"
                 break
-            page = corpus.search_chunks(
-                query, filters=ChunkFilter(document_ids=(document,), section_ids=tuple(sorted(section_ids))),
-                limit=per_page,
-            )
+            try:
+                page = corpus.search_chunks(
+                    query, filters=ChunkFilter(document_ids=(document,), section_ids=tuple(sorted(section_ids))),
+                    limit=per_page, **expired,
+                )
+            except RetrievalDeadline:
+                stop_reason = "deadline"
+                break
             pages += 1
             chunks += len(page.items)
             for hit in page.items:
@@ -166,13 +175,16 @@ def adapt_inferred_scope(
             [hit for section in suggested for hit in by_section.get(section, ())], focus, set(focus.phrases),
             corpus=corpus, query=query,
         )
-        best_proposed = max((scores.get(section, 0) for section in suggested), default=0)
+        if rerank:
+            best_proposed = max((scores[section] for section in suggested if section in scores), default=float("-inf"))
+        else:
+            best_proposed = max((scores.get(section, 0) for section in suggested), default=0)
         # Refine both contenders before admitting a section. Keep two coarse pages
         # per remaining filing available even when a refinement fills its page.
         remaining = len(documents) - metadata_reads
         contenders = [
             section for section, hits in by_section.items()
-            if section not in suggested and scores[section] >= best_proposed * 0.65
+            if section not in suggested and (rerank or scores[section] >= best_proposed * 0.65)
             and complementary_terms(set().union(*(focus.terms_in(hit.chunk.text) for hit in hits)), proposed_terms)
         ]
         for section in sorted(contenders, key=lambda section: -scores[section])[:2]:
@@ -182,14 +194,20 @@ def adapt_inferred_scope(
             if clock() >= deadline:
                 stop_reason = "deadline"
                 break
-            page = corpus.search_chunks(
-                indexed_query, filters=ChunkFilter(document_ids=(document,), section_ids=(section,)),
-                limit=min(_PROBE_HITS, room),
-            )
+            try:
+                page = corpus.search_chunks(
+                    indexed_query, filters=ChunkFilter(document_ids=(document,), section_ids=(section,)),
+                    limit=min(_PROBE_HITS, room), **expired,
+                )
+            except RetrievalDeadline:
+                stop_reason = "deadline"
+                break
             pages += 1
             chunks += len(page.items)
             seen = {hit.chunk.chunk_id for hit in by_section[section]}
             by_section[section].extend(hit for hit in page.items if hit.chunk.chunk_id not in seen)
+            if rerank and page.items:
+                scores[section] = max(scores[section], page.items[0].score)
         for section, hits in by_section.items():
             pair = SectionTarget(document, section)
             terms = set().union(*(focus.terms_in(hit.chunk.text) for hit in hits))
@@ -197,13 +215,19 @@ def adapt_inferred_scope(
             score = scores[section]
             candidates, passage_rank, direct_terms = _rank_probe_passages(
                 hits, focus, novel, retain_semantic=getattr(corpus, "retrieval_mode", "lexical") == "hybrid",
-                corpus=corpus, query=indexed_query,
+                corpus=corpus, query=indexed_query, expired=expired.get("_expired"),
             )
             reason = "suggested" if section in suggested else "weak_or_redundant"
             semantic_support = any(getattr(candidate, "semantic", False) for candidate in candidates)
-            if section not in suggested and (direct_terms or semantic_support) and score >= best_proposed * 0.65:
+            admissible = (
+                bool(direct_terms) or (semantic_support and score >= best_proposed)
+                if rerank else (direct_terms or semantic_support) and score >= best_proposed * 0.65
+            )
+            if section not in suggested and admissible:
                 reason = "partition_allowance"
-                proposals.append(((*passage_rank, len(direct_terms), score / max(best_proposed, 1)), pair))
+                priority = ((score, *passage_rank, len(direct_terms)) if rerank else
+                            (*passage_rank, len(direct_terms), score / max(best_proposed, 1)))
+                proposals.append((priority, pair))
             if candidates:
                 seeds[pair] = candidates
             diagnostics.append(SectionProbe(pair, round(score, 4), tuple(sorted(terms)), tuple(sorted(novel)), reason,
@@ -240,7 +264,7 @@ def _matches(text: str, phrases: tuple[str, ...]) -> set[str]:
 
 
 def _rank_probe_passages(hits: list[RetrievalResult], focus: QuestionFocus, novel: set[str], *,
-                         retain_semantic: bool = False, corpus=None, query: str = "") -> tuple[
+                         retain_semantic: bool = False, corpus=None, query: str = "", expired=None) -> tuple[
     tuple[Candidate, ...], tuple[int, int, int], set[str],
 ]:
     ranked = []
@@ -258,21 +282,30 @@ def _rank_probe_passages(hits: list[RetrievalResult], focus: QuestionFocus, nove
                 direct_terms.update(additional)
                 best = max(best, rank)
             options.append(((bool(additional and rank[0] >= 2), *rank), span))
+        score = (corpus.retrieval_score_for(query, hit.chunk.chunk_id)
+                 if getattr(corpus, "passage_scorer", None) is not None else None)
+        ranks = corpus.retrieval_ranks_for(query, hit.chunk.chunk_id) if score is not None else ()
         if not options and retain_semantic:
-            from evidenceroute.research.rlm.retrieval_runtime import bounded_evidence_window, passage_embedder
-
-            window = bounded_evidence_window(
-                hit.chunk.text, query=query or " ".join(focus.phrases),
-                embedder=passage_embedder(corpus) if corpus is not None else None,
-            )
+            try:
+                window = evidence_window(corpus, hit.chunk, query=query or " ".join(focus.phrases), expired=expired)
+            except RetrievalDeadline:
+                continue
             if window:
                 ranked.append(((0, 0, 0), hit.score, Candidate(
-                    hit.chunk.chunk_id, (), window, semantic=True,
+                    hit.chunk.chunk_id, (), window, semantic=True, ranks=ranks, rerank_score=score,
                 )))
         if options:
             options.sort(key=lambda row: row[0], reverse=True)
             ranked.append((options[0][0], hit.score, Candidate(
                 hit.chunk.chunk_id, tuple(sorted(focus.terms_in(hit.chunk.text))), tuple(span for _, span in options[:4]),
+                ranks=ranks, rerank_score=score,
             )))
+    if any(row[2].rerank_score is not None for row in ranked):
+        direct = max((row for row in ranked if row[0][0]), key=lambda row: row[:2], default=None)
+        ranked.sort(key=lambda row: candidate_order(row[2]))
+        if direct is not None and ranked[0] != direct:
+            ranked.remove(direct)
+            ranked.insert(1, direct)
+        return tuple(candidate for _, _, candidate in ranked), best, direct_terms
     ranked.sort(key=lambda row: (row[0], row[1]), reverse=True)
     return tuple(candidate for _, _, candidate in ranked), best, direct_terms

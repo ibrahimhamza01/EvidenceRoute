@@ -3,6 +3,7 @@
 import argparse
 import json
 from pathlib import Path
+from time import monotonic
 
 
 from demo_rlm_comparative import DISCOVERY_PHRASES, GUIDANCE, ROOT_GUIDANCE, TERMS, _offline_factory
@@ -95,6 +96,7 @@ def main(argv=None) -> int:
         verification_limits = (VerificationLimits.model_validate_json(args.verification_limits_file.read_bytes())
                                if args.verification_limits_file else None)
         corpus = CorpusEnvironment()
+        retrieval_identity = corpus.prepare_retrieval() if corpus.retrieval_mode == "hybrid" else None
 
         def interpret(question, schema):
             intent = scripted_interpretation(question, schema)
@@ -115,6 +117,7 @@ def main(argv=None) -> int:
             legacy_planned_execution=not args.live,
         )
         result = None
+        research_started = monotonic()
         if checkpoint:
             checkpoint = continue_research(checkpoint, runner, limits=limits, max_groups=profile.max_groups,
                                            companies=tuple(args.company) if args.company else None, goal=args.goal)
@@ -126,8 +129,9 @@ def main(argv=None) -> int:
             result = execute_corpus_research(plan, runner, limits=limits, max_groups=profile.max_groups,
                                              scan_terms=scan_terms, discovery=discovery, root_guidance=ROOT_GUIDANCE,
                                              detailed_trace=args.trace)
-            if args.save_checkpoint or verification_limits or profile.comparative_capture:
-                checkpoint = create_checkpoint(corpus, result, discovery=discovery, scan_terms=scan_terms or ())
+        research_seconds = monotonic() - research_started
+        if result is not None and (args.save_checkpoint or verification_limits or profile.comparative_capture):
+            checkpoint = create_checkpoint(corpus, result, discovery=discovery, scan_terms=scan_terms or ())
         if args.save_checkpoint:
             save_checkpoint(args.save_checkpoint, checkpoint)
         if verification_limits:
@@ -144,6 +148,15 @@ def main(argv=None) -> int:
         "profile": args.profile, "tree_configuration": profile, "required_targets": plan.required_target_count,
         "resolved_targets": len(plan.resolved_targets), "independent_semantic_verification": bool(checkpoint and checkpoint.verification_runs),
         "group_counts": result.group_counts if result else None,
+        "research_seconds": research_seconds,
+        "retrieval": {
+            "mode": corpus.retrieval_mode,
+            "identity": retrieval_identity or corpus.retrieval_identity,
+            "operations": corpus.retrieval_operations,
+            "cache_hits": corpus.retrieval_cache_hits,
+            "reranking": corpus.reranking_telemetry,
+            "events": [entry.as_dict() for entry in corpus.retrieval_log],
+        },
         "result": result, "final_report": verification_report(checkpoint) if checkpoint else None,
         "publication": checkpoint.publication if checkpoint else None,
         "coverage": checkpoint.merged_coverage(corpus) if checkpoint else result.coverage,

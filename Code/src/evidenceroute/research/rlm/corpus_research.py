@@ -32,6 +32,7 @@ from evidenceroute.research.rlm.publication import (
 from evidenceroute.research.rlm.recursive import RecursiveResearch
 from evidenceroute.research.rlm.research_coverage import ResearchCoverage, aggregate_research_trees
 from evidenceroute.research.rlm.tools import EvidenceRef
+from evidenceroute.retrieval.rerank import RerankerError
 from evidenceroute.retrieval.tokenization import tokenize
 from evidenceroute.schemas import ResearchResponse
 
@@ -553,6 +554,8 @@ def execute_corpus_research(
                 result = execute_research_plan(batch_plan, batch_runner, max_groups=max_groups, root_guidance=root_guidance,
                                                delegation_first=True, _budget=budget, _id_prefix=prefix,
                                                _requested_scope=(len(plan.requested_companies), plan.required_target_count))
+        except RerankerError:
+            raise
         except Exception as exc:
             # A host failure may occur after provider or corpus work. Settle the actual budget either way.
             error = type(exc).__name__
