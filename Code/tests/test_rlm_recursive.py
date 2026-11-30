@@ -768,7 +768,7 @@ def stub_bedrock(monkeypatch, conversations, *, model="fixture-sonnet"):
             result = self.replies.popleft()
             if isinstance(result, Exception):
                 raise result
-            return result
+            return result(payload) if callable(result) else result
 
         def close(self):
             pass
@@ -2980,7 +2980,7 @@ def test_planned_collection_synthesizes_across_batches_without_provider_routing(
     assert all(row.synthesis_acknowledged for row in result.obligations)
     assert all(row.gap is None for row in result.obligations) is (synthesis_case != "failed")
     checkpoint = create_checkpoint(corpus, result)
-    assert checkpoint.version == 6
+    assert checkpoint.version == 8
     path = tmp_path / "coordinated-checkpoint.json"
     save_checkpoint(path, checkpoint)
     assert load_checkpoint(path, corpus).publication.answer_citations == checkpoint.publication.answer_citations
@@ -3130,7 +3130,12 @@ def test_coordinated_information_requires_values_and_repairs_exact_support(snaps
     assert result.answer_disposition == "answered", (result.errors, result.synthesis)
     assert [item.disposition for item in result.synthesis.conclusions] == ["answered"]
     assert [item.code for item in result.synthesis.issues] == ["missing_information"]
-    assert [row.slot.requirement.kind for row in result.synthesis.information] == ["change", "explanation", "explanation"]
+    assert [row.slot.requirement.kind for row in result.synthesis.information if not row.slot.dependency_of] == [
+        "change", "explanation", "explanation",
+    ]
+    assert [row.slot.requirement.kind for row in result.synthesis.information if row.slot.dependency_of] == [
+        "value", "value",
+    ]
     assert all(row.gap is None for row in result.synthesis.information)
     assert result.usage.accepted_submissions == 3 and result.usage.rejected_submission_records == 1
     assert result.usage.corpus_attempts == 4 and result.usage.provider_attempts == 4
@@ -3138,7 +3143,7 @@ def test_coordinated_information_requires_values_and_repairs_exact_support(snaps
     assert "rejected_claim_for_repair" in repair and value["claim"] in repair and metric_span in repair
     assert [len(session.requests) for session in sessions] == [2, 2]
     checkpoint = create_checkpoint(corpus, result)
-    assert checkpoint.version == 7
+    assert checkpoint.version == 8
     path = tmp_path / "information-checkpoint.json"
     save_checkpoint(path, checkpoint)
     assert load_checkpoint(path, corpus).publication.answer_disposition == "answered"
@@ -3147,7 +3152,7 @@ def test_coordinated_information_requires_values_and_repairs_exact_support(snaps
 @pytest.mark.parametrize("snapshot", [{
     ("NVDA", 2024, BUSINESS): "The company launched the storage division in March. Storage revenue was $80 million in 2024.",
 }], indirect=True)
-def test_planned_claim_repair_retrieves_and_binds_unread_excerpt(snapshot, monkeypatch):
+def test_planned_claim_repair_recalls_acknowledged_adjacent_excerpt(snapshot, monkeypatch):
     from evidenceroute.research.rlm.bedrock import BedrockRootClient
     from evidenceroute.research.rlm.corpus_research import CorpusLimits, execute_corpus_research
     from evidenceroute.research.rlm.planning import ResearchIntent
@@ -3165,8 +3170,7 @@ def test_planned_claim_repair_retrieves_and_binds_unread_excerpt(snapshot, monke
                   "rationale": "The cited sentence states the requested total for 2024."}
     repaired = {**_span_draft(chunk, span=exact, claim=claim), "requirement_assessments": [assessment]}
     sessions = stub_bedrock(monkeypatch, [
-        [converse_reply(tool("get_spans", chunk_id=chunk.chunk_id, span_ids=[wrong]), "read-wrong"),
-         converse_reply(tool("submit_findings", findings=[_span_draft(chunk, span=wrong, claim=claim)]), "reject"),
+        [converse_reply(tool("submit_findings", findings=[_span_draft(chunk, span=wrong, claim=claim)]), "reject"),
          converse_reply(tool("submit_findings", findings=[repaired]), "repair")],
         [converse_reply(tool("synthesize_research", conclusions=[
             {"statement": claim, "disposition": "answered", "refs": ["d1"],
@@ -3182,8 +3186,9 @@ def test_planned_claim_repair_retrieves_and_binds_unread_excerpt(snapshot, monke
         detailed_trace=True,
     )
     assert result.answer_disposition == "answered", (result.errors, result.synthesis)
-    assert [len(session.requests) for session in sessions] == [3, 1]
-    assert result.usage.corpus_attempts == 4 and result.usage.rejected_submission_records == 1
+    # The host delivers the passage. The model no longer spends a turn reading the wrong span.
+    assert [len(session.requests) for session in sessions] == [2, 1]
+    assert result.usage.corpus_attempts == 3 and result.usage.rejected_submission_records == 1
     found, = result.root_selected_inherited_findings
     assert [(item.span_id, item.quote) for item in found.evidence] == [(exact, claim)]
     reads = [step["evidence_recovery"] for node in result.diagnostics for step in node["decisions"]
@@ -3204,13 +3209,12 @@ def test_coordinated_comparison_preserves_year_local_capture_and_verifiable_pair
     chunks = [corpus.read_chunks(doc, RISK).items[0] for doc in (first, second)]
     stub_bedrock(monkeypatch, [
         [converse_reply(tool("submit_findings", findings=[_span_draft(chunk) for chunk in chunks],
-                             sufficiency="sufficient"), "capture")],
-        [converse_reply(tool("synthesize_research", comparisons=[
-            {"risk": "Supply interruptions", "relationship": "same", "assessments": [
-                {"ref": alias, "risk_category": "general_infrastructure", "entailment": "supports"}
-                for alias in ("d1", "d2")
-            ]},
-        ]), "comparison")],
+                            sufficiency="sufficient"), "capture")],
+        [converse_reply(tool("synthesize_research", relationships=[{
+            "requirement": "r1", "status": "existing_or_unchanged",
+            "statement": "Both filings describe supply interruptions.",
+            "rationale": "Each cited filing describes the same disruption.", "refs": ["d1", "d2"],
+        }]), "relationship")],
     ])
     runner = ResearchRunner(corpus, lambda _: BedrockRootClient.from_env(disable_retries=True),
                             shared_limits=SharedLimits(max_depth=1, max_delegations=1),
@@ -3220,6 +3224,307 @@ def test_coordinated_comparison_preserves_year_local_capture_and_verifiable_pair
                                          max_corpus_attempts=6, max_delegations=1, max_partitions=2, deadline_seconds=90.0),
         discovery=DiscoverySpec.from_intent(plan.intent, ("supply interruptions",)),
     )
-    assert result.root_comparisons and result.root_comparisons[0].outcome == "comparable_both_years"
-    assert result.usage.provider_attempts == 2
-    assert create_checkpoint(corpus, result).comparisons[0].both_years_contributed
+    relationship, = result.synthesis.relationships
+    assert relationship.status == "existing_or_unchanged"
+    assert result.usage.provider_attempts == 2 and result.synthesis_usage.provider_attempts == 1
+    assert result.answer_disposition == "answered"
+    checkpoint = create_checkpoint(corpus, result)
+    assert checkpoint.runs[0].synthesis.relationships == (relationship,)
+    assert checkpoint.publication.answer_disposition == "answered"
+
+
+@pytest.mark.parametrize("snapshot", [{
+    ("NVDA", 2023, BUSINESS): "The museum stocks maps in the visitor center.",
+    ("NVDA", 2024, BUSINESS): "The museum stocks maps in the visitor center.",
+}], indirect=True)
+def test_scoped_semantic_review_can_settle_a_company_without_findings(snapshot, monkeypatch, tmp_path):
+    from evidenceroute.research.rlm.bedrock import BedrockRootClient
+    from evidenceroute.research.rlm.checkpoint import create_checkpoint, load_checkpoint, save_checkpoint
+    from evidenceroute.research.rlm.corpus_research import CorpusLimits, execute_corpus_research
+    from evidenceroute.research.rlm.discovery import DiscoverySpec
+    from evidenceroute.research.rlm.planning import InformationRequirement, ResearchIntent
+
+    corpus, (older, newer, _) = snapshot
+    intent = ResearchIntent(
+        question="Was timed admission introduced in 2024 compared with 2023?",
+        topic="Timed admission", company_selection="explicit", companies=("NVDA",),
+        fiscal_years=(2023, 2024), section_ids=(BUSINESS,), objective="year_over_year", comprehensive=True,
+        inferred_fields=(), information_requirements=(InformationRequirement(
+            kind="relationship", subject="timed admission", scope="cross_source", relation="novelty",
+        ),),
+    )
+    plan = resolve_research_plan(intent, corpus)
+    chunks = [corpus.read_chunks(doc, BUSINESS).items[0] for doc in (older, newer)]
+    stub_bedrock(monkeypatch, [
+        [converse_reply(tool("submit_findings", findings=[], sufficiency="needs_evidence", empty_reason="nonresponsive",
+                             assessments=[
+            {"window": alias, "requirement_id": "r1", "status": "nonresponsive",
+             "rationale": "This passage concerns maps and provides no admission-policy evidence."}
+            for alias in ("w1", "w2")
+        ]), "review")],
+        [converse_reply(tool("synthesize_research", relationships=[{
+            "requirement": "r1", "status": "no_qualifying_evidence", "statement": "No qualifying passage.",
+            "rationale": "Both scoped texts described stocking maps.", "refs": [],
+        }]), "outcome")],
+    ])
+    runner = ResearchRunner(corpus, lambda _: BedrockRootClient.from_env(disable_retries=True),
+                            shared_limits=SharedLimits(max_depth=1, max_delegations=1),
+                            finalization=FinalizationPolicy(child_provider_attempts=2))
+    result = execute_corpus_research(
+        plan, runner, detailed_trace=True, discovery=DiscoverySpec.from_intent(intent, ("stocks maps",)),
+        limits=CorpusLimits(max_batches=1, max_provider_attempts=4, max_reported_tokens=30_000,
+                            max_corpus_attempts=4, max_delegations=1, max_partitions=2, deadline_seconds=90.0),
+    )
+    assessment, = result.synthesis.relationships
+    assert assessment.status == "no_qualifying_evidence" and not assessment.finding_ids
+    assert set(item.chunk_id for item in assessment.reviewed) == {chunk.chunk_id for chunk in chunks}
+    assert not result.usage.accepted_submissions and not result.usage.rejected_submission_records
+    assert result.answer_disposition == "answered"
+    path = tmp_path / "negative-review.json"
+    save_checkpoint(path, create_checkpoint(corpus, result))
+    loaded = load_checkpoint(path, corpus)
+    assert loaded.publication.answer_disposition == "answered"
+    assert {item.chunk_id for item in loaded.publication.answer_citations} == {chunk.chunk_id for chunk in chunks}
+
+
+@pytest.mark.parametrize("snapshot", [{
+    ("NVDA", 2023, BUSINESS): "Storage segment revenue was $40 million in 2023 due to lower orders.",
+    ("NVDA", 2024, BUSINESS): "Storage segment revenue was $31 million in 2024 due to weaker demand.",
+    ("NVDA", 2023, RISK): "Consolidated revenue was $75 million in 2023. Storage segment results may vary.",
+    ("NVDA", 2024, RISK): "Consolidated revenue was $68 million in 2024. Storage segment results may vary.",
+}], indirect=True)
+@pytest.mark.parametrize("partitions", [2, 1])
+def test_interpreted_numeric_change_admits_periods_before_redundant_sections(snapshot, monkeypatch, tmp_path, partitions):
+    from evidenceroute.research.rlm.bedrock import BedrockRootClient
+    from evidenceroute.research.rlm.checkpoint import create_checkpoint, load_checkpoint, save_checkpoint
+    from evidenceroute.research.rlm.corpus_research import CorpusLimits
+    from evidenceroute.research.rlm.interpretation import BedrockIntentInterpreter
+    from evidenceroute.research.rlm.natural_language import research_question
+    from evidenceroute.research.rlm.spans import passage_spans
+
+    corpus, (old, new, _) = snapshot
+    question = "How did storage segment revenue change from 2023 to 2024, and why according to each NVDA annual report?"
+    interpretation = {
+        "mode": "period_comparison", "discovery_phrases": ["storage segment revenue", "storage segment results"],
+        "requirements": {
+            "company_selection": "explicit", "companies": ["NVDA"], "fiscal_years": [2023, 2024],
+            "section_selection": "inferred", "section_ids": [RISK, BUSINESS], "topic": "Storage segment revenue",
+            "information_requirements": [
+                {"kind": "change", "subject": "storage segment revenue", "periods": ["2023", "2024"], "scope": "derived"},
+                {"kind": "explanation", "subject": "storage segment revenue change", "scope": "source_local"},
+            ],
+        },
+    }
+    chunks = [corpus.read_chunks(doc, BUSINESS).items[0] for doc in (old, new)]
+
+    def packet_from_request(payload):
+        block = payload["messages"][-1]["content"][-1]["text"]
+        return json.loads(block[block.index("{"):])
+
+    def repeat_primer(payload):
+        packet = packet_from_request(payload)
+        assert {row["chunk_id"] for row in packet["evidence_windows"]} == {chunk.chunk_id for chunk in chunks}
+        calls = [
+            converse_reply(tool("get_spans", chunk_id=row["chunk_id"], span_ids=row["span_ids"]), f"repeat-{i}")
+            for i, row in enumerate(packet["evidence_windows"])
+        ]
+        reply = calls[0]
+        reply["output"]["message"]["content"].extend(calls[1]["output"]["message"]["content"])
+        return reply
+
+    def capture(payload):
+        assert payload["toolConfig"]["toolChoice"] == {"tool": {"name": "submit_findings"}}
+        packet = packet_from_request(payload)
+        offered = {row["chunk_id"] for row in packet["evidence_windows"]}
+        assert len(offered) == partitions
+        findings = []
+        for chunk in chunks:
+            if chunk.chunk_id not in offered:
+                continue
+            draft = _span_draft(chunk, claim=chunk.text, span=next(iter(passage_spans(chunk.text))))
+            draft["requirement_assessments"] = [
+                {"requirement_id": row["id"], "entailment": "supports", "rationale": "The exact span gives the value and reason."}
+                for row in packet["unresolved_information"] if row.get("source", {}).get("filing_year") == chunk.fiscal_year
+            ]
+            findings.append(draft)
+        return converse_reply(tool("submit_findings", findings=findings, sufficiency="sufficient"), "capture")
+
+    def synthesize(payload):
+        packet = packet_from_request(payload)
+        by_year = {row["source"][1]: row for row in packet["evidence"]}
+        statement = " ".join(row["claim"] for _, row in sorted(by_year.items()))
+        conclusion = {"statement": statement, "disposition": "answered",
+                      "refs": [row["ref"] for row in by_year.values()]}
+        if len(by_year) == 2:
+            conclusion["difference"] = {
+                "left": {"ref": by_year[2023]["ref"], "value": "$40 million"},
+                "right": {"ref": by_year[2024]["ref"], "value": "$31 million"},
+            }
+            conclusion["requirement_assessments"] = [{
+                "requirement_id": next(row["id"] for row in packet["information_required"] if row["kind"] == "change"),
+                "refs": conclusion["refs"], "entailment": "supports",
+                "rationale": "Both fiscal years show the storage segment measure with the same currency and units.",
+            }]
+        return converse_reply(tool("synthesize_research", conclusions=[conclusion]), "synthesis")
+
+    sessions = stub_bedrock(monkeypatch, [
+        [converse_reply(tool("interpret_research_question", **interpretation), "intent")],
+        [capture],
+        [synthesize, synthesize],
+    ])
+    runner = ResearchRunner(corpus, lambda _: BedrockRootClient.from_env(disable_retries=True),
+                            shared_limits=SharedLimits(max_depth=1, max_delegations=1, max_partitions=2),
+                            local_limits=RootLimits(max_iterations=2 if partitions == 2 else 1, max_tool_calls=4),
+                            finalization=FinalizationPolicy(child_provider_attempts=3))
+    result = research_question(
+        question, runner, interpreter_factory=lambda: BedrockIntentInterpreter.from_env(disable_retries=True),
+        detailed_trace=True, limits=CorpusLimits(max_batches=1, max_provider_attempts=9, max_reported_tokens=70_000,
+                                                max_corpus_attempts=4, max_delegations=1, max_partitions=partitions,
+                                                deadline_seconds=90.0),
+    )
+    run = result.research
+    assert run is not None and result.interpretation.outcome.intent.objective == "year_over_year"
+    assert len(run.plan.resolved_targets) == 4 and run.scan.canonical_complete
+    assert all(pair.section_id == BUSINESS for pair in run.batches[0].partitions)
+    assert len(run.batches[0].partitions) == partitions
+    rows = run.synthesis.information
+    assert [row.slot.requirement.kind for row in rows] == ["change", "explanation", "explanation", "value", "value"]
+    assert all(len(row.slot.locations) == 2 for row in rows[1:])
+    child = run.diagnostics[1]
+    if partitions == 2:
+        assert set(run.batches[0].partitions) == {SectionTarget(old, BUSINESS), SectionTarget(new, BUSINESS)}
+        assert run.groups[0].pending_reason is None
+        assert run.usage.corpus_attempts == 3
+        assert child["settled_by_capture"] and all(row.gap is None for row in rows)
+        assert run.answer_disposition == "answered" and "$9,000,000" in run.answer
+        assert {cite.chunk_id for cite in run.answer_citations} == {chunk.chunk_id for chunk in chunks}
+        assert [len(session.requests) for session in sessions] == [1, 1, 1]
+    else:
+        assert run.groups[0].pending_reason == "partial_collection_scope"
+        assert run.answer_disposition == "partial" and "scope budget" in run.answer
+        assert any(row.gap == "scope_not_admitted" for row in rows)
+        assert not child.get("settled_by_capture") and child["metrics"]["capture_calls"] == 1
+        assert run.usage.accepted_submissions == 1
+    checkpoint = create_checkpoint(corpus, result)
+    path = tmp_path / "scope-replay.json"
+    save_checkpoint(path, checkpoint)
+    assert load_checkpoint(path, corpus).publication.answer_disposition == run.answer_disposition
+
+
+@pytest.mark.parametrize("snapshot", [{
+    ("NVDA", 2023, RISK): "Supply interruptions affect operations.",
+    ("NVDA", 2024, RISK): "Supply interruptions affect operations.",
+}], indirect=True)
+def test_reconstructed_forbidden_operands_correction_reaches_comparative_investigation(snapshot, monkeypatch):
+    from evidenceroute.research.rlm.bedrock import BedrockRootClient
+    from evidenceroute.research.rlm.corpus_research import CorpusLimits
+    from evidenceroute.research.rlm.interpretation import BedrockIntentInterpreter, ValidationIssue
+    from evidenceroute.research.rlm.natural_language import research_question
+
+    corpus, (old, new, _) = snapshot
+    # Reconstruct the reported error path. The live provider arguments were not recorded.
+    corrected = {
+        "mode": "period_comparison", "discovery_phrases": ["supply interruptions"],
+        "requirements": {
+            "company_selection": "explicit", "companies": ["NVDA"], "fiscal_years": [2023, 2024],
+            "section_selection": "explicit", "section_ids": [RISK], "topic": "Supply interruptions",
+            "information_requirements": [{"kind": "relationship", "subject": "supply interruptions",
+                                          "scope": "cross_source", "relation": "comparison"}],
+        },
+    }
+    initial = {**corrected, "requirements": {**corrected["requirements"], "required_operands": [
+        {"ticker": "NVDA", "filing_year": year, "section_id": RISK} for year in (2023, 2024)
+    ]}}
+    chunks = [corpus.read_chunks(doc, RISK).items[0] for doc in (old, new)]
+    sessions = stub_bedrock(monkeypatch, [
+        [converse_reply(tool("interpret_research_question", **initial), "invalid-intent"),
+         converse_reply(tool("interpret_research_question", **corrected), "corrected-intent")],
+        [converse_reply(tool("submit_findings", findings=[_span_draft(chunk) for chunk in chunks],
+                             sufficiency="sufficient"), "capture")],
+        [converse_reply(tool("synthesize_research", relationships=[{
+             "requirement": "r1", "status": "existing_or_unchanged", "statement": "Both filings report supply interruptions.",
+             "rationale": "The two source-local observations document the same disruption.", "refs": ["d1", "d2"],
+         }]), "relationship")],
+    ])
+    runner = ResearchRunner(corpus, lambda _: BedrockRootClient.from_env(disable_retries=True),
+                            shared_limits=SharedLimits(max_depth=1, max_delegations=1),
+                            finalization=FinalizationPolicy(child_provider_attempts=3))
+    result = research_question(
+        "Compare NVDA's 2023 and 2024 Item 1A disclosures about supply interruptions.", runner,
+        interpreter_factory=lambda: BedrockIntentInterpreter.from_env(disable_retries=True),
+        limits=CorpusLimits(max_batches=1, max_provider_attempts=8, max_reported_tokens=70_000,
+                            max_corpus_attempts=6, max_delegations=1, max_partitions=2, deadline_seconds=90.0),
+    )
+    failure, = result.interpretation.validation_failures
+    assert failure.issues == (ValidationIssue("requirements.required_operands", "inconsistent_requirements", "operands_not_allowed"),)
+    assert result.interpretation.correction_attempt == 2 and result.plan.intent.required_operands == ()
+    assert result.research.usage.partition_assignments == 2
+    assert [len(session.requests) for session in sessions] == [2, 1, 1]
+    relationship, = result.research.synthesis.relationships
+    assert relationship.status == "existing_or_unchanged"
+    assert {cite.chunk_id for cite in result.research.answer_citations} == {chunk.chunk_id for chunk in chunks}
+
+
+def test_compilation_keeps_explicit_section_requirements_independent(snapshot):
+    from evidenceroute.research.rlm.obligations import compile_information, compile_obligations
+    from evidenceroute.research.rlm.planning import InformationRequirement, ResearchIntent
+
+    corpus, (old, new, _) = snapshot
+    intent = ResearchIntent(
+        question="Describe storage in Item 1 and supply interruptions in Item 1A of both annual reports.",
+        topic="Storage and supply interruptions", company_selection="explicit", companies=("NVDA",),
+        fiscal_years=(2023, 2024), section_ids=(BUSINESS, RISK), objective="year_over_year",
+        comprehensive=True, inferred_fields=(), information_requirements=(
+            InformationRequirement(kind="description", subject="storage", section_id=BUSINESS, scope="source_local"),
+            InformationRequirement(kind="description", subject="supply interruptions", section_id=RISK,
+                                   scope="source_local"),
+        ),
+    )
+    plan = resolve_research_plan(intent, corpus)
+    slots = compile_information(plan, compile_obligations(plan, corpus))
+    assert len(slots) == 4
+    assert all(slot.source.section_id == slot.requirement.section_id for slot in slots)
+    assert {slot.locations for slot in slots} == {
+        (SectionTarget(doc, section),) for doc in (old, new) for section in (BUSINESS, RISK)
+    }
+
+
+@pytest.mark.parametrize("snapshot", [{
+    ("NVDA", 2024, BUSINESS): "Storage throughput was stable. Survey data covered April. Sensors changed after testing.",
+}], indirect=True)
+def test_exact_span_reuse_is_free_and_explicit_adjacent_expansion_is_charged(snapshot, monkeypatch):
+    from evidenceroute.research.rlm.bedrock import BedrockRootClient
+    from evidenceroute.research.rlm.corpus_research import CorpusLimits, execute_corpus_research
+    from evidenceroute.research.rlm.discovery import DiscoverySpec
+    from evidenceroute.research.rlm.planning import ResearchIntent
+    from evidenceroute.research.rlm.spans import passage_spans
+
+    corpus, (_, doc, _) = snapshot
+    chunk = corpus.read_chunks(doc, BUSINESS).items[0]
+    first, middle, last = passage_spans(chunk.text)
+    intent = ResearchIntent(
+        question="What do the reports state about storage throughput?", topic="Storage throughput",
+        company_selection="explicit", companies=("NVDA",), fiscal_years=(2024,), section_ids=(BUSINESS,),
+        objective="review", comprehensive=False, inferred_fields=(),
+    )
+    sessions = stub_bedrock(monkeypatch, [
+        [converse_reply(tool("submit_findings", findings=[_span_draft(
+             chunk, span=last, claim="Sensors changed after testing.",
+         )], sufficiency="needs_evidence"), "capture")],
+        [converse_reply(tool("synthesize_research", conclusions=[]), "abstain")],
+    ])
+    runner = ResearchRunner(corpus, lambda _: BedrockRootClient.from_env(disable_retries=True),
+                            shared_limits=SharedLimits(max_depth=1, max_delegations=1),
+                            local_limits=RootLimits(max_iterations=3, max_tool_calls=4))
+    result = execute_corpus_research(
+        resolve_research_plan(intent, corpus), runner, detailed_trace=True,
+        discovery=DiscoverySpec.from_intent(intent),
+        limits=CorpusLimits(max_batches=1, max_provider_attempts=6, max_reported_tokens=60_000,
+                            max_corpus_attempts=4, max_delegations=1, max_partitions=1, deadline_seconds=90.0),
+    )
+    child = result.diagnostics[1]
+    reads = [op for step in child["decisions"] for op in step["operations"] if op["tool"] == "get_spans"]
+    assert len(reads) == 1 and last in reads[0]["span_ids"][chunk.chunk_id]
+    assert first in reads[0]["span_ids"][chunk.chunk_id] and middle in reads[0]["span_ids"][chunk.chunk_id]
+    assert result.usage.corpus_attempts == 2 and result.usage.finding_submission_attempts == 1
+    assert len(sessions[0].requests) == 1

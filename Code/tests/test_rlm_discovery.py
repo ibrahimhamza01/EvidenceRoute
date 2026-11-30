@@ -89,7 +89,7 @@ def test_normalized_variants_rank_deterministically_inside_exact_plan_scope():
 @pytest.mark.parametrize(("limits", "seconds", "expected", "scanned"), [
     ({"max_chunks": 5}, 0, "chunk_limit", [2, 1, 1, 1]),
     ({"max_pages": 4}, 0, "page_limit", [10, 10, 10, 10]),
-    ({"deadline_seconds": 2.0}, 1, "deadline", [10, 10, 0, 0]),
+    ({"deadline_seconds": 2.0}, 1, "deadline", [10, 0, 0, 10]),
 ])
 def test_budgets_interleave_sections_and_record_unscanned_work(limits, seconds, expected, scanned):
     pairs = tuple(SectionTarget(f"{ticker}-{year}", "item_1a") for ticker in ("ABC", "DEF") for year in (2023, 2024))
@@ -99,7 +99,7 @@ def test_budgets_interleave_sections_and_record_unscanned_work(limits, seconds, 
     scan = discover_research_plan(corpus, plan, DiscoverySpec.from_intent(plan.intent), clock=lambda: corpus.now, **limits)
     assert scan.stop_reason == expected and [row.scanned_chunks for row in scan.sections] == scanned
     assert scan.pages_read == len(corpus.pages) and scan.metadata_reads == len(corpus.metadata) == 4
-    assert [pair for pair, _, _ in corpus.pages] == list(pairs[:scan.pages_read])
+    assert [pair for pair, _, _ in corpus.pages] == [pairs[i] for i in (0, 3, 1, 2)][:scan.pages_read]
 
 
 def test_question_coverage_outranks_an_incidental_phrase():
@@ -163,7 +163,7 @@ def test_generic_topic_does_not_use_ai_infrastructure_anchors():
     )
     assert [hit.chunk_id for hit in generic.sections[0].candidates] == ["fx"]
     assert all("artificial intelligence" not in " ".join(hit.terms) for hit in generic.sections[0].candidates)
-    assert {hit.chunk_id for hit in specialized.sections[0].candidates} == {"fx", "ai"}
+    assert {hit.chunk_id for hit in specialized.sections[0].candidates} == {"fx"}
     assert generic.shortlist((pair,))[0].get("infrastructure_mechanism_hint") is None
 
 

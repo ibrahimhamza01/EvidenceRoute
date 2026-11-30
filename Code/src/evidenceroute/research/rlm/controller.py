@@ -275,7 +275,13 @@ class ToolTrace:
     delivery_error: str | None = None
     observation_bytes: int | None = None
     observation_attempted: bool = False
+    reused_evidence: bool = False
     finding_validation: tuple[FindingValidationIssue, ...] = ()
+    submitted_finding_count: int | None = None
+    capture_reason: str | None = None
+    evidence_assessments: tuple[dict, ...] = ()
+    assessment_windows: tuple[dict, ...] = ()
+    relationship_assessments: tuple[dict, ...] = ()
     finding_sources: dict[int, SectionTarget] = field(default_factory=dict)
     accepted_finding_refs: tuple[str, ...] = ()
     offered_finding_refs: tuple[str, ...] = ()
@@ -343,6 +349,7 @@ class ExecutionTrace:
     conclusions: tuple[Conclusion, ...] = ()
     withheld_conclusions: bool = False
     settled_by_capture: bool = False
+    reviewed_nonresponsive_spans: tuple[tuple[str, str, str], ...] = ()
 
     @property
     def model_attempts(self) -> tuple[ModelAttempt, ...]:
@@ -579,9 +586,8 @@ class RootController:
                             "meaningful scoped observation."
                         )
                         if _recursive.compact_comparative:
-                            notice += (" Capture a supported infrastructure risk even when its AI link, another year, "
-                                       "or novelty is unresolved. Record the uncertainty separately. A passage about "
-                                       "demand alone supports only a demand observation.")
+                            notice += (" Capture supported source-local observations and counterevidence even when "
+                                       "the complete relationship is unresolved. Record uncertainty separately.")
                         elif _recursive.focused_investigation:
                             notice += " Assess whether the retained evidence answers this assignment using sufficiency."
                     elif decision_slots > 1 and read_slots > 1 and (
@@ -957,6 +963,14 @@ class RootController:
         if initial_assignment and action.name != "delegate_research":
             operation.outcome = "rejected"
             return self._feedback(operation, "initial_assignment_required", "Delegate whole company groups first.")
+        if recursive is not None and recursive.runner._ledger is not None and action.name == "get_spans":
+            receipt = self._dispatcher.delivered_span_receipt(action.arguments, recursive.direct_spans)
+            if receipt is not None:
+                operation.outcome = "executed"
+                operation.reused_evidence = True
+                operation.tool_seconds = self._clock() - started
+                operation.record(receipt)
+                return receipt.content
         if recursive is not None and action.name == "delegate_research":
             result, operation.delegation = recursive.delegate(action.arguments, deadline, initial_assignment=initial_assignment,
                                                               batch_share=batch_share)
@@ -990,13 +1004,18 @@ class RootController:
                                                                            else self._limits.max_response_bytes)
                                                    if recursive and recursive.compact_generic_reads else None,
                                                    adjacent_bytes=(batch_share if batch_share is not None else self._limits.max_response_bytes)
-                                                   if recursive and recursive.capture_reserved and recursive.compact_comparative else None)
+                                                   if recursive and recursive.capture_reserved and (
+                                                       recursive.compact_comparative or recursive.focused_investigation
+                                                   ) else None)
         operation.tool_seconds = self._clock() - started
         delegation = operation.delegation
         operation.outcome = ("rejected" if result.arguments is None or
                              (delegation is not None and delegation.status == "rejected") else "executed")
         operation.record(result)
         if action.name == SUBMIT_FINDINGS:
+            drafts = action.arguments.get("findings")
+            operation.submitted_finding_count = len(drafts) if isinstance(drafts, list) else None
+            operation.capture_reason = operation.observation.get("result", {}).get("empty_reason")
             operation.offered_finding_refs = tuple(dict.fromkeys(
                 receipt["ref"] for receipt in operation.observation.get("result", {}).get("findings", ()) if "ref" in receipt
             ))
@@ -1122,7 +1141,7 @@ class RootController:
                 return calls
             self._execute_tool(operation, action, deadline, coverage, recursive, initial_assignment=initial_assignment,
                                batch_share=batch_share)
-        return calls + 1
+        return calls + int(not operation.reused_evidence)
 
     def _feedback(self, step: ToolTrace, code: str, message: str) -> str:
         content = error_observation(code, message, self._limits.max_response_bytes)

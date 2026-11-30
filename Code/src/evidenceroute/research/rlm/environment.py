@@ -327,6 +327,10 @@ class CorpusEnvironment:
             len(self._section_chunks[section.document_id, section.section_id]),
         )
 
+    def section_metadata(self, document_id: str, section_id: str) -> SectionMetadata:
+        """Return canonical inventory information without opening a text page."""
+        return self._section_metadata(self._sections[document_id][section_id])
+
     def list_sections(
         self, document_id: str, *, offset: int = 0, limit: int = 10,
     ) -> Page[SectionMetadata]:

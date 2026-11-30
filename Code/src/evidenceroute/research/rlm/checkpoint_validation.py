@@ -27,10 +27,12 @@ from evidenceroute.schemas import Chunk
 if TYPE_CHECKING:
     from evidenceroute.research.rlm.checkpoint import CheckpointRun, ResearchCheckpoint
 
-CHECKPOINT_VERSIONS = (1, 2, 3, 4, 5, 6, 7)
+CHECKPOINT_VERSIONS = (1, 2, 3, 4, 5, 6, 7, 8)
 
 
 def checkpoint_version(plan: ResearchPlan, runs: tuple[CheckpointRun, ...], verified: bool = False) -> int:
+    if any(run.synthesis is not None and run.synthesis.information_version >= 3 for run in runs):
+        return 8
     if any(run.synthesis is not None and run.synthesis.information is not None for run in runs):
         return 7
     if any(run.synthesis is not None for run in runs):
@@ -133,7 +135,11 @@ def _validate_budget(run: CheckpointRun) -> None:
              and run.usage.delegated_invocations <= limits.max_delegations
              and run.usage.partition_assignments <= limits.max_partitions
              and run.usage.lexical_chunks_scanned <= limits.max_scan_chunks
-             and (limits.max_scan_pages is None or run.usage.lexical_pages_read <= limits.max_scan_pages),
+             and (limits.max_scan_pages is None or run.usage.lexical_pages_read <= limits.max_scan_pages)
+             and run.usage.semantic_discovery_queries <= (
+                 limits.max_semantic_queries if limits.max_semantic_queries is not None else
+                 (limits.max_scan_pages if limits.max_scan_pages is not None else limits.max_scan_chunks) // 3
+             ),
              "Checkpoint usage exceeds an authorized hard limit.")
 
 
@@ -228,6 +234,10 @@ def _validate_coverage(
         for chunk_id in node.whole_chunk_ids:
             chunk = canonical.chunk(chunk_id, scope)
             access[SectionTarget(chunk.document_id, chunk.section_id)].chunks.add(chunk_id)
+        _require({(chunk_id, span_id) for _, chunk_id, span_id in node.reviewed_nonresponsive_spans}
+                 .issubset(node.direct_span_ids)
+                 and len(set(node.reviewed_nonresponsive_spans)) == len(node.reviewed_nonresponsive_spans),
+                 "Investigator assessment refers to evidence outside its delivered spans.")
         for chunk_id, span_id in node.direct_span_ids:
             chunk = canonical.chunk(chunk_id, scope)
             canonical.span(chunk, span_id)
@@ -344,14 +354,15 @@ def _validate_coordinated(run, plan, canonical, known: dict[str, Finding]) -> No
              and set(run.work_targets).issubset({pair for group in plan.groups if group.ticker in run.target_companies
                                                  for pair in group.targets}),
              "Checkpoint work targets exceed authorized scope.")
-    _require(tuple(row.obligation for row in run.obligations) == compile_obligations(plan, canonical.corpus),
+    _require(tuple(row.obligation for row in run.obligations) == compile_obligations(plan, canonical.corpus, version=record.information_version),
              "Checkpoint source obligations differ from its canonical plan.")
     acknowledged, selected = set(record.acknowledged), set(record.selected)
     _require(len(acknowledged) == len(record.acknowledged) and len(selected) == len(record.selected)
              and selected.issubset(acknowledged) and acknowledged.issubset(known),
              "Synthesis selection lacks acknowledged canonical evidence.")
-    _require(not record.packets or run.synthesis_usage is not None
-             and len(record.packets) <= run.synthesis_usage.model_decisions,
+    attempted_packets = [packet for packet in record.packets if packet.finding_ids]
+    _require(not attempted_packets or run.synthesis_usage is not None
+             and len(attempted_packets) <= run.synthesis_usage.model_decisions,
              "Synthesis packet has no recorded decision.")
     for fid in acknowledged:
         canonical.finding(known[fid], scope)
@@ -359,7 +370,8 @@ def _validate_coordinated(run, plan, canonical, known: dict[str, Finding]) -> No
     expected.update(fid for item in record.comparisons for fid in item.finding_ids)
     _require(selected == expected, "Synthesis selected findings differ from its answer records.")
     packet_sets = [set(packet.finding_ids) for packet in record.packets if packet.acknowledged]
-    _require(all(0 < len(packet.finding_ids) <= 32 and set(packet.finding_ids).issubset(known)
+    _require(all((bool(packet.finding_ids) or record.information_version >= 3 and not packet.acknowledged)
+                 and len(packet.finding_ids) <= 32 and set(packet.finding_ids).issubset(known)
                  and len(set(packet.finding_ids)) == len(packet.finding_ids) for packet in record.packets)
              and acknowledged == set().union(*packet_sets),
              "Synthesis acknowledgement differs from the captured packets.")
@@ -368,7 +380,8 @@ def _validate_coordinated(run, plan, canonical, known: dict[str, Finding]) -> No
              "Comparison cites evidence outside its synthesis packet.")
     required = required_for_answer(plan, tuple(row.obligation for row in run.obligations))
     for conclusion in record.conclusions:
-        _require(plan.intent.objective == "review", "Generic synthesis requires a review plan.")
+        _require(plan.intent.objective == "review" or record.information_version >= 3,
+                 "Generic synthesis requires a review or scoped comparison plan.")
         _require(any({binding.finding_id for binding in conclusion.bindings}.issubset(packet)
                      for packet in packet_sets), "Conclusion cites evidence outside its synthesis packet.")
         try:
@@ -380,13 +393,37 @@ def _validate_coordinated(run, plan, canonical, known: dict[str, Finding]) -> No
              "Checkpoint omits assessed information progress.")
     if record.information is not None:
         obligations = tuple(row.obligation for row in run.obligations)
-        information = compile_information(plan, obligations, legacy=record.information_version == 1)
+        information = compile_information(plan, obligations, legacy=record.information_version == 1, version=record.information_version)
+        relationships = {item.requirement_id: item for item in record.relationships}
+        _require(len(relationships) == len(record.relationships), "Duplicate company relationship.")
+        if relationships:
+            from evidenceroute.research.rlm.comparison import validate_company_relationship
+
+            slots_by_id = {slot_id(slot): slot for slot in information if slot.company}
+            for item in relationships.values():
+                slot = slots_by_id.get(item.requirement_id)
+                _require(slot is not None and item.company in run.target_companies,
+                         "Company relationship lies outside its authorized scope.")
+                nodes = [node for node in run.coverage.invocations if node.invocation.parent_id is not None
+                         and set(slot.locations).intersection(node.invocation.partitions or ())]
+                _require(any(set(item.finding_ids) <= (
+                                 {finding.finding_id for finding in node.findings} | set(node.acknowledged_prior_finding_ids)
+                             )
+                             and {(item.requirement_id, row.chunk_id, row.span_id)
+                                  for row in item.reviewed} <= set(node.reviewed_nonresponsive_spans)
+                             for node in nodes), "Company relationship lacks investigator evidence.")
+                try:
+                    validate_company_relationship(item, slot, known, canonical.corpus)
+                except ValueError as exc:
+                    raise CheckpointError(f"Invalid company relationship: {exc}") from exc
         ledger = ObligationLedger(obligations, findings=known, synthesis_acknowledged=acknowledged,
-                                  selected=selected, information=information)
+                                  selected=selected, information=information, relationships=relationships,
+                                  admitted_locations={pair for batch in run.batches for pair in batch.partitions or ()}
+                                  if record.information_version >= 4 else None)
         expected = ledger.information_progress(record.conclusions)
         _require(tuple(row.slot for row in record.information) == information,
                  "Checkpoint information requirements differ from its canonical plan.")
-        if record.assessed_information and record.information_version == 2:
+        if record.assessed_information and record.information_version >= 2:
             _require(all(
                 a.gap == b.gap and set(a.validated_findings) == set(b.validated_findings)
                 and set(a.synthesis_acknowledged) == set(b.synthesis_acknowledged)
@@ -418,7 +455,8 @@ def _validate_coordinated(run, plan, canonical, known: dict[str, Finding]) -> No
             if conclusion.difference is not None and information:
                 operands = {conclusion.difference.left.finding_id, conclusion.difference.right.finding_id}
                 _require(any(item.entailment == "supports" and set(item.finding_ids) == operands
-                             and slots[item.requirement_id].requirement.kind in {"change", "difference"}
+                             and (slot := slots[item.requirement_id]).requirement.kind in {"change", "difference"}
+                             and (not slot.check_measurement_scope or slot.binds_derived_operands(conclusion.difference, bound))
                              for item in assessments), "Checkpoint difference lacks a supported measurement comparison.")
             if record.assessed_information and information and conclusion.disposition == "answered":
                 _require(any(item.entailment == "supports" for item in assessments),
@@ -481,6 +519,13 @@ def _validate_assignments(run: CheckpointRun, plan: ResearchPlan,
     authorized = set(run.work_targets) if run.work_targets is not None else set(plan.resolved_targets)
     scopes = {group.ticker: set(group.targets).intersection(authorized) for group in plan.groups}
     targets = {row.pair: row for row in run.coverage.targets}
+    information_version = run.synthesis.information_version if run.synthesis else 0
+    if information_version >= 4:
+        from evidenceroute.research.rlm.obligations import omitted_dependencies
+
+        dependencies = tuple(row.obligation for row in run.obligations) + tuple(
+            row.slot for row in run.synthesis.information or ()
+        )
     for group in run.groups:
         if group.ticker not in selected:
             _require(group.pending_reason == "not_selected" and group.outcome is None and group.batch_number is None,
@@ -523,14 +568,20 @@ def _validate_assignments(run: CheckpointRun, plan: ResearchPlan,
         elif not acknowledged:
             pending = outcome.assignment_pending_reason or "child_result_unacknowledged"
         else:
+            partial = (omitted_dependencies(tuple(requested), tuple(tick_scope), dependencies)
+                       if information_version >= 4 else tick_scope != requested)
             pending = ("batch_root_unfinished" if nodes[root_id].stop_reason != "finished"
-                       else "partial_collection_scope" if tick_scope != requested else None)
+                       else "partial_collection_scope" if partial else None)
         _require(group.pending_reason == pending, "Checkpoint pending assignment status differs from execution.")
     expected = "finished" if run.batches and all(group.pending_reason is None for group in run.groups) else "incomplete"
     represented = (all(row.gap is None for row in run.obligations) if run.obligations is not None else
                    all(row.status == "complete" for row in run.coverage.targets if row.pair not in run.coverage.optional_targets))
     if run.synthesis is not None:
-        represented &= all(row.gap is None for row in run.synthesis.information or ())
+        semantic = all(row.gap is None for row in run.synthesis.information or ())
+        if run.synthesis.information_version >= 3:
+            represented = semantic and (bool(run.synthesis.information) or represented)
+        else:
+            represented &= semantic
     synthesis_failed = run.synthesis is not None and run.synthesis.stop_reason not in {"finished", "no_evidence"}
     # Early v6 files recorded collection status here even when synthesis failed.
     accepted_statuses = {expected, "incomplete"} if synthesis_failed else {expected}
@@ -554,14 +605,18 @@ def validate_checkpoint(checkpoint: ResearchCheckpoint, corpus: CorpusEnvironmen
         raise CheckpointError("Checkpoint plan differs from its canonical original scope.") from exc
     _require(plan == canonical_plan, "Checkpoint plan differs from its canonical original scope.")
     _require(not (checkpoint.discovery and checkpoint.scan_terms), "Checkpoint has conflicting discovery policies.")
-    if checkpoint.scan_terms or checkpoint.discovery and plan.intent.objective == "year_over_year":
+    if checkpoint.scan_terms or checkpoint.version < 8 and checkpoint.discovery and plan.intent.objective == "year_over_year":
         _require(plan.intent.objective == "year_over_year" and len(set(plan.intent.fiscal_years)) == 2,
-                 "Checkpoint comparative discovery policy requires a two-year plan.")
+                 "Historical comparative discovery requires a two-year plan.")
     scan = checkpoint.discovery_cache
     if scan is not None:
-        _require(checkpoint.discovery is not None and scan.discovery == checkpoint.discovery and scan.stop_reason is None
-                 and not scan.unvisited_targets and scan.years == tuple(sorted(set(plan.intent.fiscal_years)))
-                 and tuple(row.pair for row in scan.sections) == plan.resolved_targets,
+        planned = plan.resolved_targets
+        visited = tuple(row.pair for row in scan.sections)
+        _require(checkpoint.discovery is not None and scan.discovery == checkpoint.discovery
+                 and scan.years == tuple(sorted(set(plan.intent.fiscal_years)))
+                 and visited == tuple(pair for pair in planned if pair not in scan.unvisited_targets)
+                 and scan.unvisited_targets == tuple(pair for pair in planned if pair not in visited)
+                 and (checkpoint.version >= 8 or (scan.stop_reason is None and scan.canonical_complete)),
                  "Checkpoint discovery cache differs from its original scope or policy.")
         hybrid = checkpoint.retrieval is not None and checkpoint.retrieval.mode == "hybrid"
         for row in scan.sections:
@@ -570,10 +625,12 @@ def validate_checkpoint(checkpoint: ResearchCheckpoint, corpus: CorpusEnvironmen
             # Hybrid discovery adds candidates outside the lexical match inventory.
             lexical_candidates = sum(not hit.semantic for hit in row.candidates) if hybrid else len(row.candidates)
             _require(row.ticker == metadata.ticker and row.fiscal_year == metadata.fiscal_year
-                     and row.inventory_chunks == row.scanned_chunks == metadata.chunk_count
+                     and row.inventory_chunks == metadata.chunk_count
+                     and 0 <= row.scanned_chunks <= row.inventory_chunks
+                     and (checkpoint.version >= 8 or row.scanned_chunks == row.inventory_chunks)
                      and len({hit.chunk_id for hit in row.candidates}) == len(row.candidates)
                      <= min(row.inventory_chunks, scan.discovery.max_candidates_per_section)
-                     and lexical_candidates <= row.matched_chunks <= row.inventory_chunks,
+                     and lexical_candidates <= row.matched_chunks <= row.scanned_chunks,
                      "Checkpoint discovery cache has an invalid candidate inventory.")
             for hit in row.candidates:
                 ranks = dict(hit.ranks)
@@ -588,7 +645,14 @@ def validate_checkpoint(checkpoint: ResearchCheckpoint, corpus: CorpusEnvironmen
                 except KeyError:
                     raise CheckpointError("Checkpoint candidate chunk does not exist.") from None
                 _require((chunk.document_id, chunk.section_id) == (pair.document_id, pair.section_id)
-                         and set(hit.matching_span_ids).issubset(passage_spans(chunk.text)),
+                         and set(hit.matching_span_ids).issubset(passage_spans(chunk.text))
+                         and all((match.method == "lexical" and match.requirement_index is not None
+                                  or match.method == "semantic" and match.query in row.searched_queries)
+                                 and match.rank >= 1
+                                 and set(match.span_ids).issubset(passage_spans(chunk.text))
+                                 and (match.requirement_index is None
+                                      or 1 <= match.requirement_index <= len(plan.intent.information_requirements))
+                                 for match in hit.queries),
                          "Checkpoint candidate evidence lies outside its canonical section.")
     if checkpoint.interpretation is not None:
         usage = checkpoint.interpretation.usage

@@ -124,9 +124,10 @@ def adapt_inferred_scope(
     question_terms = _section_query_terms(intent.question, "", "", intent.companies)
     focus = QuestionFocus.from_question(intent.question, spec.phrases, intent.companies)
     phrase_tokens = tokenize(" ".join(spec.phrases))
+    hybrid = getattr(corpus, "retrieval_mode", "lexical") == "hybrid"
     rerank = bool(getattr(getattr(corpus, "retrieval", None), "rerank", False))
     expired = {"_expired": lambda: clock() >= deadline} if rerank else {}
-    if getattr(corpus, "retrieval_mode", "lexical") == "hybrid":
+    if hybrid:
         from evidenceroute.research.rlm.retrieval_runtime import retrieval_queries
 
         queries = retrieval_queries(plan, spec) or (intent.question[:MAX_QUERY_CHARS],)
@@ -185,7 +186,7 @@ def adapt_inferred_scope(
         contenders = [
             section for section, hits in by_section.items()
             if section not in suggested and (rerank or scores[section] >= best_proposed * 0.65)
-            and complementary_terms(set().union(*(focus.terms_in(hit.chunk.text) for hit in hits)), proposed_terms)
+            and (hybrid or complementary_terms(set().union(*(focus.terms_in(hit.chunk.text) for hit in hits)), proposed_terms))
         ]
         for section in sorted(contenders, key=lambda section: -scores[section])[:2]:
             room = max_chunks - chunks - 2 * per_page * remaining

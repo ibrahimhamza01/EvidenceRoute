@@ -35,7 +35,8 @@ priority order and keep only plausible locations. Full-filing and all-section re
 
 Use review for descriptive retrieval, including comparative figures already reported in one section.
 Use generic_synthesis for questions that require multiple filing sources, including multiple named sections in one
-filing. Use ai_infrastructure_comparison only for the specialized two-year AI infrastructure novelty question.
+filing. Use period_comparison for a relationship, including a numeric change, across reporting periods.
+Only generic_synthesis accepts required_operands. Omit this field or supply [] for other modes.
 The host derives execution settings. For generic_synthesis omit required_operands if one axis alone varies
 (issuer, filing year, or named section).
 Otherwise specify which sources must be bound, including unavailable sources. Inferred section alternatives are
@@ -45,15 +46,17 @@ arbitrary calculations are unsupported. Return ambiguous or unsupported with a s
 
 For ready modes submit a topic, useful lexical discovery phrases, and any inferred fields. The host records
 scope assumptions from those fields. Do not send scope notes.
-For review and generic_synthesis, list the distinct information_requirements the answer must cover. Use a short
+For every ready mode, list the distinct information_requirements the answer must cover. Use a short
 subject or metric without issuer, filing, action or question words. Use related for a second entity or metric
 when the question asks how they are connected. Use value for a requested level, change for a quantitative
 change across periods, difference for a requested numeric gap between sources, explanation for a stated reason,
-relationship for a connection, and description for qualitative changes (such as restructuring or policy changes).
+relationship for a connection or qualitative comparison, and description for a source-local observation.
 An event introduced as context is not a separate question about the event. A change includes the values needed
 to describe it. List them separately only if the question independently asks for them.
 Use periods only for reporting periods explicitly attached to that fact, copying their text from the question.
-Separate a requested change from its explanation. Set per_source for facts requested from each filing or issuer.
+Separate a requested change from its explanation. Use scope source_local for facts requested from each source,
+cross_source for relationships, derived for a calculated numeric gap or change, and corpus for a corpus-wide
+aggregation criterion. For novelty, set relation novelty and describe what qualifies. Leave per_source unset.
 Set section_id only if the question assigns this part to an explicitly named section. Do not guess answer values.
 Leave section_ids out of inferred_fields. Use only the fields defined in the tool schema."""
 
@@ -61,6 +64,8 @@ _CORRECTION = """
 Repair the fields listed in validation_feedback. An extra_forbidden issue identifies the object to repair and lists
 its allowed keys. Submit a complete response using the tool schema. Preserve the original scope, including all
 validated companies, years, sections, comparison mode and reporting periods. Do not drop a required source.
+For modes other than generic_synthesis, remove required_operands or set it to []. Preserve the company, period,
+and section scope in their dedicated fields.
 For expressly named sections, use "explicit" with every requested ID.
 For unnamed risk factors, use "risk_factors_default" with section_ids [].
 Leave section_ids out of inferred_fields. Return ambiguity or unsupported when warranted by the question."""
@@ -129,7 +134,7 @@ class _Requirements(BaseModel):
 class _Interpretation(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid", str_strip_whitespace=True)
 
-    mode: Literal["review", "generic_synthesis", "ai_infrastructure_comparison", "ambiguous", "unsupported"]
+    mode: Literal["review", "generic_synthesis", "period_comparison", "ai_infrastructure_comparison", "ambiguous", "unsupported"]
     requirements: _Requirements | None
     discovery_phrases: DiscoveryPhrases | None
     explanation: str | None = Field(default=None, min_length=1, max_length=500)
@@ -163,7 +168,7 @@ _SCHEMA_ERRORS = {
 _MAX_ISSUES = 4
 _INFERRED_FIELDS = ("company_selection", "fiscal_years", "topic")
 _PERMITTED = {
-    "mode": "review, generic_synthesis, ai_infrastructure_comparison, ambiguous, unsupported",
+    "mode": "review, generic_synthesis, period_comparison, ai_infrastructure_comparison, ambiguous, unsupported",
     "company_selection": "all, explicit",
     "section_selection": "explicit, risk_factors_default, inferred",
     "inferred_fields": ", ".join(_INFERRED_FIELDS),
@@ -362,7 +367,7 @@ def _scope_to_preserve(arguments: dict, latest_year: int, question: str, invento
     if mode in ("ambiguous", "unsupported"):
         return {}
     preserved_mode = {"interpretation_mode": mode} if mode in (
-        "generic_synthesis", "ai_infrastructure_comparison"
+        "generic_synthesis", "period_comparison", "ai_infrastructure_comparison"
     ) else {}
     if not isinstance(requirements, dict):
         return preserved_mode
@@ -375,7 +380,7 @@ def _scope_to_preserve(arguments: dict, latest_year: int, question: str, invento
                 # A malformed field can be repaired. It does not authorize a scope value.
                 continue
     operands = requirements.get("required_operands")
-    if isinstance(operands, list):
+    if mode == "generic_synthesis" and isinstance(operands, list):
         valid_operands = []
         for item in operands:
             try:
@@ -389,7 +394,7 @@ def _scope_to_preserve(arguments: dict, latest_year: int, question: str, invento
                 for item in valid_operands
             )
     inferred = scope.pop("inferred_fields", ())
-    if "fiscal_years" in inferred and (mode == "ai_infrastructure_comparison"
+    if "fiscal_years" in inferred and (mode in ("period_comparison", "ai_infrastructure_comparison")
                                        or set(scope.get("fiscal_years", ())) != {latest_year}):
         scope.pop("fiscal_years", None)
     if "company_selection" in inferred and scope.get("company_selection") != "all":
@@ -568,7 +573,7 @@ def _preserve_scope(requirements: _Requirements, previous: dict, inventory: dict
                 corrected = {item.lower() for item in corrected}
         elif field == "fiscal_years":
             original, corrected = set(original), set(corrected)
-            if previous.get("interpretation_mode") == "ai_infrastructure_comparison" and len(original) == 1 and original <= corrected:
+            if previous.get("interpretation_mode") in ("period_comparison", "ai_infrastructure_comparison") and len(original) == 1 and original <= corrected:
                 continue
         if original != corrected:
             raise _inconsistent(f"requirements.{field}", "correction_changed_scope")
@@ -675,10 +680,10 @@ class BedrockIntentInterpreter(BedrockRootClient):
         if parsed.mode == "generic_synthesis" and _exceeds_operand_capacity(requirements, inventory):
             return InterpretationOutcome("unsupported", "unsupported_operand_capacity", _CAPACITY_EXPLANATION)
         comparative = parsed.mode != "review"
-        objective = "year_over_year" if parsed.mode == "ai_infrastructure_comparison" else "review"
+        objective = "year_over_year" if parsed.mode in ("period_comparison", "ai_infrastructure_comparison") else "review"
         if objective == "year_over_year" and len(years) < 2:
             raise _inconsistent("requirements.fiscal_years", "comparison_years_required")
-        if objective == "year_over_year" and len(years) > 2:
+        if parsed.mode == "ai_infrastructure_comparison" and len(years) > 2:
             return InterpretationOutcome("unsupported", "unsupported_comparison_years",
                                          "Comparative execution requires exactly two fiscal years.")
         if parsed.mode != "generic_synthesis" and requirements.required_operands:

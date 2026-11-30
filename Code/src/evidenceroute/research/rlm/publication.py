@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal
 
 from evidenceroute.research.citations import CITATION_PATTERN
@@ -212,6 +212,24 @@ def publish_research_findings(
                                "\n\n".join(public), tuple(public_citations.values()))
 
 
+def _information_gap(row) -> str:
+    slot = row.slot
+    item = slot.requirement
+    label = ("reason for " if item.kind == "explanation" else "difference in " if item.kind == "difference" else "") + item.subject
+    if item.related:
+        label += f" involving {item.related}"
+    if item.periods:
+        label += " (" + " and ".join(item.periods) + ")"
+    if slot.source:
+        label += f" for {slot.source.ticker} FY{slot.source.filing_year}"
+        if slot.source.section_id:
+            label += f" in {slot.source.section_id}"
+    if row.gap == "scope_not_admitted":
+        label += " (scope budget left its eligible locations unassigned)"
+    return label
+
+
+
 def publish_coordinated(record, findings: Iterable[Finding], plan: ResearchPlan, *,
                        required: tuple[SourceOperand, ...] = ()) -> ResearchPublication:
     """Publish actual synthesis selections across all collected trees."""
@@ -271,38 +289,81 @@ def publish_coordinated(record, findings: Iterable[Finding], plan: ResearchPlan,
         missing = [ticker for ticker in plan.requested_companies if ticker not in represented]
         if missing:
             public.append("The available evidence leaves the comparison unresolved for " + ", ".join(missing) + ".")
+    required_missing = plan.missing_requirements
+    if record.information_version >= 4 and "section_ids" in plan.intent.inferred_fields:
+        resolved_documents = {pair.document_id for pair in plan.resolved_targets}
+        required_missing = tuple(item for item in required_missing if item.reason != "missing_section"
+                                 or not resolved_documents.intersection(item.document_ids))
     disposition = None
     gaps = []
-    if plan.intent.objective != "year_over_year":
+    if plan.intent.objective == "year_over_year" and record.information_version >= 3:
+        from evidenceroute.research.rlm.comparison import RESOLVED_RELATIONSHIPS
+        from evidenceroute.research.rlm.obligations import slot_id
+
+        by_id = {item.requirement_id: item for item in record.relationships}
+        for row in record.information or ():
+            slot = row.slot
+            if not slot.company or record.information_version >= 4 and slot.dependency_of:
+                if record.information_version >= 4 and row.gap and (not slot.dependency_of or row.gap == "scope_not_admitted"):
+                    gaps.append(_information_gap(row))
+                continue
+            result = by_id.get(slot_id(slot))
+            if result is None or result.status == "unresolved":
+                gaps.append(f"{slot.company} ({slot.requirement.subject})")
+                continue
+            sources = tuple(dict.fromkeys(
+                [part.source for fid in result.finding_ids for item in findings
+                 if item.finding_id == fid for part in item.evidence]
+                + [entry.source for entry in result.reviewed if entry.source is not None]
+            ))
+            label = result.status.replace("_", " ").capitalize()
+            statement = ("The scoped semantic review found no qualifying evidence."
+                         if result.status == "no_qualifying_evidence" else result.statement)
+            public.append(_annotated(f"{result.company} — {label}. {statement}", sources))
+            cited.update((source.chunk_id, source) for source in sources)
+            if result.status not in RESOLVED_RELATIONSHIPS:
+                gaps.append(f"{slot.company} ({slot.requirement.subject})")
+        unresolved_companies = {row.slot.company for row in record.information or () if row.slot.company and row.gap}
+        rendered = set()
+        for finding in findings:
+            source = finding.evidence[0].source
+            key = (source.ticker, source.fiscal_year, normalized_claim(finding.claim))
+            if (source.ticker not in unresolved_companies or key in rendered or not grounded_finding(finding)
+                    or all(part.source.chunk_id in cited for part in finding.evidence)):
+                continue
+            if record.information_version >= 4 and not any(
+                assessment.entailment == "supports" for assessment in finding.requirement_assessments
+            ):
+                continue
+            sources = tuple(part.source for part in finding.evidence)
+            caveat = " ".join(note for note in (finding.uncertainty, finding.conflict) if note)
+            public.append(_annotated(f"{source.ticker} FY{source.fiscal_year} observation. {finding.claim} {caveat}", sources))
+            cited.update((part.chunk_id, part) for part in sources)
+            rendered.add(key)
+        if record.information_version >= 4:
+            gaps.extend(f"{item.company} FY{item.fiscal_year} ({item.reason.replace('_', ' ')})" for item in required_missing)
+        missing = bool(gaps or required_missing or any(row.gap for row in record.information or ()))
+        disposition = ("answered" if public and not missing else "partial" if public else "insufficient_evidence")
+        if gaps:
+            if not public:
+                public.append(ABSTENTION)
+            public.append(("Still unresolved. " if record.information_version >= 4 else "Unresolved relationships. ")
+                          + ", ".join(dict.fromkeys(gaps)) + ".")
+    elif plan.intent.objective != "year_over_year":
         useful = bool(public)
         slots = tuple(row.slot for row in record.information or ())
         ledger = ObligationLedger((), findings=known, synthesis_acknowledged=allowed,
                                   selected=set(record.selected), information=slots)
         information = ledger.information_progress(record.conclusions)
-        missing_information = []
-        for row in information:
-            if row.gap is None:
-                continue
-            slot = row.slot
-            requirement = slot.requirement
-            label = requirement.subject
-            if requirement.kind == "explanation":
-                label = "reason for " + label
-            elif requirement.kind == "difference":
-                label = "difference in " + label
-            if requirement.related:
-                label += " involving " + requirement.related
-            if requirement.periods:
-                label += " (" + " and ".join(requirement.periods) + ")"
-            if slot.source:
-                label += f" for {slot.source.ticker} FY{slot.source.filing_year}"
-            missing_information.append(label)
+        unadmitted = {row.slot for row in record.information or () if row.gap == "scope_not_admitted"}
+        missing_information = [_information_gap(replace(row, gap="scope_not_admitted") if row.slot in unadmitted else row)
+                               for row in information if row.gap]
         missing_sources = [f"{operand.ticker} FY{operand.filing_year}"
                            + (f", {operand.section_id.replace('item_', 'item ').title()}" if operand.section_id else "")
                            + (f" ({operand.period_text})" if operand.period_text else "")
                            for operand in required if not bindings_cover(record.conclusions, (operand,))]
-        missing_sources.extend(f"{item.company} FY{item.fiscal_year}" for item in plan.missing_requirements)
-        sources_complete = bindings_cover(record.conclusions, required) and not plan.missing_requirements
+        missing_sources.extend(f"{item.company} FY{item.fiscal_year}" for item in required_missing)
+        sources_complete = bindings_cover(record.conclusions, required) and not required_missing
         if useful and sources_complete and not missing_information and (slots or required or "answered" in dispositions):
             disposition = "answered"
         elif useful:
@@ -337,7 +398,11 @@ def publish_coordinated(record, findings: Iterable[Finding], plan: ResearchPlan,
         if not public:
             public.append(ABSTENTION)
         public.append("Still unresolved—" + "; ".join(gaps) + ".")
-    state: PublicationState = "partial_evidence" if fallback else "selected_evidence" if cited else "insufficient_evidence"
+    state: PublicationState = (
+        "partial_evidence" if fallback else "selected_evidence" if cited
+        else "comparison_evidence" if record.relationships and disposition == "answered"
+        else "insufficient_evidence"
+    )
     answer = "\n\n".join(public) or ABSTENTION
     return ResearchPublication(answer, tuple(cited.values()), state, disposition,
                                tuple(conclusions), answer, tuple(cited.values()))

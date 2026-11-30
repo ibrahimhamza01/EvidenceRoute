@@ -191,7 +191,7 @@ def test_native_capture_is_reserved_and_independent_records_survive(corpus, term
     assert children.requests[3]["messages"][-1]["content"][0]["toolResult"]["toolUseId"] == "turn-3"
     diagnostic = result.diagnostics[1]
     capture_issues = diagnostic["decisions"][2]["operations"][0]["finding_validation"]
-    assert {issue["code"] for issue in capture_issues} == {"mixed_finding_scope", "cross_year_claim"}
+    assert {issue["code"] for issue in capture_issues} == {"mixed_finding_scope", "unsupported_assertion"}
     if terminal_failure:
         assert children.requests[4]["messages"] == children.requests[5]["messages"]
         assert result.groups[0].pending_reason == "child_failed" and result.execution_status == "incomplete"
@@ -360,12 +360,10 @@ def test_capture_replays_exact_amd_evidence(corpus, monkeypatch, case):
     capture = child.requests[1]
     assert capture["toolConfig"]["toolChoice"] == {"tool": {"name": "submit_findings"}}
     assert capture["messages"][:len(child.requests[0]["messages"])] == child.requests[0]["messages"]
-    assert "AI link, another year, or novelty is unresolved" in capture["system"][0]["text"]
+    assert "source-local observations and counterevidence" in capture["system"][0]["text"]
     assert "no meaningful scoped observation" in json.dumps(capture["toolConfig"]["tools"])
     initial_prompt = child.requests[0]["messages"][0]["content"][0]["text"]
-    assert "infrastructure_mechanism_hint" in initial_prompt
-    for key, spans in _AMD_MECHANISMS:
-        assert f'"infrastructure_mechanism_hint":{{"{key}":{json.dumps(list(spans))}}}' in initial_prompt
+    assert "infrastructure_mechanism_hint" not in initial_prompt
     for key, spans in _AMD_LIVE_READS:
         chunk = corpus.get_chunk(key)
         content = [block["toolResult"]["content"][0]["json"]["result"]

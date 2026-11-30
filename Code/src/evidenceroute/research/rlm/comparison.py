@@ -15,7 +15,7 @@ from evidenceroute.research.rlm.discovery import (
 )
 from evidenceroute.research.rlm.findings import Finding
 from evidenceroute.research.rlm.retrieval_runtime import _cached_sentence_vectors, _cosine
-from evidenceroute.research.rlm.tools import Identifier, StrictInput
+from evidenceroute.research.rlm.tools import EvidenceRef, Identifier, StrictInput
 from evidenceroute.retrieval.tokenization import tokenize
 
 
@@ -401,3 +401,135 @@ def ranked_cross_year_pairs(
             scored.append((lexical + semantic, common, left, right))
     scored.sort(key=lambda row: (-row[0], -row[1], row[2].finding_id, row[3].finding_id))
     return [(left, right) for _, _, left, right in scored]
+
+
+# The models above retain the historical comparison wire format. Coordinated
+# research uses the question's criteria and the following evidence-linked record.
+RelationshipStatus = Literal[
+    "relationship_established", "existing_or_unchanged", "supported_change",
+    "confirmed_novelty", "possible_change", "no_qualifying_evidence", "conflicting", "unresolved",
+]
+RESOLVED_RELATIONSHIPS = frozenset({
+    "relationship_established", "existing_or_unchanged", "supported_change",
+    "confirmed_novelty", "no_qualifying_evidence", "conflicting",
+})
+
+
+class RelationshipDraft(StrictInput):
+    requirement: str = Field(description="Select a relationship criterion alias from this packet.")
+    status: RelationshipStatus
+    statement: str = Field(min_length=1, max_length=700)
+    rationale: str = Field(min_length=1, max_length=400)
+    refs: list[str] = Field(max_length=8, description="Use acknowledged source-local finding aliases.")
+    direct_history_ref: str | None = Field(
+        default=None, description="Use only for an exact source statement establishing the item's reporting history.",
+    )
+
+
+@dataclass(frozen=True)
+class ReviewedSpan:
+    chunk_id: str
+    span_id: str
+    source: EvidenceRef | None = None
+
+
+@dataclass(frozen=True)
+class CompanyRelationship:
+    company: str
+    requirement_id: str
+    status: RelationshipStatus
+    statement: str
+    rationale: str
+    finding_ids: tuple[str, ...] = ()
+    direct_history_finding_id: str | None = None
+    reviewed: tuple[ReviewedSpan, ...] = ()
+
+
+def complete_review(corpus, locations, reviewed: tuple[ReviewedSpan, ...]) -> bool:
+    """Check a semantic review against the canonical span inventory for every location."""
+    from evidenceroute.research.rlm.environment import MAX_CHUNK_ROWS
+    from evidenceroute.research.rlm.spans import passage_spans
+
+    if not locations or not reviewed:
+        return False
+    supplied = {(item.chunk_id, item.span_id): item.source for item in reviewed}
+    if len(supplied) != len(reviewed):
+        return False
+    found = set()
+    for pair in locations:
+        offset = 0
+        while True:
+            page = corpus.read_chunks(pair.document_id, pair.section_id, offset=offset, limit=MAX_CHUNK_ROWS)
+            for chunk in page.items:
+                spans = {(chunk.chunk_id, span) for span in passage_spans(chunk.text)}
+                if not spans <= supplied.keys() or any(
+                    supplied[locator] is not None and supplied[locator] != EvidenceRef.from_chunk(chunk)
+                    for locator in spans
+                ):
+                    return False
+                found.update(spans)
+            if page.next_offset is None:
+                break
+            offset = page.next_offset
+    return bool(found) and found == supplied.keys()
+
+
+def validate_company_relationship(record: CompanyRelationship, slot, findings: Mapping[str, Finding], corpus,
+                                  *, eligible_ids: set[str] | None = None) -> None:
+    """Validate proof shape and provenance. The recorded semantic judgment is model-reported."""
+    from evidenceroute.research.rlm.findings import (
+        evidence_passages, grounded_finding, unsupported_amount, unsupported_assertion,
+    )
+    from evidenceroute.research.rlm.obligations import slot_id, text_has_period
+
+    if record.company != slot.company or record.requirement_id != slot_id(slot):
+        raise ValueError("wrong_relationship_scope")
+    if len(set(record.finding_ids)) != len(record.finding_ids) or any(
+        fid not in findings or eligible_ids is not None and fid not in eligible_ids for fid in record.finding_ids
+    ):
+        raise ValueError("unacknowledged_relationship_reference")
+    bound = tuple(findings[fid] for fid in record.finding_ids)
+    if any(not slot.in_scope(item) or not grounded_finding(item) or any(not e.span_id for e in item.evidence)
+           for item in bound):
+        raise ValueError("wrong_relationship_source")
+    scope_years = {corpus.get_filing(pair.document_id).fiscal_year for pair in slot.locations}
+    years = {item.evidence[0].source.fiscal_year for item in bound}
+    known = set(record.finding_ids)
+    direct = record.direct_history_finding_id
+    if direct and (record.status != "confirmed_novelty" or direct not in known):
+        raise ValueError("invalid_history_reference")
+    quotes = evidence_passages(part for item in bound for part in item.evidence)
+    if bound and (unsupported_amount(record.statement, quotes) or unsupported_assertion(record.statement, quotes, years)):
+        raise ValueError("unsupported_relationship_statement")
+    if slot.requirement.relation == "novelty" and record.status in {"relationship_established", "supported_change"}:
+        raise ValueError("novelty_requires_separate_assessment")
+    if record.status in {"relationship_established", "existing_or_unchanged", "supported_change", "conflicting"}:
+        required_years = {item.evidence[0].source.fiscal_year for item in bound
+                          if item.analysis_status == "analyzed" or record.status == "conflicting"}
+        if len(scope_years) < 2 or not scope_years <= required_years:
+            raise ValueError("missing_relationship_period")
+    if record.status == "possible_change" and (not scope_years or max(scope_years) not in years):
+        raise ValueError("missing_later_evidence")
+    if record.status == "confirmed_novelty":
+        if (slot.requirement.relation != "novelty" or len(scope_years) < 2 or not any(
+            finding.analysis_status == "analyzed" and finding.evidence[0].source.fiscal_year == max(scope_years)
+            for finding in bound
+        )):
+            raise ValueError("missing_novelty_evidence")
+        earlier = [pair for pair in slot.locations if corpus.get_filing(pair.document_id).fiscal_year != max(scope_years)]
+        if direct:
+            finding = findings[direct]
+            if (finding.evidence[0].source.fiscal_year != max(scope_years)
+                    or not any(
+                        text_has_period(str(min(scope_years)), evidence.quote)
+                        or re.search(r"\b(?:first-ever|for the first time ever)\b", evidence.quote, re.I)
+                        for evidence in finding.evidence
+                    )):
+                raise ValueError("history_reference_missing_earlier_period")
+        elif not complete_review(corpus, earlier, record.reviewed):
+            raise ValueError("incomplete_earlier_semantic_review")
+    elif record.status == "no_qualifying_evidence":
+        if len(scope_years) < 2 or not complete_review(corpus, slot.locations, record.reviewed):
+            raise ValueError("incomplete_semantic_review")
+    elif record.reviewed:
+        raise ValueError("unexpected_review_proof")

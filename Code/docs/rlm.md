@@ -2170,3 +2170,291 @@ answer quality unmeasured. The model sees only the bounded pool and uses a
 differ across query formulations. On CPU, the default 50-pair pool can consume
 most of a short investigation deadline even with batched inference. Reducing
 depth reduces scoring cost and also changes the first-stage retrieval pool.
+
+## Systemic research reliability repair
+
+Baseline `70819492144ce275b09d15b47e0b0eb5b66670c4` on `feat/recursive-corpus-research`. This entry describes the current coordinated execution path and supersedes the capture, discovery-accounting, and checkpoint guidance in earlier entries.
+
+### Saved execution audit
+
+Both archives are present under `.rlm-runs/`. The audit read their JSON reports and checkpoints, matched candidate and delivery IDs to the local corpus snapshot, and reconstructed the acknowledged text from saved span boundaries.
+
+| Evidence | Reconstructed result |
+| --- | --- |
+| Full-corpus assignments and publication | 25 companies completed the scheduled assignment. All 50 required filing sections had partial investigator evidence coverage. Six companies produced ten findings. Six acknowledged synthesis packets selected nine findings and produced eight comparison records across six companies. The comparison records were one comparable across periods, five possible changes, and two insufficient. |
+| Capture submissions | 66 of 75 were successful tool submissions of an empty list. Sixty-five followed at least one newly acknowledged span and one repeated the prior capture context without a new acknowledged span. The three rejected records comprised two `cross_year_claim` issues and one `unsupported_assertion` issue. The three issues occurred outside the 66 empties. |
+| Discovery and budgets | The reported 328 discovery pages combined 219 canonical pages and 109 scoped searches. Canonical pages covered 2,092 of 3,038 chunks. Twenty sections were fully scanned and 30 were partially scanned. The run recorded 20 investigator `tool_call_limit` skips, 14 searches and six span reads. There was no child-level `budget_stop` or recorded packet-delivery error. |
+| AMD ablation | Lexical delivered only the FY2024 reason to publication and remained partial. Hybrid published both reasons and the reported change and was answered. The reranked run published the same essential content but still required the FY2023 finding to prove the entire two-period change. Its old `per_source` slot was the remaining gap. |
+
+Representative paths from candidate selection to synthesis:
+
+- Apple’s first windows described an earlier general operational power-shortage risk and a later AI feature safety risk. Its next two reads delivered the same component-supply wording from different filings. All three captures were empty and Apple supplied no synthesis finding. The reviewed passages support general risks and counterevidence, with the requested AI infrastructure relationship unresolved.
+- NVIDIA’s first windows described an earlier operational disruption and data-center exposure and a later export-control excerpt that ended mid-clause. Later reads concerned responsible-use liability and regulation. Three empty captures left no synthesis finding, despite an earlier source-local observation that could have been retained with a qualification.
+- Cisco’s third capture followed its second capture with the same source and no intervening span delivery. Both were empty. The next recovery reached the later filing but still yielded no finding.
+- AMD’s comparison child retained a FY2023 data-center power and water constraint from `043757f52188a8c6fb2a2857` and FY2024 accelerator demand from `e7fbf3d91de1c9c912d9ab11`. Two separate drafts failed the old cross-year claim guard. Synthesis produced possible-change and insufficient outcomes. The disclosures concern different propositions. The saved packet cannot establish novelty.
+
+The saved traces establish the forced capture timing, submitted outcome, delivery acknowledgements, span IDs, and validation codes. They omit the provider’s raw empty submissions, rejected wording, complete host packets, reasoning, and full retrieval event history. This prevents assigning a unique semantic cause to each empty submission, checking which earlier context was actually recalled into each fresh packet, or attributing any empty capture to packet omission or budget exhaustion. Nonresponsive passages, a truncated context window, repeated wording, and a repeated capture opportunity are observable in the examples above. The source code independently confirms that packet metadata previously came after evidence and could be omitted at the byte limit.
+
+### Execution and evidence contracts
+
+- [Investigator](../src/evidenceroute/research/rlm/investigator.py) runs bounded investigation with scoped span reads, candidate searches, batched window assessments, and optional early capture. The final slot protects capture or a company relationship report. Exact acknowledged spans remain the source of citations. Packets identify authorized sections and active criteria before packing evidence. They recall acknowledged adjacent context, and report a packet limit when mandatory information cannot fit. Empty reasons and receipt statuses are recorded separately from schema, scope, and grounding errors.
+- [Recovery and capture state](../src/evidenceroute/research/rlm/recursive.py) keep empty results unresolved. The investigator can retain only the useful observations from a batch and revisit an older passage when additional context arrives. Matching previously acknowledged context can be recalled without a redundant read. [Budget accounting](../src/evidenceroute/research/rlm/budget.py) counts evidence operations and finding submissions separately under the same combined hard ceiling. Provider attempts, deadlines, and sibling allowances still apply.
+- [Planning and obligations](../src/evidenceroute/research/rlm/obligations.py) compile source-local observations, cross-source relationships, derived quantities and corpus criteria. A relationship can depend on several local observations. Each observation can be supported from its own source. An explicit comparison quoted in one source can establish a cross-period result when its cited spans support both periods. [Typed differences](../src/evidenceroute/research/rlm/synthesis.py) bind exact measurement literals and compatible units to acknowledged findings. A calculated amount is stored with its operands, separate from the quoted statement.
+- [Discovery](../src/evidenceroute/research/rlm/discovery.py) tracks canonical inventory and each section’s cursor. It interleaves companies and periods and continues unfinished canonical work. Semantic questions have a separate query limit and share the scan deadline. By default that query limit uses the prior one-third allowance without subtracting it from canonical pages. Lexical, hybrid, and optional cross-encoder retrieval keep candidate depth unchanged. Exact query deduplication preserves different needs with overlapping vocabulary. Candidate rows preserve query, criterion, rank and window provenance. Candidate relevance is an ordering signal.
+- [Company comparison](../src/evidenceroute/research/rlm/comparison.py) runs in the investigator subtree and reports semantic relationship outcomes with cited findings. Novelty requires later support plus either a direct history statement or criterion-specific negative assessments covering the entire relevant earlier canonical span inventory. Lexical or semantic retrieval misses establish no absence. A source-local observation can be preserved alongside an unresolved comparison. The old AI-specific comparison contract remains readable for historical checkpoints and the legacy scripted entry points.
+- [Synthesis](../src/evidenceroute/research/rlm/coordination.py) takes company outcomes and groups open general requirements into packets. Its capacity follows the outstanding groups and overall provider allowance. Empty groups are recorded without spending a synthesis request. [Publication](../src/evidenceroute/research/rlm/publication.py) checks supported criteria and cited components across the combined answer. A completed assignment or visited source alone cannot settle a semantic gap.
+
+### Checkpoint compatibility and offline replay
+
+Version 8 stores information semantics version 3, company assessments, criterion-linked review locators, candidate query provenance and partial canonical scan cursors. Versions 1–7 remain readable against the same corpus. A continued coordinated run writes version 8 and preserves historical records. A legacy hybrid cache lacks query progress, so continuation can reuse its canonical inventory and rerun the applicable query schedule. An old relationship record remains historical. A legacy review assessment is rebound only when its exact answer component and cited evidence satisfy the normalized requirement. Incompatible or unassessed dependencies remain open.
+
+Offline replay loaded the full-corpus v6 and all three ablation v7 checkpoints. Lexical stayed partial, hybrid stayed answered, and the reranked checkpoint changed from partial to answered with its two original canonical citations. The replay made no replacement investigator or synthesis decisions. It cannot predict how often the current model finds, captures, or compares responsive evidence. Independent semantic verification of the new company relationship records remains separate from the model-reported assessments.
+
+The offline RLM suite passed 555 tests, including the cached local SentenceTransformer and Qdrant index test. Run it from the repository root.
+
+```bash
+PYTHONPATH=Code/src HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 \
+  python -m pytest -q Code/tests/test_rlm*.py
+```
+
+### Bounded live gate for the repository owner
+
+The follow-up below records the failed gate and the current validation order.
+
+## Targeted repair after the failed bounded live gate
+
+### Saved results
+
+Artifacts are in `.rlm-runs/reliability-repair-20261130-044145/`. The audit used the implementation patch, baseline and configuration, report and run summary, AMD checkpoint, decision diagnostics, and both terminal logs. The comparative terminal log is empty. Its JSON report records the failure.
+
+| Experiment | Observed result |
+| --- | --- |
+| AMD `q029-v2`, hybrid with cross-encoder | **Failed.** Seven provider attempts, 29,640 reported tokens and 45.52 seconds of research. The response was partial and cited only a FY2023 passage describing the FY2022-to-FY2023 Gaming revenue decline and its reported reason. The harness exited 1. |
+| Three-company period comparison | **Failed before planning.** Two provider attempts, 8,840 reported tokens and 8.46 seconds. Interpretation returned `operands_not_allowed`, then `correction_changed_scope`, both at `requirements.required_operands`. No corpus operations ran. |
+
+### Confirmed causes and targeted changes
+
+- The AMD interpreter inferred two eligible sections per filing and produced a derived change and a source-local reason. Planning put both FY2023 locations first. Discovery scanned all 146 chunks in the four locations, but early scheduling and final admission sliced the location list in order. The investigator was authorized for FY2023 Items 1 and 7 only. [Corpus admission](../src/evidenceroute/research/rlm/corpus_research.py)
+- The AMD ledger treated inferred comparison sections as four required sources and expanded the two criteria into nine slots. The corrected compiler uses filing-level obligations for inferred alternatives and makes one explanation and one value dependency per relevant filing. Explicit section criteria stay independent. Candidate-backed ordering at admission preserves distinct filings and dependencies before redundant locations. A genuinely unassigned dependency produces `scope_not_admitted` and appears in the answer. [Obligations](../src/evidenceroute/research/rlm/obligations.py) · [Publication](../src/evidenceroute/research/rlm/publication.py)
+- The comparative schema and host allow `required_operands` only in `generic_synthesis`. Correction extracted those operands even from a mode that forbids them. The retry was then rejected for removing them. Preservation now uses the same mode restriction. The prompt and correction instructions explain where to preserve company, period, and section scope. The artifact omits raw provider replies. The offline Converse fixture reconstructs the recorded error path with synthetic inputs. [Interpretation](../src/evidenceroute/research/rlm/interpretation.py)
+- AMD spent two of eight charged corpus operations on exact span repeats. Both returned acknowledgment receipts without new evidence. The next recovery read delivered FY2023 company-wide revenue. Both later searches ranked the dedicated FY2023 segment passage `b1264f20bfdf71052fa53895` first. Candidate IDs reached the investigator, but the trace shows no subsequent evidence read before capture. The capture retained one finding and rejected one claim as `unsupported_assertion`. The rejected wording and exact rationale are unavailable. Confirmed no-op span requests now reuse acknowledged evidence without spending a corpus operation or local tool slot. Explicit requests for a previously unseen adjacent span still consume an operation. Primer and recovery prefer windows that cover more unresolved requirements. A retained finding can leave capture unsettled. [Investigator](../src/evidenceroute/research/rlm/investigator.py) · [Recovery](../src/evidenceroute/research/rlm/evidence_recovery.py)
+- Derived comparisons continue to require exact compatible typed operands. The host checks which requested period each literal supports and excludes company-wide amounts from a derived segment measurement when the cited amount lacks the requested segment context. Finding acceptance and requirement satisfaction remain separate. [Synthesis](../src/evidenceroute/research/rlm/synthesis.py) · [Requirement bindings](../src/evidenceroute/research/rlm/obligations.py)
+
+### Offline evidence and compatibility
+
+Replaying selection over the saved AMD candidate inventory with the original two-partition allowance selected Item 7 from each filing. The deterministic primer selected FY2023 chunk `b1264f20bfdf71052fa53895` and FY2024 chunk `acc709e2dd2c5c9220c5faad`. Their windows contain the $6.2 billion and $2.6 billion levels and their adjacent reported reasons. This replay exercises host selection and reading from the saved inventory. No new model decision was made.
+
+Scripted Converse tests exercise the natural-language entry point through interpretation, scheduling, authorization, capture, and publication. The numeric case uses a synthetic storage segment, two eligible sections per filing, and the two-partition cap. It produces an answered comparison with a typed $9 million change, two cited sources, and three charged corpus operations despite a batch of two duplicate reads. A one-partition variant surfaces the unadmitted dependency and leaves capture unsettled despite an accepted finding. Other regressions cover independently requested sections, adjacent-context expansion, incompatible aggregate or wrong-period operands, and corrected comparison interpretation through actual investigation. Corrections that change a requested company, fiscal year, or explicit section remain rejected.
+
+The container schema stays at checkpoint v8. New coordinated records use `information_version: 4`. Validation replays older source and information semantics according to each saved record. The live AMD v8/version 3 checkpoint still loads and publishes its historical partial result. The earlier full-corpus v6 and all three ablation v7 checkpoints also load. The older reranked ablation still replays as answered under its existing migration. New v8/version 4 complete and incomplete cases round-trip in the regression suite. Live quality, resource savings, and how often the model chooses the correct candidates remain to be measured.
+
+The complete offline RLM suite passed 564 tests with three dependency warnings. `git diff --check` passed.
+
+### Owner validation, AMD first
+
+Execute only this AMD command for the next paid experiment. It uses the archived `q029-v2` profile with its two-partition allowance, 14 provider attempts including interpretation, and the same retrieval depth.
+
+```bash
+cd /home/ubuntu/EvidenceRoute
+source /home/ubuntu/dl-venv/bin/activate
+export PYTHONPATH=Code/src
+export AWS_REGION=us-east-1
+export BEDROCK_MODEL_ID=us.anthropic.claude-sonnet-4-5-20250929-v1:0
+export CLAUDE_MAX_OUTPUT_TOKENS=1024 CLAUDE_TIMEOUT_SECONDS=20 CLAUDE_MAX_RETRIES=0
+export EVIDENCEROUTE_RETRIEVAL_MODE=hybrid EVIDENCEROUTE_RERANK=1
+export EVIDENCEROUTE_INDEX_PATH=/home/ubuntu/EvidenceRoute/data/indexes/full-v1
+export EVIDENCEROUTE_CANDIDATE_K=50
+validation_dir="$(mktemp -d /tmp/evidenceroute-rlm-followup.XXXXXX)"
+
+timeout 230s python Code/examples/run_rlm_experiment.py run q029-v2 \
+  --live --retrieval hybrid --rerank --candidate-k 50 \
+  --output-dir "$validation_dir/amd-reranked"
+printf '%s\n' "$validation_dir"
+```
+
+AMD passes when the saved batch and investigator scope contain FY2023 Item 7 and FY2024 Item 7 in exactly two assignments, the answer disposition is `answered`, and the canonical citations support both levels, the FY2023-to-FY2024 change, and the reason given in each report. The published operands must refer to Gaming segment revenue and their requested periods. Check that exact repeats carry reuse receipts without being charged and that all configured ceilings hold.
+
+### Three-company gate after AMD passes
+
+Execute this separate command only after reviewing the AMD report against the criteria above. Reuse the AMD shell environment and `validation_dir`. This command uses the unchanged comparative allowance from the failed experiment. Together the two commands have a ceiling of 38 provider attempts including interpretation.
+
+```bash
+compare_limits=".rlm-runs/reliability-repair-20261130-044145/compare-limits.json"
+timeout 270s python Code/examples/demo_rlm_question.py --live --trace \
+  --profile full-corpus-quality --limits-file "$compare_limits" \
+  "Which of Apple, AMD, and NVIDIA introduced a new AI-related infrastructure risk in FY2024 that was absent in FY2023? Review Item 1A of both annual filings for each company." \
+  > "$validation_dir/comparative-reranked.json"
+```
+
+The comparative gate requires a ready interpretation, actual investigation in both periods for each company, and a supported relationship or explicit unresolved outcome for each company. Require at least three distinct supported observations including earlier evidence or counterevidence, at most half of captures empty with recorded reasons, and zero unsupported novelty claims, invalid citations, or budget overruns. Review each published relationship against its cited spans. This follow-up used offline validation only. The full-corpus gate remains pending.
+
+## Evidence-first coordinated investigation
+
+This entry continues the reliability repair above. It replaces the model-driven child lifecycle described in that entry. Historical checkpoint and live-run notes stay as recorded.
+
+The full-corpus artifact `.rlm-runs/full-corpus-repaired-20261130-051844/` investigated 25 companies, admitted 50 filing sections, and scanned 3,038 canonical chunks. It also spent 171 provider attempts and about 798,827 reported tokens, kept 4 findings from 25 captures (21 empty), published no validated comparison, and never attempted final synthesis. A Microsoft FY2024 claim cited FY2023 evidence, and nonresponsive Pfizer observations were published. Hybrid retrieval and reranking were working: known Amazon and Alphabet passages were ranked and then not delivered to the investigators. The failure was the investigation lifecycle, not the index.
+
+### Architecture
+
+Python resolves the required companies, filings, and periods, then delivers canonical passage text. The model analyzes that text. The coordinated child no longer chooses routine reads, window assessments, or relationship reports as separate provider turns.
+
+1. Planning compiles source-local observations, cross-source relationships, derived quantities, and their dependencies. Requirement-aware admission still assigns every required company, filing, and period before redundant sections.
+2. Existing scoped hybrid retrieval and the BAAI/bge-reranker-base rankings stay in discovery. BM25, BAAI/bge-small-en-v1.5, the local Qdrant index, and reciprocal rank fusion are unchanged. The corpus and vector index are not rebuilt.
+3. `evidence_actions` round-robins `get_spans` across assigned sections. Ranked matching spans and one adjacent span come first. The rest of that retrieved chunk follows, so an oversized passage splits across later packets instead of being dropped. Windows contain at most four spans. An empty discovery result queues one `read_chunks` page and stays unresolved. It is not evidence of absence.
+4. Each child provider turn receives the original passage text, immutable span identifiers, filing metadata, and the unresolved requirement aliases. The only offered tool is `submit_findings`. One response may contain multiple source-local findings and optional window assessments (`nonresponsive`, `missing_context`, or `unresolved`).
+5. Packets that exceed `RootLimits.max_response_bytes`, after the provider's output reservation, keep the overflow for the next iteration. Bedrock packet sizing uses the configured output cap. It does not read a Claude-only `max_tokens` field.
+6. The host aggregates accepted findings on the shared ledger. A rejected amount or assertion is queued for one repair. If those spans were already delivered, the next packet recalls them without another read.
+7. When a submission says `needs_evidence` and tool slots remain, recovery uses the existing scoped retrieval path. If ranked candidates miss the requirement, the host scores the first unread page of that section by requirement rank and reads the best chunk. A sufficient empty submission does not invent a recovery.
+8. The root `synthesize_research` call performs relationship analysis and final synthesis, including a year-over-year question whose children were only expected to supply local findings. A relationship-only packet carries no finding identifiers and is recorded as not acknowledged, which checkpoint validation already allows from information version 3 upward.
+9. `no_qualifying_evidence` is accepted only when the model assessed the delivered windows as nonresponsive and those assessments cover every canonical span of every required location. The reviewed locators are stored on the child trace. Any other relationship status is rejected if it carries review proof. A search miss or a finished lexical scan cannot establish novelty or historical absence.
+10. Publication checks stated fiscal years against the quote and the filing year. `FY2024` and `CY2024` count as stated years. A claim that merely repeats its quote is allowed. Unresolved requirements stay in the answer.
+
+### Removed child stages
+
+On the coordinated path, separate `get_spans`, `assess_evidence`, `report_relationships`, and `yield_research` turns are gone. The host performs the reads. Window assessments travel inside `submit_findings`. Company relationships are returned by root synthesis. The older AI-specific comparison schema remains readable for historical checkpoints and legacy scripted entry points that still call the previous controller directly.
+
+### Retrieval integration
+
+Discovery still owns query provenance, candidate rank, and section cursors. The investigator consumes that ranking. It does not issue its own semantic search during ordinary extraction. Targeted recovery can call the existing hybrid search when a requirement remains open after capture. Requirement-ranked unread recovery is a fallback for the first page of a section (`MAX_CHUNK_ROWS`, 10 chunks), not a full-section scan.
+
+### Checkpoint compatibility
+
+New coordinated records remain checkpoint version 8 and use `information_version` 4. Versions 1 through 7 still load against the same corpus. A relationship-only synthesis packet has an empty finding list and `acknowledged: false`. Reviewed nonresponsive spans on a child must be a subset of the spans that child was actually shown.
+
+### Offline regression
+
+`Code/tests/test_rlm_evidence_first.py` uses unrelated port and dock filings. It checks multi-company extraction, recursive subdivision that still covers both periods, root synthesis without a child relationship turn, rejection of an unsupported novelty status, rejection of a fiscal year the quote and the filing do not support, and resource exhaustion that stays unanswered with an explicit gap.
+
+The broader suite keeps the AMD quantitative cross-period case, both-period numeric admission, claim repair against an already delivered span, empty nonresponsive capture, a museum novelty review with no findings, and historical checkpoint round-trips. One milestone expectation changed with the contract: a single-filing claim that names both FY2023 and FY2024 is now `unsupported_assertion`. It was `cross_year_claim` only on the old compact path that had no ledger. The finding is still rejected, and the two in-scope findings are still kept.
+
+From the repository root, after `source /home/ubuntu/dl-venv/bin/activate`:
+
+```bash
+export PYTHONPATH=Code/src:Code/examples
+export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
+python -m pytest -q Code/tests/test_rlm*.py
+git diff --check
+```
+
+That command passed **570 tests** with three dependency warnings. `git diff --check` passed. The previous reliability-repair baseline was 564. No Bedrock request was made.
+
+### Remaining limitations
+
+- There is still no wired adaptive application entrypoint. `schemas.py` names the `rag`, `agentic_rag`, and `rlm` strategies, and the RLM question and router baselines exist, but nothing in the application selects a strategy and runs it for an end user. That integration is outstanding. This repair does not add a frontend or a router.
+- Live answer quality is unmeasured. The commands below are for the repository owner. Do not treat the offline suite as a substitute.
+- A model that does not assess delivered windows cannot settle `no_qualifying_evidence`. Partial window coverage stays unresolved.
+- Unread requirement recovery inspects only the first chunk page of a section.
+- A child that reports `needs_evidence` can spend one more corpus read after an otherwise successful extraction.
+- Complete canonical scanning still does not establish complete semantic coverage.
+
+### Owner-operated live validation
+
+Do not run these in an unattended or offline session. They call Amazon Bedrock. Run AMD first. Start the bounded development questions only after that report meets the criteria already stated above. Keep the three-company comparative command until AMD and these smaller questions pass.
+
+Shared environment:
+
+```bash
+cd /home/ubuntu/EvidenceRoute
+source /home/ubuntu/dl-venv/bin/activate
+export PYTHONPATH=Code/src
+export AWS_REGION=us-east-1
+export BEDROCK_MODEL_ID=us.anthropic.claude-sonnet-4-5-20250929-v1:0
+export CLAUDE_MAX_OUTPUT_TOKENS=1024 CLAUDE_TIMEOUT_SECONDS=20 CLAUDE_MAX_RETRIES=0
+export EVIDENCEROUTE_RETRIEVAL_MODE=hybrid EVIDENCEROUTE_RERANK=1
+export EVIDENCEROUTE_INDEX_PATH=/home/ubuntu/EvidenceRoute/data/indexes/full-v1
+export EVIDENCEROUTE_CANDIDATE_K=50
+validation_dir="$(mktemp -d /tmp/evidenceroute-rlm-evidence-first.XXXXXX)"
+```
+
+AMD quantitative cross-period gate, unchanged from the reliability repair. Ceiling: 14 provider attempts including interpretation, two partitions, 150 seconds.
+
+```bash
+timeout 230s python Code/examples/run_rlm_experiment.py run q029-v2 \
+  --live --retrieval hybrid --rerank --candidate-k 50 \
+  --output-dir "$validation_dir/amd-reranked"
+```
+
+Pass when FY2023 Item 7 and FY2024 Item 7 are the two assignments, disposition is `answered`, and the citations support both Gaming revenue levels, the change, and each year's stated reason.
+
+Bounded development limits. One company uses one delegation and two partitions. Two companies use two delegations and four partitions. Write the file once and edit only `max_delegations` and `max_partitions` between the one-company and two-company commands.
+
+```bash
+cat > "$validation_dir/dev-limits.json" <<'EOF'
+{
+  "max_batches": 1,
+  "max_provider_attempts": 10,
+  "max_reported_tokens": 50000,
+  "max_corpus_attempts": 8,
+  "max_delegations": 1,
+  "max_partitions": 2,
+  "deadline_seconds": 120,
+  "max_scan_chunks": 240,
+  "max_scan_pages": 30,
+  "max_semantic_queries": 8,
+  "scan_deadline_seconds": 30
+}
+EOF
+```
+
+Extraction, one filing. Expect source-local findings whose quotes contain the stated risks, with FY2024 Item 1A citations only.
+
+```bash
+timeout 150s python Code/examples/demo_rlm_question.py --live --trace \
+  --profile full-corpus-quality --limits-file "$validation_dir/dev-limits.json" \
+  "What infrastructure supply risks does Amazon disclose in its FY2024 Form 10-K Item 1A?" \
+  > "$validation_dir/amazon-extraction.json"
+```
+
+Qualitative cross-period comparison, one company and both filings. Set `max_partitions` to 2. Expect a relationship or an explicit unresolved dependency, and citations from both FY2023 and FY2024. A FY2024 claim that cites only the FY2023 filing must be absent.
+
+```bash
+timeout 150s python Code/examples/demo_rlm_question.py --live --trace \
+  --profile full-corpus-quality --limits-file "$validation_dir/dev-limits.json" \
+  "How did Alphabet describe its infrastructure supply dependencies in FY2024 compared with FY2023? Use Item 1A of both annual filings." \
+  > "$validation_dir/alphabet-qualitative.json"
+```
+
+Two-company synthesis. Set `max_delegations` to 2 and `max_partitions` to 4, and raise `max_provider_attempts` to 14 and `deadline_seconds` to 180. Expect findings or an explicit gap for each company, then a root synthesis. Do not accept an answer that omits one company without saying so.
+
+```bash
+timeout 210s python Code/examples/demo_rlm_question.py --live --trace \
+  --profile full-corpus-quality --limits-file "$validation_dir/dev-limits.json" \
+  "Compare the infrastructure supply risks disclosed by Amazon and Alphabet in FY2024 Item 1A." \
+  > "$validation_dir/amazon-alphabet-synthesis.json"
+```
+
+Novelty. Use the same two-company ceilings and four partitions, because each company has two filings. A confirmed novelty needs a later analyzed finding plus either a direct history statement or a complete nonresponsive review of the earlier filing. Anything short of that must remain unresolved. Reject a novelty claim that cites only the later filing.
+
+```bash
+timeout 210s python Code/examples/demo_rlm_question.py --live --trace \
+  --profile full-corpus-quality --limits-file "$validation_dir/dev-limits.json" \
+  "Did Amazon disclose a semiconductor supply risk in FY2024 Item 1A that its FY2023 Item 1A did not state?" \
+  > "$validation_dir/amazon-novelty.json"
+```
+
+For each saved report, check `answer_disposition`, cited chunk identifiers against the canonical corpus, provider and corpus ceilings, and that unresolved requirements are printed rather than filled in. The three-company command in the previous section remains the later gate. The full-corpus gate remains pending.
+
+## AMD evidence-scheduling failure
+
+Artifacts are in `.rlm-runs/evidence-first-20261130-064751/`. The q029-v2 hybrid reranked run admitted both Item 7 sections, scanned 146 of 146 canonical chunks, ran 20 hybrid searches, and scored 957 cross-encoder pairs. Research used 5 provider attempts, 21,341 reported tokens, and 41.87 seconds. The child then spent all 8 local operations on six reads of two chunks and two submissions. The answer was partial and cited only FY2024 chunk `57aa606c8bd45c12183c644d`. Five findings were retained and two records were rejected. The raw rejected wording was not saved.
+
+`evidence_actions` queued every remaining span of a chunk before the next candidate in that filing. Round-robin across the two filings did not reach a lower-ranked chunk. FY2023 chunk `b1264f20bfdf71052fa53895` was discovered, ranked first for one focused query, second for the explanation query, and third in the combined inventory, and was never delivered. The published answer repeated the same FY2024 revenue sentences. Two retained findings were company-wide revenue that the investigator had marked `does_not_support`. The derived change stayed `semantic_match_unresolved` because the conclusions restated the numbers without a typed difference, and the FY2023 segment measurement was not in the packet. The grounding rule was not loosened: a sentence that places 2023 next to both amounts cannot supply two period-local operands, and a segment amount still has to come from a clause about that segment.
+
+### Correction
+
+The host now rotates through requirement-specific query ranks. Each candidate contributes one window: its matching spans for the requirement that selected it, plus the following adjacent span, at most four spans. A chunk that already fits in that window is delivered whole, so short passages keep their neighbors. Leftover spans of a long chunk are not queued. They are read only after a `missing_context` assessment, a claim repair, or targeted recovery. The initial queue leaves two local operations for a submission and a recovery read whenever the allowance is larger than the number of assigned sections. A finding marked `does_not_support` for a requirement is not treated as validated for that requirement and sorts after findings that can support it. Two conclusions that cite the same findings, state the same quantities, and restate one another are kept once.
+
+### Replay under the unchanged eight-operation allowance
+
+The replay uses the saved Item 7 candidate inventory and the local corpus. It does not call Bedrock. Six breadth reads are queued. The other two operations stay available for submission and recovery. These are the original passages in that order:
+
+1. FY2023 `3d8f0c21add8b9d8de891059`, the first explanation hit, which also states the company total: "Against the backdrop of a mixed demand environment, net revenue for 2023 was $22.7 billion, a decrease of 4% compared to 2022 net revenue of $23.6 billion." "The decrease in net revenue was primarily due to a 25% decrease in Client segment revenue primarily due to lower processor sales and a 9% decrease in Gaming segment revenue primarily due to lower semi-custom product sales." "This decrease was partially offset by a 17% increase in Embedded segment revenue primarily due to the inclusion of embedded product revenue from Xilinx, Inc."
+2. FY2024 `57aa606c8bd45c12183c644d`: "Client segment net revenue of $7.1 billion in 2024 increased by 52% compared to $4.7 billion in 2023, primarily due to higher sales of our AMD Ryzen™ mobile and desktop processors." "The increase in annual net revenue was partially offset by a decrease in net revenue in our Gaming and Embedded segments." "Gaming net revenue of $2.6 billion decreased by 58% compared to $6.2 billion in 2023." "The decrease in net revenue was primarily due to lower semi-custom product revenue."
+3. FY2023 `b1264f20bfdf71052fa53895`: "Gaming" "Gaming net revenue of $6.2 billion in 2023 decreased by 9%, compared to net revenue of $6.8 billion in 2022." "The decrease in net revenue was primarily due to lower semi-custom product revenue." "Gaming operating income was $971 million in 2023, compared to operating income of $953 million in 2022."
+4. FY2024 `acc709e2dd2c5c9220c5faad`: "Gaming" "Gaming net revenue of $2.6 billion in 2024 decreased by 58%, compared to net revenue of $6.2 billion in 2023." "The decrease in net revenue was primarily due to lower semi-custom product revenue." "Gaming operating income was $290 million in 2024, compared to operating income of $971 million in 2023."
+5. FY2023 `65fbb95f352b1c2398953b7c`, the next change-query hit: other income, the 2023 and 2022 tax benefit, and the heading "Global Minimum Tax".
+6. FY2024 `96b4b72963b530344b1b9b6b`, the next unused explanation hit: a fragment ending "lower semi-custom product revenue.", Embedded revenue of $3.6 billion, Data Center accelerator demand, and the Gaming segment's Sony partnership.
+
+Reads 2, 3, and 4 are the segment passages from both annual reports, including each year's stated reason. Read 4 names both 2024 and 2023 beside the segment amounts, which is the shape a typed difference can bind. Reads 5 and 6 are the next ranked candidates, not leftover sentences from the first chunks.
+
+The offline suite passed **573 tests** with the same three dependency warnings. `git diff --check` passed. No Bedrock request was made for this correction. The next paid check is the same AMD command in the previous section. Do not run the three-company comparison until that report cites both Item 7 filings for the segment amounts and the stated reasons.

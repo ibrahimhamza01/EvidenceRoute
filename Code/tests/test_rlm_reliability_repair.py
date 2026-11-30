@@ -224,6 +224,18 @@ def test_correction_keeps_an_independently_supported_cause():
     reworded = full.model_copy(update={"statement": "Berth revenue was $4.2 million. The decrease was due to lower pilot fees."})
     _keep_conclusion(kept, reworded)
     assert kept == [reworded]
+    first = Conclusion(statement="Berth revenue was $6.2 million in 2023 and $2.6 million in 2024, a decrease of 58%.",
+                       disposition="partial", bindings=(binding,))
+    paraphrase = first.model_copy(update={"statement": "Berth revenue was $6.2 million in 2023 and $2.6 million in 2024, representing a decrease of 58%."})
+    kept = [first]
+    _keep_conclusion(kept, paraphrase)
+    assert kept == [first]
+    reason = Conclusion(statement="The annual report stated that the decrease was due to lower pilot fees.",
+                        disposition="partial", bindings=(binding,))
+    restated = reason.model_copy(update={"statement": "The decrease was due to lower pilot fees."})
+    kept = [reason]
+    _keep_conclusion(kept, restated)
+    assert len(kept) == 1
 
 
 def test_repeated_and_contradicted_gap_statements_collapse():
@@ -292,7 +304,7 @@ def test_different_topics_and_silence_are_not_novelty():
     ]
 
 
-def test_retrieval_queries_drop_a_query_already_contained_in_another():
+def test_retrieval_queries_preserve_distinct_information_needs_with_shared_tokens():
     plan = SimpleNamespace(intent=SimpleNamespace(
         question="What berth fees did Northwind report for fiscal year 2024?",
         information_requirements=(
@@ -302,7 +314,8 @@ def test_retrieval_queries_drop_a_query_already_contained_in_another():
     ))
     spec = DiscoverySpec(topic="Berth fees", phrases=("berth fees",))
     queries = retrieval_queries(plan, spec)
-    assert queries[0].startswith("What berth fees")
+    assert queries[0] == "What amount was reported for berth fees during FY2024"
+    assert plan.intent.question in queries
     assert len(queries) == len(set(queries))
     assert any("pilot shortage" in query.casefold() for query in queries)
     assert sum(query.casefold().count("berth fees") for query in queries) >= 1
@@ -346,7 +359,7 @@ def _ledger(tmp_path):
     return manifest, tmp_path, filing, chunks
 
 
-def test_discovery_reserves_a_lexical_match_and_skips_a_covered_follow_up_query(tmp_path):
+def test_discovery_preserves_lexical_and_semantic_requirement_candidates(tmp_path):
     manifest, directory, filing, chunks = _ledger(tmp_path)
     by_text = {chunk.text.strip(): chunk for chunk in chunks}
     harbor = next(chunk for text, chunk in by_text.items() if text.startswith("Harbor pilot"))
@@ -372,8 +385,8 @@ def test_discovery_reserves_a_lexical_match_and_skips_a_covered_follow_up_query(
     spec = DiscoverySpec(topic="Harbor pilot fees", phrases=("harbor pilot fees",), max_candidates_per_section=2)
     scan = discover_research_plan(environment, plan, spec, max_chunks=20, max_pages=8)
     chosen = scan.sections[0].candidates
-    assert [hit.chunk_id for hit in chosen] == [harbor.chunk_id, berth.chunk_id]
-    assert chosen[0].semantic is False and chosen[1].semantic is True
+    assert {hit.chunk_id for hit in chosen} == {harbor.chunk_id, berth.chunk_id}
+    assert {hit.semantic for hit in chosen} == {False, True}
     assert occupancy.chunk_id not in {hit.chunk_id for hit in chosen}
     assert len(retriever.filters) == 2
     assert all(call[1] is not None and call[1].document_ids == (filing.document_id,) for call in retriever.filters)
@@ -490,5 +503,326 @@ def test_information_compilation_distinguishes_structure_from_requested_amounts(
         ),
     })
     slots = compile_information(replace(plan, intent=intent), (obligation,))
-    assert [slot.requirement.kind for slot in slots] == ["change", "explanation"]
+    assert [slot.requirement.kind for slot in slots if not slot.dependency_of] == ["change", "explanation"]
     assert slots[0].requirement.periods == ("2023", "2024")
+
+
+def test_two_period_criterion_compiles_local_dependencies_and_a_company_relationship():
+    from evidenceroute.research.rlm.obligations import Obligation, compile_information
+    from evidenceroute.research.rlm.synthesis import SourceOperand
+
+    old, new = SectionTarget("older", "policies"), SectionTarget("newer", "policies")
+    requirement = InformationRequirement(kind="change", subject="admission prices", periods=("2023", "2024"),
+                                         per_source=True)
+    intent = ResearchIntent(
+        company_selection="explicit", companies=("NWRD",), fiscal_years=(2023, 2024), section_ids=("policies",),
+        objective="year_over_year", topic="Admission prices", comprehensive=True, inferred_fields=(),
+        question="How did admission prices change from 2023 to 2024?", information_requirements=(requirement,),
+    )
+    plan = ResearchPlan(intent, ("NWRD",), (CompanyPartition("NWRD", intent.question, (old, new)),), ())
+    obligations = tuple(Obligation(SourceOperand(ticker="NWRD", filing_year=year, section_id="policies"), (pair,))
+                        for year, pair in zip(intent.fiscal_years, (old, new)))
+    parent, earlier, later = compile_information(plan, obligations)
+    assert parent.company == "NWRD" and parent.source is None
+    assert parent.dependencies == (slot_id(earlier), slot_id(later))
+    assert earlier.requirement.periods == ("2023",) and later.requirement.periods == ("2024",)
+    finding = _finding("one", "Admission prices were $30 in 2023.", 2023)
+    finding = replace(finding, evidence=(replace(finding.evidence[0], source=replace(
+        finding.evidence[0].source, document_id="older", section_id="policies",
+    )),), requirement_assessments=(RequirementAssessment(
+        requirement_id=slot_id(earlier), entailment="supports", rationale="The 2023 admission price is stated.",
+    ),))
+    assert earlier.support(finding)
+    assert not parent.support(finding)
+    assert not later.support(finding)
+
+
+def test_derived_amount_uses_typed_period_operands_and_exact_citations():
+    from evidenceroute.research.rlm.synthesis import BoundDifference, DifferenceValue, difference_statement
+
+    earlier = _finding("a", "In the first quarter admissions totaled 12 visitors.")
+    later = _finding("b", "In the second quarter admissions totaled 30 visitors.")
+    typed = BoundDifference(left=DifferenceValue(finding_id="a", value="12 visitors", period="first quarter"),
+                            right=DifferenceValue(finding_id="b", value="30 visitors", period="second quarter"))
+    assert difference_statement(typed, {"a": earlier, "b": later}) == (
+        "The reported value for NWRD (second quarter) was 18 visitors higher than for NWRD (first quarter)."
+    )
+    mismatched = typed.model_copy(update={"left": typed.left.model_copy(update={"period": "third quarter"})})
+    with pytest.raises(ValueError, match="invalid_difference"):
+        difference_statement(mismatched, {"a": earlier, "b": later})
+
+
+def test_comprehensive_scan_continues_from_cursor_and_charges_semantic_queries_separately(tmp_path):
+    manifest, directory, filing, chunks = _ledger(tmp_path)
+    hybrid = _ScriptedHybrid([FusedHit(chunk, 0.02, {"dense": i}) for i, chunk in enumerate(chunks, 1)])
+    corpus = CorpusEnvironment(manifest_path=manifest, processed_dir=directory,
+                               retrieval=RetrievalConfiguration(mode="hybrid"), retriever=hybrid)
+    requirement = InformationRequirement(kind="description", subject="pilot fees", scope="source_local")
+    intent = ResearchIntent(
+        company_selection="explicit", companies=("NWRD",), fiscal_years=(2024,), section_ids=("item_7",),
+        objective="review", topic="Harbor pilot fees", comprehensive=True, inferred_fields=(),
+        question="Describe harbor pilot fees.", information_requirements=(requirement,),
+    )
+    from evidenceroute.research.rlm.planning import resolve_research_plan
+
+    plan = resolve_research_plan(intent, corpus)
+    spec = DiscoverySpec.from_intent(intent)
+    first = discover_research_plan(corpus, plan, spec, max_chunks=1, max_pages=1, max_semantic_queries=1)
+    assert first.pages_read == first.semantic_queries == 1
+    assert first.sections[0].scan_status == "partially_scanned"
+    assert first.sections[0].next_offset == 1
+    assert not first.canonical_complete
+    continuation = discover_research_plan(corpus, plan, spec, max_chunks=len(chunks), max_pages=1,
+                                          max_semantic_queries=1, previous=first)
+    assert continuation.canonical_complete
+    assert continuation.new_chunks_scanned == len(chunks) - 1
+    assert continuation.pages_read == continuation.semantic_queries == 1
+    assert len(continuation.sections[0].searched_queries) > len(first.sections[0].searched_queries)
+    assert any(match.requirement_index == 1 for hit in continuation.sections[0].candidates for match in hit.queries)
+
+
+@pytest.mark.parametrize("with_context", [False, True])
+def test_empty_capture_preserves_gaps_and_can_recover_productively(tmp_path, with_context):
+    from evidenceroute.research.rlm.budget import SharedLimits
+    from evidenceroute.research.rlm.controller import RootLimits
+    from evidenceroute.research.rlm.corpus_research import CorpusLimits, execute_corpus_research
+    from evidenceroute.research.rlm.planning import resolve_research_plan
+    from evidenceroute.research.rlm.recursive import RecursiveResearch
+    import json
+
+    manifest, directory, _, chunks = _ledger(tmp_path)
+    corpus = CorpusEnvironment(manifest_path=manifest, processed_dir=directory)
+    first, _, last = chunks
+    intent = ResearchIntent(
+        company_selection="explicit", companies=("NWRD",), fiscal_years=(2024,), section_ids=("item_7",),
+        objective="review", topic="Berth charge schedule", comprehensive=False, inferred_fields=(),
+        question="Where are berth charges published?",
+        information_requirements=(InformationRequirement(kind="description", subject="berth charge schedule",
+                                                         scope="source_local"),),
+    )
+    plan = resolve_research_plan(intent, corpus)
+
+    class Model:
+        def __init__(self, invocation):
+            self.child = invocation.depth
+            self.calls = 0
+
+        def bind_execution_budget(self, budget):
+            self.budget = budget
+
+        def set_host_observation(self, packet):
+            self.packet = json.loads(packet)
+
+        def next_action(self, question, tools, obs, *, remaining_seconds):
+            self.budget.start_provider_attempt()
+            self.calls += 1
+            if not self.child:
+                return {"type": "tool", "name": "synthesize_research", "arguments": {"conclusions": [{
+                    "statement": last.text.strip(), "disposition": "answered", "refs": ["d1"],
+                    "requirement_assessments": [{"requirement_id": "r1", "refs": ["d1"], "entailment": "supports",
+                                                 "rationale": "The passage names the separate schedule."}],
+                }]}}
+            if self.calls == 1:
+                # The host already delivered the ranked passage. Related fees do not answer the schedule question.
+                assert [tool["name"] for tool in tools] == ["submit_findings"]
+                assert any(window["chunk_id"] == first.chunk_id for window in self.packet["evidence_windows"])
+                return {"type": "tool", "name": "submit_findings", "arguments": {
+                    "findings": [], "sufficiency": "needs_evidence" if with_context else "sufficient",
+                    "empty_reason": "nonresponsive",
+                }}
+            windows = [window for window in self.packet.get("evidence_windows", ()) if window["chunk_id"] == last.chunk_id]
+            assert windows, self.packet
+            return {"type": "tool", "name": "submit_findings", "arguments": {
+                "findings": [{"claim": last.text.strip(), "analysis_status": "analyzed",
+                              "evidence": [{"chunk_id": last.chunk_id, "span_id": windows[0]["span_ids"][0]}],
+                              "requirement_assessments": [{"requirement_id": "r1", "entailment": "supports",
+                                                           "rationale": "The separate schedule is stated."}]}],
+                "sufficiency": "sufficient",
+            }}
+
+    spec = DiscoverySpec.from_intent(intent, ("harbor pilot fees",))
+    runner = RecursiveResearch(corpus, Model, shared_limits=SharedLimits(max_depth=1, max_delegations=1),
+                               local_limits=RootLimits(max_iterations=3, max_tool_calls=5))
+    result = execute_corpus_research(
+        plan, runner, discovery=spec, detailed_trace=True,
+        limits=CorpusLimits(max_batches=1, max_provider_attempts=8, max_reported_tokens=25_000,
+                            max_corpus_attempts=6 if with_context else 3, max_delegations=1,
+                            max_partitions=1, deadline_seconds=30.0),
+    )
+    child = result.diagnostics[1]
+    assert child["metrics"]["empty_captures"] == 1, child
+    assert result.usage.rejected_submission_records == 0
+    assert any(op.get("empty_reason") == "nonresponsive" for step in child["decisions"] for op in step["operations"])
+    assert result.answer_disposition == ("answered" if with_context else "insufficient_evidence")
+    assert {cite.chunk_id for cite in result.answer_citations} == ({last.chunk_id} if with_context else set())
+
+
+def test_synthesis_accounts_for_twelve_companies_and_keeps_eleven_supported_findings():
+    import json
+    from time import monotonic
+
+    from evidenceroute.research.rlm.budget import SharedBudget, SharedLimits
+    from evidenceroute.research.rlm.controller import RootLimits
+    from evidenceroute.research.rlm.coordination import synthesize
+    from evidenceroute.research.rlm.obligations import Obligation, ObligationLedger, compile_information, required_for_answer
+    from evidenceroute.research.rlm.publication import publish_coordinated
+    from evidenceroute.research.rlm.synthesis import SourceOperand
+
+    companies = tuple(f"ORG{index:02d}" for index in range(12))
+    question = "Describe each organization's admission schedule."
+    criteria = (InformationRequirement(kind="description", subject="admission schedule", scope="source_local"),)
+    intent = ResearchIntent(
+        company_selection="all", fiscal_years=(2024,), section_ids=("policies",), objective="review",
+        topic="Admission schedule", comprehensive=True, inferred_fields=(), question=question,
+        information_requirements=criteria,
+    )
+    groups = tuple(CompanyPartition(ticker, question, (SectionTarget(f"document-{ticker}", "policies"),))
+                   for ticker in companies)
+    plan = ResearchPlan(intent, companies, groups, ())
+    obligations = tuple(Obligation(SourceOperand(ticker=group.ticker, filing_year=2024, section_id="policies"),
+                                   group.targets) for group in groups)
+    ledger = ObligationLedger(obligations, information=compile_information(plan, obligations))
+    for index, group in enumerate(groups[:-1], 1):
+        finding = _finding(f"f{index}", f"{group.ticker} opens to visitors on Tuesdays.")
+        source = replace(finding.evidence[0].source, ticker=group.ticker, section_id="policies",
+                         document_id=group.targets[0].document_id)
+        finding = replace(finding, evidence=(replace(finding.evidence[0], source=source),))
+        ledger.retain((finding,))
+
+    class PublishModel:
+        def bind_execution_budget(self, budget):
+            self.budget = budget
+
+        def set_host_observation(self, packet):
+            self.evidence = json.loads(packet)["evidence"]
+
+        def next_action(self, question, tools, observation, *, remaining_seconds):
+            self.budget.start_provider_attempt()
+            finding, = self.evidence
+            return {"type": "tool", "name": "synthesize_research", "arguments": {"conclusions": [{
+                "refs": [finding["ref"]], "statement": finding["claim"], "disposition": "partial",
+                "requirement_assessments": [{"requirement_id": "r1", "refs": [finding["ref"]], "entailment": "supports",
+                                             "rationale": "The opening schedule is reported for this organization."}],
+            }]}}
+
+    runner = SimpleNamespace(local_limits=RootLimits(max_iterations=9), clock=monotonic,
+                             discovery_scan=None, comparison_scan=None, model_factory=lambda invocation: PublishModel())
+    budget = SharedBudget(SharedLimits(max_provider_attempts=12), synthesis=True)
+    record, usage, _ = synthesize(runner, plan, "synthetic", ledger, budget, comparative=False,
+                                  guidance=None, companies=companies)
+    assert usage.provider_attempts == 11
+    assert len(record.packets) == 12 and record.packets[-1].companies == ("ORG11",)
+    assert not record.packets[-1].acknowledged and not record.packets[-1].finding_ids
+    assert set(record.selected) == set(ledger.findings)
+    publication = publish_coordinated(record, tuple(ledger.findings.values()), plan,
+                                     required=required_for_answer(plan, obligations))
+    assert publication.answer_disposition == "partial"
+    assert len(publication.answer_citations) == 11
+    assert "ORG11" in publication.answer
+
+
+def test_novelty_needs_direct_history_or_complete_earlier_review():
+    from evidenceroute.research.rlm.comparison import CompanyRelationship, ReviewedSpan, validate_company_relationship
+
+    early = SectionTarget("early", "policies")
+    late = SectionTarget("late", "policies")
+    requirement = InformationRequirement(kind="relationship", subject="public access", scope="cross_source",
+                                         relation="novelty")
+    slot = InformationSlot(requirement, (early, late), company="NWRD")
+    prior = SimpleNamespace(chunk_id="early-chunk", text="Office hours were listed.")
+    later = _finding("later", "The site first opened to the public in 2024. In 2023 it served staff only.")
+    later = replace(later, evidence=(replace(later.evidence[0], source=replace(
+        later.evidence[0].source, document_id="late", section_id="policies",
+    )),))
+    before = _finding("before", "The site served staff only.", 2023)
+    before = replace(before, evidence=(replace(before.evidence[0], source=replace(
+        before.evidence[0].source, document_id="early", section_id="policies",
+    )),))
+    corpus = SimpleNamespace(
+        get_filing=lambda doc: SimpleNamespace(fiscal_year=2023 if doc == "early" else 2024),
+        read_chunks=lambda *args, **kwargs: SimpleNamespace(items=(prior,), next_offset=None),
+    )
+    result = CompanyRelationship("NWRD", slot_id(slot), "possible_change", "The site opened to the public.",
+                                 "The later statement supports public access.", ("later",))
+    findings = {"later": later, "before": before}
+    validate_company_relationship(result, slot, findings, corpus)
+    novel = replace(result, status="confirmed_novelty")
+    with pytest.raises(ValueError, match="incomplete_earlier_semantic_review"):
+        validate_company_relationship(novel, slot, findings, corpus)
+    direct = replace(novel, direct_history_finding_id="later")
+    validate_company_relationship(direct, slot, findings, corpus)
+    reviewed = replace(novel, reviewed=tuple(ReviewedSpan(prior.chunk_id, span) for span in passage_spans(prior.text)))
+    validate_company_relationship(reviewed, slot, findings, corpus)
+    with pytest.raises(ValueError, match="novelty_requires_separate_assessment"):
+        validate_company_relationship(replace(result, status="supported_change"), slot, findings, corpus)
+    with pytest.raises(ValueError, match="missing_relationship_period"):
+        validate_company_relationship(replace(result, status="existing_or_unchanged"), slot, findings, corpus)
+
+
+def test_checkpoint_carries_an_incomplete_scan_into_continuation(tmp_path):
+    from evidenceroute.research.rlm.budget import SharedLimits
+    from evidenceroute.research.rlm.checkpoint import continue_research, create_checkpoint, load_checkpoint, save_checkpoint
+    from evidenceroute.research.rlm.controller import RootLimits, ScriptedModelClient
+    from evidenceroute.research.rlm.corpus_research import CorpusLimits, execute_corpus_research
+    from evidenceroute.research.rlm.planning import resolve_research_plan
+    from evidenceroute.research.rlm.recursive import RecursiveResearch
+
+    manifest, directory, filing, chunks = _ledger(tmp_path)
+    corpus = CorpusEnvironment(manifest_path=manifest, processed_dir=directory)
+    intent = ResearchIntent(
+        company_selection="explicit", companies=(filing.ticker,), fiscal_years=(2024,), section_ids=("item_7",),
+        objective="review", topic="Harbor pilot fees", comprehensive=True, inferred_fields=(),
+        question="Describe harbor pilot fees.",
+    )
+    plan = resolve_research_plan(intent, corpus)
+    runner = RecursiveResearch(
+        corpus, lambda inv: ScriptedModelClient([
+            {"type": "tool", "name": "submit_findings",
+             "arguments": {"findings": [], "sufficiency": "needs_evidence", "empty_reason": "nonresponsive"}}
+            if inv.depth else {"type": "tool", "name": "synthesize_research", "arguments": {"conclusions": []}},
+        ]),
+        shared_limits=SharedLimits(max_depth=1, max_delegations=1),
+        local_limits=RootLimits(max_iterations=1, max_tool_calls=2),
+    )
+    limits = CorpusLimits(max_batches=1, max_provider_attempts=4, max_reported_tokens=20_000,
+                          max_corpus_attempts=2, max_delegations=1, max_partitions=1, deadline_seconds=30.0,
+                          max_scan_chunks=1, max_scan_pages=1)
+    result = execute_corpus_research(plan, runner, limits=limits, discovery=DiscoverySpec.from_intent(intent))
+    checkpoint = create_checkpoint(corpus, result)
+    path = tmp_path / "checkpoint.json"
+    save_checkpoint(path, checkpoint)
+    restored = load_checkpoint(path, corpus)
+    assert restored.version == 8 and restored.discovery_cache.sections[0].next_offset == 1
+    assert restored.publication.answer_disposition == "insufficient_evidence"
+    resumed = continue_research(restored, runner, limits=limits.model_copy(update={"max_scan_chunks": len(chunks)}))
+    assert len(resumed.runs) == 2 and resumed.discovery_cache.canonical_complete
+    assert resumed.current_usage.lexical_chunks_scanned == len(chunks) - 1
+    assert resumed.research_status == "incomplete"
+
+
+def test_derived_segment_measurement_rejects_company_totals_and_wrong_period_values():
+    from evidenceroute.research.rlm.synthesis import BoundDifference, DifferenceValue, difference_statement
+
+    quotes = {
+        "early": (2023, "Harbor segment revenue was $40 million in 2023."),
+        "late": (2024, "Harbor segment revenue was $31 million in 2024, compared with $40 million in 2023."),
+        "total": (2023, "Consolidated revenue was $75 million in 2023. Harbor segment results may vary."),
+    }
+    findings = {key: _finding(key, quote, year) for key, (year, quote) in quotes.items()}
+    requirement = InformationRequirement(kind="change", subject="harbor segment revenue",
+                                         periods=("2023", "2024"), scope="derived")
+    slot = InformationSlot(requirement, (SectionTarget("northwind-doc", "item_7"),), check_measurement_scope=True)
+    valid = BoundDifference(left=DifferenceValue(finding_id="early", value="$40 million"),
+                            right=DifferenceValue(finding_id="late", value="$31 million"))
+    wrong_measure = valid.model_copy(update={"left": DifferenceValue(finding_id="total", value="$75 million")})
+    wrong_year = valid.model_copy(update={"right": DifferenceValue(finding_id="late", value="$40 million")})
+    assert slot.binds_derived_operands(valid, findings)
+    assert "$9,000,000" in difference_statement(valid, findings)
+    assert not slot.binds_derived_operands(wrong_measure, findings)
+    assert not slot.binds_derived_operands(wrong_year, findings)
+    mislabeled = "Harbor segment revenue was $75 million in 2023."
+    assert slot.misattributes_segment_amount(mislabeled, (findings["total"],))
+    with pytest.raises(FindingValidationError) as exc:
+        _generic({"statement": mislabeled, "disposition": "partial", "refs": ["d1"]},
+                 {"d1": findings["total"]}, (), slot.locations, aliases={"r1": slot})
+    assert exc.value.issue.code == "unsupported_measurement_scope"

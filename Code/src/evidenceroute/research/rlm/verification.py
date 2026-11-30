@@ -582,7 +582,12 @@ def verification_report(checkpoint: ResearchCheckpoint) -> dict:
             "supported_components": supported, "novelty": "unresolved",
         })
     comparative = checkpoint.plan.intent.objective == "year_over_year"
-    answer = ["No filing-wide novelty conclusion is established." if comparative else "Selected-evidence review."]
+    scoped_relationships = tuple(
+        {item.requirement_id: item for run in checkpoint.runs if run.synthesis is not None
+         for item in run.synthesis.relationships}.values()
+    )
+    answer = ["Selected-evidence review." if scoped_relationships or not comparative
+              else "No filing-wide novelty conclusion is established."]
     conclusion_sources: dict[str, EvidenceRef] = {}
     answer_sources: dict[str, EvidenceRef] = {}
 
@@ -633,17 +638,19 @@ def verification_report(checkpoint: ResearchCheckpoint) -> dict:
         status = group.outcome.assignment_status if group.outcome else "pending"
         reason = f" ({group.pending_reason})" if group.pending_reason else ""
         count = retained_counts[ticker]
-        qualification = " Novelty unresolved." if comparative else ""
+        model_outcomes = [item for item in scoped_relationships if item.company == ticker]
+        qualification = " Novelty unresolved." if comparative and not model_outcomes else ""
         answer.append(f"{ticker} assignment {status}{reason}. {count} retained findings.{qualification}")
         if not count:
             answer.append("  Analysis unresolved. No findings were captured.")
-        elif comparative and not by_ticker.get(ticker):
+        elif comparative and not (by_ticker.get(ticker) or model_outcomes):
             answer.append("  Analysis unresolved. Year-specific findings are available without a comparison.")
         assignments.append({
             "ticker": ticker, "execution": status, "pending_reason": group.pending_reason,
             "retained_findings": count, "finding_years": tuple(sorted(retained_years.get(ticker, ()))),
             "findings_with_verifier_support": verified_findings[ticker],
             "comparisons": len(by_ticker.get(ticker, ())), "novelty_unresolved": comparative,
+            **({"model_reported_relationships": tuple(model_outcomes)} if model_outcomes else {}),
         })
         for recovery in recovered_by_ticker.get(ticker, ()):
             relationship = recovery["verified_relationship"]
@@ -686,6 +693,7 @@ def verification_report(checkpoint: ResearchCheckpoint) -> dict:
         "answer_citations": tuple(answer_sources.values()),
         "finding_conclusions": finding_conclusions, "original_findings": checkpoint.findings,
         "original_comparisons": checkpoint.comparisons,
+        **({"model_reported_relationships": scoped_relationships} if scoped_relationships else {}),
         "items": items, "comparative_novelty": novelty, "evidence_gaps": tuple(recommendations),
         "execution_status": checkpoint.execution_status, "research_status": checkpoint.research_status,
         "required_targets": checkpoint.plan.required_target_count,

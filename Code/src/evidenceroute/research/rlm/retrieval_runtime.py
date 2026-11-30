@@ -396,34 +396,18 @@ def requirement_query(requirement) -> str:
 
 
 def retrieval_queries(plan, spec, extra_terms: tuple[str, ...] = ()) -> tuple[str, ...]:
-    """Bounded natural-language queries. A query already contained in another is not repeated."""
+    """Preserve each information need even when it shares every token with another query."""
     from evidenceroute.research.rlm.environment import MAX_QUERY_CHARS
-    from evidenceroute.retrieval.tokenization import tokenize
 
-    queries: list[str] = []
-    question = " ".join(plan.intent.question.split())
-    if question:
-        queries.append(question[:MAX_QUERY_CHARS])
+    def normalize(query: str) -> str:
+        return " ".join(query.split())[:MAX_QUERY_CHARS]
+
+    queries = [*(requirement_query(item) for item in plan.intent.information_requirements), plan.intent.question]
     if spec is not None:
-        topic = " ".join(spec.topic.split())
-        if topic and topic != question:
-            queries.append(topic[:MAX_QUERY_CHARS])
-        phrases = [phrase.strip() for phrase in spec.phrases if phrase.strip()]
-        if phrases:
-            queries.append("; ".join(phrases)[:MAX_QUERY_CHARS])
+        queries.extend((spec.topic, "; ".join(spec.phrases)))
     elif extra_terms:
-        queries.append("; ".join(term.strip() for term in extra_terms if term.strip())[:MAX_QUERY_CHARS])
-    for requirement in plan.intent.information_requirements[:3]:
-        queries.append(requirement_query(requirement)[:MAX_QUERY_CHARS])
-    unique = tuple(dict.fromkeys(query for query in queries if query.strip()))
-    kept: list[str] = []
-    for query in unique:
-        tokens = set(tokenize(query))
-        if any(tokens and tokens <= set(tokenize(previous)) for previous in kept):
-            continue
-        kept = [previous for previous in kept if not (set(tokenize(previous)) < tokens)]
-        kept.append(query)
-    return tuple(kept)
+        queries.append("; ".join(extra_terms))
+    return tuple(dict.fromkeys(normalize(query) for query in queries if query.strip()))
 
 
 def passage_embedder(corpus):
@@ -468,13 +452,29 @@ def bound_section_candidates(lexical: list, semantic: list, *, limit: int, stron
     """
     if limit < 1:
         return []
-    if any(hit.rerank_score is not None for hit in (*lexical, *semantic)):
-        ranked = sorted((*lexical, *semantic), key=candidate_order)
+    all_hits = (*lexical, *semantic)
+    ranked = sorted(all_hits, key=candidate_order)
+    chosen = {}
+    for ident in sorted({match.requirement_index for hit in all_hits for match in hit.queries
+                         if match.requirement_index is not None}):
+        best = min(
+            (hit for hit in all_hits if any(match.requirement_index == ident for match in hit.queries)),
+            key=lambda hit: (min(match.rank for match in hit.queries if match.requirement_index == ident),
+                             candidate_order(hit)),
+        )
+        chosen.setdefault(best.chunk_id, best)
+    if any(hit.rerank_score is not None for hit in all_hits) or chosen:
         direct = next((hit for hit in lexical if strong(hit)), None)
-        chosen = ranked[:limit]
-        if direct is not None and direct not in chosen:
-            chosen[-1] = direct
-        return chosen
+        if chosen:
+            if direct:
+                chosen.setdefault(direct.chunk_id, direct)
+            for hit in ranked:
+                chosen.setdefault(hit.chunk_id, hit)
+            return list(chosen.values())[:limit]
+        result = ranked[:limit]
+        if direct is not None and direct not in result:
+            result[-1] = direct
+        return result
     lexical_ids = {hit.chunk_id for hit in lexical}
     semantic = [hit for hit in semantic if hit.chunk_id not in lexical_ids]
     semantic.sort(key=lambda hit: (-fusion_score(hit.ranks), hit.chunk_id))

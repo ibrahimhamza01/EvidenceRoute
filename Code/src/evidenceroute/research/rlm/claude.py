@@ -17,7 +17,7 @@ from urllib.parse import urlsplit, urlunsplit
 import requests
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from evidenceroute.research.rlm.budget import FinalizationPolicy, SharedBudget
+from evidenceroute.research.rlm.budget import BudgetExceeded, FinalizationPolicy, SharedBudget
 from evidenceroute.research.rlm.controller import ModelAttempt, finish_input_schema
 from evidenceroute.research.rlm.tools import (
     MAX_PROTOCOL_TOOL_BATCH, MAX_TOOL_BATCH, SUBMIT_FINDINGS, observation_json, trace_research_action,
@@ -464,6 +464,38 @@ class ClaudeRootClient:
             "type": "tool_result", "tool_use_id": use_id,
             "content": observation, "is_error": not body["ok"],
         }
+
+    def host_packet_capacity(self, question: str, tools: list[dict], maximum: int) -> int:
+        """Size fresh evidence against the same serialized-prompt admission estimate.
+
+        The provider tokenizer is unavailable offline. Use the existing bytes/3
+        accounting, including system, question, schema and reserved output tokens.
+        Actual provider usage is still settled by _request.
+        """
+        if self._budget is None:
+            return maximum
+        previous = self._messages
+        try:
+            self._messages = [self._question_message(question)]
+            payload = self._payload(tools)
+            # Claude uses max_tokens; Bedrock Converse uses inferenceConfig.maxTokens.
+            policy = self._finalization_policy()
+            output_cap = policy.finalization_max_output_tokens if policy else self.config.max_output_tokens
+            overhead = len(json.dumps(payload, ensure_ascii=False, separators=(",", ":"),
+                                      default=_encode_request_blob).encode("utf-8")) + 256
+            low, high = 0, maximum
+            while low < high:
+                middle = (low + high + 1) // 2
+                try:
+                    self._budget.check_provider_attempt(
+                        estimated_tokens=(overhead + middle + 2) // 3 + output_cap)
+                except BudgetExceeded:
+                    high = middle - 1
+                else:
+                    low = middle
+            return low
+        finally:
+            self._messages = previous
 
     def _request(
         self, payload: dict, deadline: float, *, output_cap: int | None = None, allow_retries: bool = True,

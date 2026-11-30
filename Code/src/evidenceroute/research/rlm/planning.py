@@ -38,7 +38,35 @@ class InformationRequirement(BaseModel):
     related: Annotated[str, Field(min_length=1, max_length=100)] | None = None
     periods: tuple[Annotated[str, Field(min_length=1, max_length=60)], ...] = Field(default=(), max_length=4)
     section_id: _SectionID | None = None
-    per_source: StrictBool = False
+    scope: Literal["source_local", "cross_source", "derived", "corpus"] | None = Field(
+        default=None, description="Source-local observations, cross-source relationships, calculated values, or corpus aggregation.",
+    )
+    relation: Literal["comparison", "novelty"] | None = Field(
+        default=None, description="For a cross-source or corpus requirement, identify the requested relationship when applicable.",
+    )
+    per_source: StrictBool = Field(default=False, description="Legacy input. Prefer explicit scope.")
+
+    @property
+    def effective_scope(self) -> str:
+        if self.scope:
+            return self.scope
+        if self.kind == "difference":
+            return "derived"
+        if self.kind == "change" or len(self.periods) > 1:
+            return "cross_source"
+        return "source_local"
+
+    @model_validator(mode="after")
+    def check_structure(self) -> InformationRequirement:
+        if len({period.casefold() for period in self.periods}) != len(self.periods):
+            raise ValueError("Use distinct requirement periods.")
+        if self.scope == "source_local" and (self.kind == "difference" or len(self.periods) > 1):
+            raise ValueError("Use cross_source or derived scope for a multi-period or calculated requirement.")
+        if self.scope == "derived" and self.kind not in {"change", "difference"}:
+            raise ValueError("Derived requirements must request a numeric change or difference.")
+        if self.relation and self.effective_scope not in {"cross_source", "corpus"}:
+            raise ValueError("Comparison and novelty relationships require cross-source or corpus scope.")
+        return self
 
 
 class IntentRequirements(BaseModel):

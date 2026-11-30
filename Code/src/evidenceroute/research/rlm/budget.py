@@ -75,6 +75,10 @@ class BudgetUsage:
     released_child_provider_slots: int
     finding_submission_attempts: int = 0
 
+    @property
+    def evidence_operation_attempts(self) -> int:
+        return self.corpus_attempts - self.finding_submission_attempts
+
 
 class SharedBudget:
     def __init__(self, limits: SharedLimits, clock: Callable[[], float] = monotonic, *,
@@ -86,7 +90,7 @@ class SharedBudget:
         if deadline is not None:
             self.deadline = min(self.deadline, deadline)
         self.model_sessions = self.model_decisions = self.delegated_invocations = 0
-        self.provider_attempts = self.corpus_attempts = self.partition_assignments = 0
+        self.provider_attempts = self.evidence_operation_attempts = self.partition_assignments = 0
         self.reported_tokens = self.attempts_with_missing_usage = 0
         self.investigation_provider_attempts = self.finalization_provider_attempts = 0
         self.released_child_provider_slots = 0
@@ -200,6 +204,11 @@ class SharedBudget:
         self.reported_tokens += sum(v for v in counters if v is not None)
 
     @property
+    def corpus_attempts(self) -> int:
+        """Combined ceiling for evidence operations and finding submissions."""
+        return self.evidence_operation_attempts + self.finding_submission_attempts
+
+    @property
     def corpus_slots(self) -> int:
         """Corpus capacity available before the next whole-group assignments."""
         held = self.initial_partitions_left - self.initial_optional_partitions_left if self.protect_initial_reads else 0
@@ -211,8 +220,10 @@ class SharedBudget:
         self.check_work()
         if not self.corpus_slots:
             raise BudgetExceeded("corpus_attempt_limit")
-        self.corpus_attempts += 1
-        self.finding_submission_attempts += finding_submission
+        if finding_submission:
+            self.finding_submission_attempts += 1
+        else:
+            self.evidence_operation_attempts += 1
 
     def reserve_child(
         self, depth: int, partitions: int, *, initial_assignment: bool = False, optional_partitions: int = 0,

@@ -49,6 +49,7 @@ class InvocationOutcome:
     conclusions: tuple[Conclusion, ...] = ()
     withheld_conclusions: bool = False
     conclusion_rejections: tuple[FindingValidationIssue, ...] = ()
+    reviewed_nonresponsive_spans: tuple[tuple[str, str, str], ...] = ()
 
     @property
     def acknowledged_findings(self) -> tuple[Finding, ...]:
@@ -183,6 +184,11 @@ def aggregate_research_trees(
                         if target is not None:
                             target.chunks.add(ref.chunk_id)
                             chunks.add(ref.chunk_id)
+                            direct = {(ref.chunk_id, span) for span in observation.get("span_ids", {}).get(ref.chunk_id, ())}
+                            if direct:
+                                target.direct_spans.add(ref.chunk_id)
+                                target.spans.update(direct)
+                                spans.update(direct)
                 elif operation.tool_name == "get_section":
                     result = observation["result"]
                     meta = result["metadata"]
@@ -230,6 +236,7 @@ def aggregate_research_trees(
             run.conclusions if run else (), run.withheld_conclusions if run else False,
             tuple(issue for step in run.steps for issue in step.finding_validation
                   if issue.path.startswith("synthesis.conclusions")) if run and run.withheld_conclusions else (),
+            reviewed_nonresponsive_spans=run.reviewed_nonresponsive_spans if run else (),
         ))
         for child, child_acknowledged in children:
             assert child.invocation is not None

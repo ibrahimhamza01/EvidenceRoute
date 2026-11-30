@@ -136,7 +136,7 @@ class RetrievalCheckpoint(_CheckpointModel):
 
 
 class ResearchCheckpoint(_CheckpointModel):
-    version: Literal[1, 2, 3, 4, 5, 6, 7]
+    version: Literal[1, 2, 3, 4, 5, 6, 7, 8]
     corpus_identity: Annotated[str, Field(pattern=r"^sha256:[a-f0-9]{64}$")]
     plan: ResearchPlan
     runs: tuple[CheckpointRun, ...] = Field(min_length=1, max_length=MAX_CHECKPOINT_RUNS)
@@ -161,11 +161,11 @@ class ResearchCheckpoint(_CheckpointModel):
 
     def _coordinated_record(self, run: CheckpointRun) -> SynthesisRecord:
         record = run.synthesis
-        if record.assessed_information and record.information_version == 2:
+        if record.information_version >= 3:
             return record
         obligations = tuple(row.obligation for row in run.obligations)
-        information = compile_information(self.plan, obligations)
-        if not information:
+        information = compile_information(self.plan, obligations, version=3)
+        if not information or self.plan.intent.objective == "year_over_year":
             return record
         findings = {finding.finding_id: finding for entry in self.runs for node in entry.coverage.invocations
                     for finding in node.findings}
@@ -173,6 +173,7 @@ class ResearchCheckpoint(_CheckpointModel):
         ledger = ObligationLedger(obligations, findings={fid: f for fid, f in findings.items() if fid in recorded_ids},
                                   synthesis_acknowledged=set(record.acknowledged), selected=set(record.selected),
                                   information=information)
+        historical_slots = {slot_id(row.slot): row.slot for row in record.information or ()}
         conclusions = []
         for item in record.conclusions:
             bound = tuple(findings[binding.finding_id] for binding in item.bindings)
@@ -182,13 +183,26 @@ class ResearchCheckpoint(_CheckpointModel):
                 assessment = current.get(slot_id(slot))
                 if assessment:
                     assessments.append(assessment)
+                elif slot.dependencies and not slot.company:
+                    for prior in current.values():
+                        old = historical_slots.get(prior.requirement_id)
+                        if old is None or (
+                            old.requirement.kind, old.requirement.subject.casefold(), old.requirement.periods,
+                            old.requirement.related, old.requirement.section_id
+                        ) != (
+                            slot.requirement.kind, slot.requirement.subject.casefold(), slot.requirement.periods,
+                            slot.requirement.related, slot.requirement.section_id
+                        ):
+                            continue
+                        migrated = prior.model_copy(update={"requirement_id": slot_id(slot)})
+                        if slot.covered(bound, item.statement, (migrated,)):
+                            assessments.append(migrated)
+                            break
                 elif item.disposition != "insufficient_evidence":
                     carried = next((match for finding in bound
                                     if (match := slot.reuse(finding, item.statement)) is not None), None)
                     if carried:
                         assessments.append(carried)
-            if not assessments and any(assessment.entailment == "supports" for assessment in current.values()):
-                continue
             conclusions.append(item.model_copy(update={"requirement_assessments": tuple(assessments[:8])}))
         return replace(record, conclusions=tuple(conclusions), information=ledger.information_progress(conclusions))
 
@@ -197,7 +211,26 @@ class ResearchCheckpoint(_CheckpointModel):
         """Render original investigator evidence from the saved ledger, including continuations."""
         coordinated = [self._coordinated_record(run) for run in self.runs if run.synthesis is not None]
         if coordinated:
-            if self.plan.intent.objective == "year_over_year":
+            if self.plan.intent.objective == "year_over_year" and any(item.information_version >= 3 for item in coordinated):
+                from evidenceroute.research.rlm.comparison import RESOLVED_RELATIONSHIPS
+                from evidenceroute.research.rlm.obligations import slot_id
+
+                record = coordinated[-1]
+                relationships = {}
+                for item in coordinated:
+                    for relationship in item.relationships:
+                        old = relationships.get(relationship.requirement_id)
+                        if old is None or old.status not in RESOLVED_RELATIONSHIPS or relationship.status in RESOLVED_RELATIONSHIPS:
+                            relationships[relationship.requirement_id] = relationship
+                slots = tuple(row.slot for row in record.information or ())
+                ledger = ObligationLedger((), findings={item.finding_id: item for item in self.findings},
+                                          information=slots, relationships=relationships,
+                                          admitted_locations={pair for run in self.runs for batch in run.batches
+                                                              for pair in batch.partitions or ()}
+                                          if record.information_version >= 4 else None)
+                record = replace(record, relationships=tuple(relationships.values()),
+                                 information=ledger.information_progress(record.conclusions))
+            elif self.plan.intent.objective == "year_over_year":
                 merged: list[Comparison] = []
                 for run in self.runs:
                     if run.synthesis is None:
@@ -353,11 +386,21 @@ def create_checkpoint(
         version=checkpoint_version(result.plan, runs), corpus_identity=corpus.snapshot_identity, plan=result.plan,
         runs=runs, interpretation=interpretation,
         discovery=discovery, scan_terms=scan_terms,
-        discovery_cache=_complete_scan(result.scan, result.plan) if discovery is not None and (result.comparative_capture or result.synthesis is not None) else None,
+        discovery_cache=(_discovery_state(result.scan, result.plan) if result.synthesis is not None
+                         and result.synthesis.information_version >= 3 else _complete_scan(result.scan, result.plan))
+        if discovery is not None and (result.comparative_capture or result.synthesis is not None) else None,
         retrieval=_retrieval_checkpoint(corpus),
     )
     validate_checkpoint(checkpoint, corpus)
     return checkpoint
+
+
+def _discovery_state(scan: CorpusScan | None, plan: ResearchPlan) -> CorpusScan | None:
+    if scan is None or scan.discovery is None:
+        return None
+    visited = {row.pair for row in scan.sections}
+    return replace(scan, unvisited_targets=tuple(pair for pair in plan.resolved_targets if pair not in visited))
+
 
 
 def _complete_scan(scan: CorpusScan | None, plan: ResearchPlan) -> CorpusScan | None:
@@ -404,12 +447,23 @@ def plan_continuation(checkpoint: ResearchCheckpoint, companies: tuple[str, ...]
         targeted = set(coordinated.work_targets or ())
         gaps = set()
         for row in checkpoint._coordinated_record(coordinated).information or ():
-            if row.gap != "no_responsive_evidence":
+            if row.gap not in {"no_responsive_evidence", "scope_not_admitted"}:
                 continue
             if coordinated.work_targets is not None and not set(row.slot.locations) & targeted:
                 continue
             gaps.update(row.slot.locations)
         selected.update(group.ticker for group in plan.groups if gaps.intersection(group.targets))
+        if plan.intent.objective == "year_over_year" and coordinated.synthesis.information_version >= 3:
+            from evidenceroute.research.rlm.comparison import RESOLVED_RELATIONSHIPS
+
+            settled = {item.requirement_id for run in checkpoint.runs if run.synthesis for item in run.synthesis.relationships
+                       if item.status in RESOLVED_RELATIONSHIPS}
+            selected.update(row.slot.company for row in coordinated.synthesis.information or ()
+                            if row.slot.company and slot_id(row.slot) not in settled)
+        if checkpoint.discovery_cache is not None and plan.intent.comprehensive:
+            unfinished = set(checkpoint.discovery_cache.unvisited_targets)
+            unfinished.update(row.pair for row in checkpoint.discovery_cache.sections if row.next_offset is not None)
+            selected.update(group.ticker for group in plan.groups if unfinished.intersection(group.targets))
     elif companies is None:
         completed = {group.ticker for run in checkpoint.runs if run.comparative_capture
                      for group in run.groups if group.outcome and group.outcome.assignment_status == "completed"}
@@ -483,13 +537,17 @@ def continue_research(
     runner.legacy_planned_execution = checkpoint.version < 6 and runner.legacy_planned_execution
     latest = checkpoint.runs[-1].obligations
     locations = None
-    if latest is not None and companies is None:
+    if latest is not None and companies is None and checkpoint.plan.intent.objective != "year_over_year":
         scope = {pair for group in selection.groups for pair in group.targets}
         record = checkpoint._coordinated_record(checkpoint.runs[-1])
         ledger = ObligationLedger(tuple(row.obligation for row in latest))
         ledger.retain(checkpoint.findings)
-        gaps = [pair for row in record.information or () if row.gap == "no_responsive_evidence"
+        gaps = [pair for row in record.information or () if row.gap in {"no_responsive_evidence", "scope_not_admitted"}
                 for pair in ledger.next_locations(row.slot) if pair in scope]
+        if checkpoint.discovery_cache is not None and checkpoint.plan.intent.comprehensive:
+            gaps.extend(pair for pair in checkpoint.discovery_cache.unvisited_targets if pair in scope)
+            gaps.extend(row.pair for row in checkpoint.discovery_cache.sections
+                        if row.next_offset is not None and row.pair in scope)
         locations = tuple(dict.fromkeys([*gaps, *(pair for row in latest for pair in row.obligation.locations
                                                   if not row.validated_findings and pair in scope)]))
     result = execute_corpus_research(
@@ -501,6 +559,9 @@ def continue_research(
     updated = checkpoint.model_copy(update={
         "version": checkpoint_version(checkpoint.plan, runs, bool(checkpoint.verification_runs)),
         "runs": runs,
+        "discovery_cache": ((_discovery_state(result.scan, checkpoint.plan) or checkpoint.discovery_cache)
+                            if checkpoint_version(checkpoint.plan, runs, bool(checkpoint.verification_runs)) >= 8
+                            else checkpoint.discovery_cache),
         "retrieval": _retrieval_checkpoint(runner.corpus),
     })
     validate_checkpoint(updated, runner.corpus)

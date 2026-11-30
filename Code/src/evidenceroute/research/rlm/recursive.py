@@ -27,7 +27,7 @@ from evidenceroute.research.rlm.environment import CorpusEnvironment
 from evidenceroute.research.rlm.evidence_recovery import (
     RecoveryRead, choose_recovery, evidence_ready, focused_semantic_read, information_read,
 )
-from evidenceroute.research.rlm.obligations import slot_id, text_has_period
+from evidenceroute.research.rlm.obligations import omitted_dependencies, slot_id, text_has_period
 from evidenceroute.research.rlm.findings import (
     MAX_FINDINGS, MAX_FINDINGS_PER_SUBMISSION, AnalysisStatus, EvidenceDraft, Finding, FindingDraft, FindingEvidence,
     FindingValidationError, FindingValidationIssue, PartitionCoverage, SpanEvidenceDraft, SpanFindingDraft,
@@ -231,9 +231,9 @@ class RecursiveResearch:
                 question += "\nInvestigate this subproblem: " + invocation.goal
             if self.child_guidance:
                 question += "\n" + self.child_guidance
-            if self.comparison_scan is not None:
-                question += ("\nCapture infrastructure dependencies or disruptions separately by filing year. "
-                             "Record unresolved AI linkage separately. Demand alone does not establish a dependency.")
+            if self._evidence_plan.intent.objective == "year_over_year":
+                question += ("\nInvestigate each requested period independently for evidence and counterevidence. "
+                             "Retain partial observations. Draw a relationship only from evidence that establishes it.")
             return run_investigator(controller, question, scope, session)
         prompt = invocation.question
         if session.generic_root:
@@ -284,25 +284,11 @@ class RecursiveResearch:
                    if getattr(self.corpus, "retrieval_mode", "lexical") == "hybrid" else "")
             )
         if self.comparison_scan is not None and not session.delegation_first:
-            shortlist = self.comparison_scan.shortlist(partitions or (), mechanism_hint=session.compact_comparative)
-            prompt += (
-                "\nLexical candidates (IDs and span hints, at most three per section): " + observation_json(shortlist)
-                + "\nUse get_spans for matching passages and list_candidates with next_offset for more scoped IDs. "
-                "Use scoped search_chunks for gaps or different wording, including sections with no candidates. "
-                "Accelerator demand alone does not establish an infrastructure risk. "
-                "Investigate counterevidence and report gaps. No lexical miss proves absence."
-                + (" Search gaps in natural language. A retrieved passage can omit the exact query phrase. "
-                   "Similarity is not proof of support."
-                   if getattr(self.corpus, "retrieval_mode", "lexical") == "hybrid" else "")
-            )
-            if session.compact_comparative:
-                prompt += (" Start with an exact span from each year when available. Prefer the infrastructure mechanism "
-                           "hint where relevant. Use one get_spans call for up to four nearby spans in the same chunk. "
-                           "Include surrounding text if a span ends mid-sentence. When a year lacks hints, search that "
-                           "filing early or read its authorized section directly.")
-            else:
-                prompt += (" Choose acknowledged chunk and span IDs. Evaluate risk relevance and AI linkage separately "
-                           "from passage support and contradiction. Report insufficient support explicitly.")
+            shortlist = self.comparison_scan.shortlist(partitions or ())
+            prompt += ("\nCandidates by source: " + observation_json(shortlist)
+                       + "\nInvestigate each requested period and look independently for counterevidence. "
+                       "Use span hints and scoped searches to find responsive evidence. "
+                       "A search miss cannot establish absence.")
         if session.delegation_first:
             prompt += ("\nStart with one delegate_research call per company, keeping all its fiscal years together. "
                        "Once every admitted group has an attempt, synthesize delivered results or investigate specific gaps.")
@@ -319,16 +305,9 @@ class RecursiveResearch:
                 "Report uncertainty and conflicts. Search misses do not establish absence."
             )
         if session.compact_comparative:
-            prompt += (" Capture each grounded year-specific observation once, including general infrastructure risks "
-                       "with an uncertain AI link or no earlier-year counterpart. Record those gaps as uncertainty. "
-                       "Capture the same mechanism separately for each year when disclosed in both. Existing-risk "
-                       "counterevidence is useful even if no new risk can be established. "
-                       "Use an empty submission only when the delivered excerpts support no useful scoped observation. "
-                       "Copy chunk and span IDs, including prior IDs shown for repeated text. Use sN only after receipt. "
-                       "Finish with references only. A root can cite child references without repeating child comparisons. "
-                       "Separate support for the underlying risk, risk category, AI connection "
-                       "and disclosure relationship. Silence is nonmention. Only an opposing statement about the same risk "
-                       "can contradict it. AI dependencies, AI-enabled threats and unrelated AI risks are distinct categories.")
+            prompt += (" Capture grounded source-local observations, including partial support and counterevidence. "
+                       "State uncertainty separately. Evaluate the relationship against the question's criteria. "
+                       "Copy acknowledged chunk and span IDs and use retained finding references in the finish.")
             enable = getattr(model, "enable_compact_comparative_finish", None)
             if callable(enable):
                 enable()
@@ -407,7 +386,7 @@ class RecursiveSession:
 
     @property
     def compact_generic_reads(self) -> bool:
-        return self.runner.comparison_scan is None and (
+        return self.runner._ledger is not None or self.runner.comparison_scan is None and (
             self.runner.discovery_scan is not None or self.runner._evidence_plan is not None
         )
 
@@ -419,6 +398,13 @@ class RecursiveSession:
         ledger = self.runner._ledger
         retained = (*ledger.findings.values(), *self.submitted_findings.values(), *self.delivered_findings.values())
         return ledger.unresolved(self.invocation.partitions or (), retained)
+
+    def complete_assignment_scope(self) -> bool:
+        ledger = self.runner._ledger
+        partitions = set(self.invocation.partitions or ())
+        groups = (group for group in self.runner._evidence_plan.groups if partitions.intersection(group.targets))
+        requested = tuple(pair for group in groups for pair in group.targets)
+        return not omitted_dependencies(requested, tuple(partitions), (*ledger.obligations, *ledger.information))
 
     @staticmethod
     def _capture_locators(step: ToolTrace) -> Iterable[tuple[SectionTarget, str, str]]:
@@ -453,8 +439,12 @@ class RecursiveSession:
                 continue
             fresh = spans - self.capture_seen.get(source, set())
             if fresh:
-                candidates[source] = fresh
-            elif source in self.capture_repair and source not in self.capture_recovery_used:
+                # A newly delivered span can supply the antecedent, unit, or scope of an older span.
+                chunks = {chunk for chunk, _ in fresh}
+                candidates[source] = (fresh | {item for item in spans if item[0] in chunks}
+                                      if self.runner._ledger is not None else fresh)
+            elif (self.runner._ledger is None and source in self.capture_repair
+                  and source not in self.capture_recovery_used):
                 candidates[source] = spans
         for source, terms in self.scope_focus.items():
             if source in candidates or source in self.capture_recovery_used:
@@ -500,8 +490,19 @@ class RecursiveSession:
         self.capture_repair.update(candidates)
 
     def complete_capture(self, candidates: Iterable[SectionTarget], step: ToolTrace) -> None:
-        if not step.error and not step.finding_validation:
-            self.capture_repair.difference_update(candidates)
+        if step.error or not step.accepted_finding_refs:
+            if step.submitted_finding_count == 0 and not step.finding_validation:
+                # Keep the unresolved source and move on until new context arrives.
+                self.capture_recovery_used.update(candidates)
+            return
+        accepted = {
+            SectionTarget(item.evidence[0].source.document_id, item.evidence[0].source.section_id)
+            for ref in step.accepted_finding_refs if (item := self.submitted_findings.get(ref)) is not None
+        } - {
+            step.finding_sources[index] for index in step.finding_sources
+            if any(issue.path.startswith(f"findings[{index}]") for issue in step.finding_validation)
+        }
+        self.capture_repair.difference_update(set(candidates) & accepted)
 
     def can_capture_more(self) -> bool:
         return len(self.retained_findings) < MAX_FINDINGS and bool(
@@ -607,7 +608,16 @@ class RecursiveSession:
         for obligation in obligations:
             pairs = tuple(pair for pair in obligation.locations if pair in partitions)
             slot_reads = []
-            for slot in missing:
+            if self.runner._ledger is not None:
+                local = tuple(slot for slot in missing if slot.source or slot.dependency_of)
+                direct = information_read(self.runner.corpus, local or missing, pairs, candidates, {},
+                                          attempted=selected_spans, prioritize_requirements=True)
+                if direct:
+                    slot_reads.append(direct)
+                    selected_spans.update((direct.chunk_id, span) for span in direct.spans)
+                    reads.setdefault(direct.chunk_id, []).extend(direct.spans)
+            eligible = () if slot_reads else sorted(missing, key=lambda slot: not bool(slot.source))
+            for slot in eligible:
                 if len(reads) >= capacity:
                     break
                 if not any(pair in slot.locations for pair in pairs):
@@ -615,7 +625,7 @@ class RecursiveSession:
                 direct = information_read(
                     self.runner.corpus, (slot,), pairs, candidates, {}, attempted=selected_spans,
                 )
-                if direct is None:
+                if direct is None and self.runner._ledger is None:
                     direct = focused_semantic_read(
                         self.runner.corpus, (slot,), pairs, {}, attempted=selected_spans,
                         expired=self._retrieval_expired(deadline),
@@ -624,17 +634,10 @@ class RecursiveSession:
                     slot_reads.append(direct)
                     selected_spans.update((direct.chunk_id, span) for span in direct.spans)
                     reads.setdefault(direct.chunk_id, []).extend(direct.spans)
+                    if self.runner._ledger is not None:
+                        break
             if slot_reads:
                 pass
-            elif self.runner.comparison_scan is not None:
-                hints = scan.shortlist(pairs, mechanism_hint=True)
-                hint = next((row["infrastructure_mechanism_hint"] for row in hints
-                             if row.get("infrastructure_mechanism_hint")), None)
-                if not hint:
-                    hint = next((row["matching_span_ids"] for row in hints if row["matching_span_ids"]), None)
-                if hint:
-                    chunk, spans = next(iter(hint.items()))
-                    reads.setdefault(chunk, []).extend(spans[:2])
             elif obligation.operand.section_id is not None and section_specific:
                 # Discovery already ranks exact-section hits against that section's
                 # question clause. Global phrase overlap can undo that ordering.
@@ -700,13 +703,8 @@ class RecursiveSession:
                     continue
                 prioritized.update(locations)
                 read = information_read(self.runner.corpus, missing, locations, candidates, seen,
-                                        delivered_text=set(self.delivered_span_text), attempted=self.attempted_spans)
-                if read is None:
-                    read = focused_semantic_read(
-                        self.runner.corpus, missing, locations, seen,
-                        delivered_text=set(self.delivered_span_text), attempted=self.attempted_spans,
-                        expired=self._retrieval_expired(deadline),
-                    )
+                                        delivered_text=set(self.delivered_span_text), attempted=self.attempted_spans,
+                                        prioritize_requirements=True)
                 if read is None and locations == alternatives:
                     alternative_sources = tuple(
                         (operand, eligible) for operand, pairs in sources
@@ -981,6 +979,8 @@ class RecursiveSession:
         drafts = arguments.get("findings")
         minimum = 0 if self.capture_reserved else 1
         fields = {"findings", "sufficiency"} if self.focused_investigation else {"findings"}
+        if self.runner._ledger is not None:
+            fields.add("empty_reason")
         if (arguments.keys() - fields or not isinstance(drafts, list)
                 or not minimum <= len(drafts) <= MAX_FINDINGS_PER_SUBMISSION):
             issue = FindingValidationIssue("findings", "schema", "invalid_submission")
@@ -992,6 +992,10 @@ class RecursiveSession:
         accepted = []
         issues = []
         sufficiency = arguments.get("sufficiency")
+        empty_reason = None
+        if not drafts and self.runner._ledger is not None:
+            reason = arguments.get("empty_reason")
+            empty_reason = reason if reason in ("nonresponsive", "missing_context", "unresolved", "repeated_evidence") else "unspecified_empty"
         if sufficiency not in (None, "sufficient", "needs_evidence"):
             issues.append(FindingValidationIssue("sufficiency", "schema", "literal_error"))
         for index, raw in enumerate(drafts):
@@ -1075,6 +1079,7 @@ class RecursiveSession:
         for count in range(len(receipts), -1, -1):
             content = observation_json({"ok": True, "result": {
                 "findings": receipts[:count], "omitted": len(receipts) - count,
+                **({"empty_reason": empty_reason} if empty_reason else {}),
             }})
             if len(content.encode("utf-8")) <= share:
                 self.reference_synthesis |= any("ref" in receipt for receipt in receipts[:count])
@@ -1619,7 +1624,7 @@ class RecursiveSession:
                     "Use a passage-supported claim or describe a gap in the reviewed excerpts. "
                     "A search miss cannot establish filing-wide absence, novelty, or a change in reporting practice.",
                 )
-        if self.compact_comparative:
+        if self.compact_comparative and self.runner._ledger is None:
             other_years = set(self.runner.comparison_scan.years) - {source.fiscal_year}
             if _CROSS_YEAR_CLAIM.search(draft.claim) or any(
                 re.search(rf"(?i)\b(?:FY[ -]?)?{year}\b", draft.claim) for year in other_years
@@ -1639,6 +1644,10 @@ class RecursiveSession:
             uncertainty=draft.uncertainty, conflict=draft.conflict,
         )
         if self.runner._ledger is not None:
+            if any(slot.misattributes_segment_amount(draft.claim, (finding,))
+                   for slot in self.runner._ledger.information):
+                raise FindingValidationError(f"{path}.claim", "grounding", "unsupported_measurement_scope",
+                                             "Cite the requested segment's amount rather than a company-wide amount.")
             signature = finding_signature(finding)
             for previous in (*self.retained_findings.values(), *staged.values()):
                 if finding_signature(previous) != signature or getattr(draft, "requirement_assessments", ()):

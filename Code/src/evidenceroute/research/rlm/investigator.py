@@ -3,23 +3,58 @@
 from __future__ import annotations
 
 from copy import deepcopy
-from enum import Enum, auto
+from dataclasses import asdict, replace
 from itertools import zip_longest
+from typing import Literal
+
+from pydantic import Field, ValidationError
 
 from evidenceroute.research.rlm.budget import BudgetExceeded
+from evidenceroute.research.rlm.comparison import (
+    CompanyRelationship, RelationshipDraft, ReviewedSpan, RESOLVED_RELATIONSHIPS, validate_company_relationship,
+)
 from evidenceroute.research.rlm.controller import (
     ExecutionTrace, StepTrace, ToolTrace, _ACTION, _ToolAction, _ToolBatch,
 )
 from evidenceroute.research.rlm.coverage import CoverageTracker
 from evidenceroute.research.rlm.obligations import slot_id
 from evidenceroute.research.rlm.spans import passage_spans
-from evidenceroute.research.rlm.tools import SUBMIT_FINDINGS, observation_json, tool_schemas
+from evidenceroute.research.rlm.tools import SUBMIT_FINDINGS, EvidenceRef, StrictInput, observation_json, tool_schemas
 
 
-class Phase(Enum):
-    CAPTURE = auto()
-    EXPLORE = auto()
-    RETURN = auto()
+ASSESS = "assess_evidence"
+RELATIONSHIPS = "report_relationships"
+
+
+class _Relationships(StrictInput):
+    relationships: list[RelationshipDraft] = Field(min_length=1, max_length=8)
+
+
+_RELATIONSHIP_TOOL = {
+    "name": RELATIONSHIPS,
+    "description": "Report evidenced relationships, uncertainty, or the result of a complete scoped semantic review.",
+    "input_schema": _Relationships.model_json_schema(),
+}
+
+
+class _WindowAssessment(StrictInput):
+    window: str = Field(description="Use the evidence window alias in the packet.")
+    status: Literal["nonresponsive", "missing_context", "unresolved"]
+    requirement_id: str | None = Field(
+        default=None, description="Use the exact criterion alias when ruling out a relationship in this window.",
+    )
+    rationale: str = Field(min_length=1, max_length=250)
+
+
+class _AssessEvidence(StrictInput):
+    assessments: list[_WindowAssessment] = Field(min_length=1, max_length=8)
+
+
+_ASSESS_TOOL = {
+    "name": ASSESS,
+    "description": "Assess multiple delivered evidence windows. Use missing_context when another span could resolve a gap.",
+    "input_schema": _AssessEvidence.model_json_schema(),
+}
 
 
 YIELD = "yield_research"
@@ -50,9 +85,28 @@ def observe_attempt(step: StepTrace, model, elapsed: float) -> None:
     step.provider_tool_request_count = getattr(model, "last_tool_request_count", 0)
 
 
-def _packet(pending: list[ToolTrace], session, candidates, missing=(), repair_draft=None) -> tuple[str, set[tuple[str, str]]]:
-    cap = session.runner.local_limits.max_response_bytes
-    packet = {"observations": [], "retained": [], "acknowledged_spans": []}
+def _packet(pending: list[ToolTrace], session, candidates, missing=(), repair_draft=None, *, cap=None) -> tuple[str, set[tuple[str, str]]]:
+    cap = session.runner.local_limits.max_response_bytes if cap is None else cap
+    packet = {
+        "scope": [{"document_id": pair.document_id, "section_id": pair.section_id,
+                   "ticker": session.runner.corpus.get_filing(pair.document_id).ticker,
+                   "fiscal_year": session.runner.corpus.get_filing(pair.document_id).fiscal_year}
+                  for pair in session.invocation.partitions or ()],
+        "unresolved_information": [],
+        "observations": [],
+        "retained": [],
+        "acknowledged_spans": [],
+    }
+    session.requirement_aliases = {}
+    for index, slot in enumerate(missing, 1):
+        alias = f"r{index}"
+        row = {"id": alias, **slot.packet_requirement()}
+        if slot.dependency_of:
+            row["dependency_of"] = slot.dependency_of
+        packet["unresolved_information"].append(row)
+        session.requirement_aliases[alias] = slot_id(slot)
+    if len(observation_json(packet).encode("utf-8")) > cap:
+        return "", set()
     included = set()
     for op in sorted(pending, key=lambda item: not item.evidence):
         if op.delivery_error or op.observation is None:
@@ -83,258 +137,396 @@ def _packet(pending: list[ToolTrace], session, candidates, missing=(), repair_dr
                 packet["acknowledged_spans"].pop()
             else:
                 included.add(locator)
-    session.requirement_aliases = {}
-    if missing:
-        packet["unresolved_information"] = []
-        for slot in missing:
-            alias = f"r{len(session.requirement_aliases) + 1}"
-            row = {"id": alias, **slot.requirement.model_dump(exclude_defaults=True)}
-            if slot.source is not None:
-                row["source"] = slot.source.model_dump(exclude_none=True)
-            packet["unresolved_information"].append(row)
-            if len(observation_json(packet).encode("utf-8")) > cap:
-                packet["unresolved_information"].pop()
-                break
-            session.requirement_aliases[alias] = slot_id(slot)
-        if not packet["unresolved_information"]:
-            packet.pop("unresolved_information")
     if repair_draft:
         packet["rejected_claim_for_repair"] = repair_draft.claim
         if len(observation_json(packet).encode("utf-8")) > cap:
             packet.pop("rejected_claim_for_repair")
-    # Retained claims are useful working state. Excerpts and native conversation history stay in the ledger.
-    for alias, item in session.submitted_findings.items():
-        packet["retained"].append({"ref": alias, "claim": item.claim})
+    windows = {}
+    for pair, spans in candidates.items():
+        for chunk_id, span in sorted(spans & included):
+            windows.setdefault((pair, chunk_id), []).append(span)
+    session.assessment_windows = {}
+    packet["evidence_windows"] = []
+    for (pair, chunk_id), spans in windows.items():
+        alias = f"w{len(session.assessment_windows) + 1}"
+        packet["evidence_windows"].append({"id": alias, "chunk_id": chunk_id, "span_ids": spans})
+        if len(observation_json(packet).encode("utf-8")) > cap:
+            packet["evidence_windows"].pop()
+        else:
+            session.assessment_windows[alias] = (pair, chunk_id, tuple(spans))
+    if not packet["evidence_windows"]:
+        packet.pop("evidence_windows")
+    for row in packet["unresolved_information"]:
+        if row.get("dependency_of"):
+            row["dependency_of"] = next(
+                (alias for alias, ident in session.requirement_aliases.items() if ident == row["dependency_of"]),
+                row["dependency_of"],
+            )
+    relationship_slots = {alias: slot for alias, slot in zip(session.requirement_aliases, missing)
+                          if slot.company and not slot.dependency_of}
+    session.relationship_refs = {}
+    retained = {**session.acknowledged_references, **session.submitted_findings}
+    for alias, item in retained.items():
+        row = {"ref": alias, "claim": item.claim}
+        if relationship_slots:
+            row.update(status=item.analysis_status, uncertainty=item.uncertainty, conflict=item.conflict,
+                       evidence=[{"source": [part.source.ticker, part.source.fiscal_year, part.source.section_id],
+                                  "quote": part.quote} for part in item.evidence])
+        packet["retained"].append(row)
         if len(observation_json(packet).encode("utf-8")) > cap:
             packet["retained"].pop()
-            break
+        else:
+            session.relationship_refs[alias] = item
     return observation_json(packet), included
 
 
+_WINDOW = 4
+
+
+def _matching_window(spans: list[str], selected: set[str], limit: int = _WINDOW) -> list[str]:
+    """Matching spans plus one following neighbor, without consuming the rest of a long chunk."""
+    if not spans:
+        return []
+    if len(spans) <= limit:
+        return list(spans)
+    chosen = [i for i, span in enumerate(spans) if span in selected]
+    if not chosen:
+        chosen = [0]
+    extras = []
+    last, first = max(chosen), min(chosen)
+    if last + 1 < len(spans):
+        extras.append(last + 1)
+    if first - 1 >= 0:
+        extras.append(first - 1)
+    for i in chosen:
+        for j in (i + 1, i - 1):
+            if 0 <= j < len(spans) and j not in chosen and j not in extras:
+                extras.append(j)
+    ordered = []
+    for i in (*chosen, *extras):
+        if i not in ordered:
+            ordered.append(i)
+        if len(ordered) == limit:
+            break
+    return [spans[i] for i in sorted(ordered)]
+
+
+def _merge_candidates(candidates):
+    merged = {}
+    for candidate in candidates:
+        current = merged.get(candidate.chunk_id)
+        if current is None:
+            merged[candidate.chunk_id] = candidate
+            continue
+        merged[candidate.chunk_id] = replace(
+            current,
+            matching_span_ids=tuple(dict.fromkeys((*current.matching_span_ids, *candidate.matching_span_ids))),
+            queries=tuple(dict.fromkeys((*current.queries, *candidate.queries))),
+        )
+    return tuple(merged.values())
+
+
+def _breadth_candidates(candidates):
+    """One window per chunk, rotating through requirement-specific ranks before the next hit."""
+    requirements = sorted({query.requirement_index for candidate in candidates for query in candidate.queries
+                           if query.requirement_index is not None})
+    lanes = []
+    for requirement in requirements:
+        ranked = []
+        for candidate in candidates:
+            matches = [query for query in candidate.queries if query.requirement_index == requirement]
+            if matches:
+                ranked.append((min(matches, key=lambda query: (query.rank, query.query)), candidate))
+        ranked.sort(key=lambda item: (item[0].rank, item[1].chunk_id))
+        lane = []
+        seen = set()
+        for query, candidate in ranked:
+            if candidate.chunk_id in seen:
+                continue
+            seen.add(candidate.chunk_id)
+            lane.append((candidate, query.span_ids))
+        if lane:
+            lanes.append(lane)
+    unscoped = []
+    seen = set()
+    ranked = []
+    for candidate in candidates:
+        matches = [query for query in candidate.queries if query.requirement_index is None]
+        if matches:
+            query = min(matches, key=lambda item: (item.rank, item.query))
+            ranked.append((query.rank, candidate.chunk_id, candidate, query.span_ids))
+        elif not candidate.queries:
+            ranked.append((10**6, candidate.chunk_id, candidate, candidate.matching_span_ids))
+    ranked.sort(key=lambda item: (item[0], item[1]))
+    for _, _, candidate, span_ids in ranked:
+        if candidate.chunk_id not in seen:
+            seen.add(candidate.chunk_id)
+            unscoped.append((candidate, span_ids))
+    if unscoped:
+        lanes.append(unscoped)
+    if not lanes:
+        return tuple((candidate, candidate.matching_span_ids) for candidate in candidates)
+    cursors = [0] * len(lanes)
+    scheduled = set()
+    ordered = []
+    while True:
+        progressed = False
+        for index, lane in enumerate(lanes):
+            while cursors[index] < len(lane) and lane[cursors[index]][0].chunk_id in scheduled:
+                cursors[index] += 1
+            if cursors[index] < len(lane):
+                ordered.append(lane[cursors[index]])
+                scheduled.add(lane[cursors[index]][0].chunk_id)
+                cursors[index] += 1
+                progressed = True
+        if not progressed:
+            break
+    return tuple(ordered)
+
+
+def evidence_actions(session, deadline):
+    """Round-robin requirement-ranked windows across filings before any chunk's leftover spans.
+
+    Discovery owns ranking and query provenance. The first window of each candidate
+    is its requirement-specific matches plus the following neighbor. Further spans
+    wait for a missing-context assessment, claim repair, or targeted recovery, so a
+    long first chunk cannot spend the local allowance before another requirement.
+    """
+    from collections import deque
+
+    partitions = session.invocation.partitions or ()
+    scan = session.runner.discovery_scan or session.runner.comparison_scan
+    rows = {row.pair: row.candidates for row in scan.sections} if scan else {}
+    queues = []
+    for pair in partitions:
+        candidates = _merge_candidates((*session.runner._scope_seeds.get(pair, ()), *rows.get(pair, ())))
+        windows = deque()
+        seen = set()
+        for candidate, selected in _breadth_candidates(candidates):
+            chunk = session.runner.corpus.get_chunk(candidate.chunk_id)
+            spans = list(passage_spans(chunk.text))
+            window = [span for span in _matching_window(spans, set(selected) or set(candidate.matching_span_ids))
+                      if (chunk.chunk_id, span) not in seen]
+            if not window and spans:
+                window = [span for span in spans[:_WINDOW] if (chunk.chunk_id, span) not in seen]
+            if window:
+                seen.update((chunk.chunk_id, span) for span in window)
+                windows.append(("get_spans", {"chunk_id": chunk.chunk_id, "span_ids": window}, None))
+        if not windows:
+            # An empty discovery result is unresolved, never proof of absence.
+            windows.append(("read_chunks", {"document_id": pair.document_id,
+                                           "section_id": pair.section_id, "limit": 1}, None))
+        queues.append(windows)
+    limit = session.runner.local_limits.max_tool_calls
+    reserve = 2 if limit > len(partitions) + 1 else 0
+    remaining = max(len(partitions), limit - reserve)
+    produced = 0
+    while any(queues) and produced < remaining:
+        for queue in queues:
+            if queue and produced < remaining:
+                produced += 1
+                yield queue.popleft()
+
+
 def run_investigator(controller, question, scope, session) -> ExecutionTrace:
-    runner = session.runner
-    budget = session.budget
-    ledger = runner._ledger
-    model = controller._model
-    clock = runner.clock
+    """Bounded evidence-first sub-analysis; no model-selected read/capture loop.
+
+    One provider turn extracts multiple findings and optional window assessments.
+    Oversized source subsets continue in subsequent packets; undelivered sources
+    and unsatisfied dependencies stay open in the shared ledger.
+    """
+    from collections import deque
+
+    runner, budget, model = session.runner, session.budget, controller._model
+    ledger, limits, clock = runner._ledger, runner.local_limits, runner.clock
     start = clock()
-    limits = runner.local_limits
     deadline = min(start + limits.deadline_seconds, session.parent_deadline, budget.deadline)
     coverage = CoverageTracker(scope)
-    steps: list[StepTrace] = []
-    pending: list[ToolTrace] = []
+    steps, pending = [], []
     calls = 0
+    stop, budget_stop = "finished", None
     capture_used = False
-    budget_stop = None
-    stop = "finished"
-    attempted_recovery = set()
-    repair = {}
-    requested = ledger.for_scope(session.invocation.partitions or ())
-    tools = [tool for tool in tool_schemas(max_response_bytes=limits.max_response_bytes, include_spans=True,
-                                          comparative=session.compact_comparative)
-             if tool["name"] in {"get_chunk", "get_spans", "read_chunks", "search_chunks"}]
+    reviewed_rows: list[tuple[str, str, str]] = []
+    actions = deque(evidence_actions(session, deadline))
+    seen_packets = set()
     finding_tool = session.finding_schema()
-    tools.append(finding_tool)
-    if session.candidate_schema() is not None:
-        tools.append(session.candidate_schema())
-    if session.invocation.depth < budget.limits.max_depth:
-        tools.append(session.tool_schema())
-    tools.append(_YIELD_TOOL)
-
-    def read_host(actions, iteration, phase):
-        nonlocal calls
-        # Each available source gets a packet slot before extra evidence is read.
-        share = max(0, (limits.max_response_bytes - 64 - len(actions) * 2) // max(1, len(actions)))
-        for name, args, recovery in actions:
-            if clock() >= deadline:
-                break
-            step = StepTrace(iteration, phase=phase, tool_name=name, evidence_recovery=recovery)
-            steps.append(step)
-            calls += 1
-            controller._execute_tool(step, _ToolAction(type="tool", name=name, arguments=args), deadline,
-                                     coverage, session, batch_share=share)
-            ledger.observe(step.evidence)
-            pending.append(step)
-
-    unresolved_now = ledger.for_scope(session.invocation.partitions or ())
-    capture_reserve = min(len(unresolved_now), max(1, limits.max_tool_calls // 3)) if unresolved_now else 1
-    initial_capacity = max(0, min(limits.max_tool_calls, budget.corpus_slots) - capture_reserve)
-    # Hold a read and capture for an authorized alternative where the existing allocation permits it.
-    gaps = session.information_gaps()
-    if any(len(set(slot.locations).intersection(session.invocation.partitions or ())) > 1 for slot in gaps):
-        initial_capacity = max(min(len(requested), initial_capacity), initial_capacity - 2)
-    initial = session.initial_reads(requested, initial_capacity, deadline=deadline)
-    if initial and limits.max_iterations and budget.provider_attempts < budget.limits.max_provider_attempts:
-        read_host(initial, 0, "investigation")
-
+    # Keep the established submission contract and add batch-level assessments.
+    finding_tool = deepcopy(finding_tool)
+    finding_tool["input_schema"]["properties"]["assessments"] = {
+        "type": "array", "items": _WindowAssessment.model_json_schema(), "maxItems": 32,
+        "description": "Explain nonresponsive windows or missing information alongside findings.",
+    }
+    finding_tool["description"] += " Analyze the supplied original evidence directly in this single call."
+    configure(model, "set_finish_allowed", False)
+    configure(model, "set_required_tool", SUBMIT_FINDINGS)
+    configure(model, "set_research_budget_notice",
+              "Extract all responsive atomic findings from the original passages supplied. Each finding is source-local; "
+              "it need not independently establish the cross-source relationship. Include counterevidence. "
+              "Copy canonical span identifiers and assess each required information component. "
+              "Report nonresponsive evidence or missing context with assessments and empty_reason. "
+              "Never infer absence or novelty from a search miss. Filing metadata identifies the source period; "
+              "distinguish any different period explicitly stated inside the passage.")
     for iteration in range(1, limits.max_iterations + 1):
         if clock() >= deadline:
             stop = "deadline"
             break
-        allocation = budget.active_allocation
-        provider_left = budget.limits.max_provider_attempts - budget.provider_attempts
-        if allocation:
-            # A planned child returns its ledger when its investigation allocation ends.
-            provider_left = min(provider_left, allocation.investigation_left + allocation.finalization_left)
-        slots = min(limits.max_tool_calls - calls, budget.corpus_slots)
-        if not provider_left or not slots:
-            break
-        repair_read = None
         repair_draft = None
-        if session.claim_repairs:
+        repair_read = None
+        if session.claim_repairs and calls + 1 < limits.max_tool_calls:
             recovery = session.claim_repair_read()
             if recovery is not None:
-                read, repair_draft = recovery
-                if set(read.spans) <= session.direct_spans.get(read.chunk_id, set()):
+                read, draft = recovery
+                known = session.direct_spans.get(read.chunk_id, set())
+                if set(read.spans) <= known:
                     session.recovery_capture[read.pair] = {(read.chunk_id, span) for span in read.spans}
-                    repair_read = read
-                elif slots >= 2:
-                    before = len(pending)
-                    read_host([(read.tool, read.arguments, read)], iteration, "recovery")
-                    if len(pending) > before:
-                        session.record_recovery(read, pending[-1])
-                        slots -= 1
-                    else:
-                        repair_draft = None
-                else:
-                    repair_draft = None
-        candidates = session.capture_candidates(pending)
-        if not candidates and repair:
-            candidates = repair
-        retained = tuple(session.submitted_findings.values()) + tuple(session.delivered_findings.values())
-        open_sources = {pair for item in requested if not any(item.accepts(finding) for finding in retained)
-                        for pair in item.locations}
-        if not candidates and slots >= 2 and iteration > 1:
-            read = session.recovery_read(pending, urgent=True, exclude=attempted_recovery, deadline=deadline)
-            supplementary = read is not None and read.pair not in open_sources
-            open_obligations = sum(not any(item.accepts(finding) for finding in retained) for item in requested)
-            if supplementary and slots < open_obligations + 2:
-                read = None
-            if read is not None:
-                attempted_recovery.add(read.pair)
-                read_host([(read.tool, read.arguments, read)], iteration, "recovery")
-                if pending:
-                    session.record_recovery(read, pending[-1])
-                    candidates = session.capture_candidates(pending)
-                    slots -= 1
-        represented = ledger.represented(requested, retained)
-        missing = session.information_gaps()
-        phase = Phase.CAPTURE if candidates else Phase.EXPLORE
-        if not candidates and (
-            (represented and not missing and session.capture_sufficiency == "sufficient")
-            or (provider_left == 1 and slots < 2)
-        ):
-            phase = Phase.RETURN
-        if phase is Phase.RETURN:
-            break
-
-        capture = phase is Phase.CAPTURE
+                    repair_read, repair_draft = read, draft
+                elif budget.corpus_slots > 1:
+                    actions.appendleft((read.tool, read.arguments, read))
+                    repair_read, repair_draft = read, draft
+        allocation = budget.active_allocation
         if allocation:
-            # Use the reserved tail for capture, without making a child synthesis request.
-            allocation.finalizing = not allocation.investigation_left
             allocation.capture_held = False
-        if not capture and allocation and allocation.finalizing:
+            allocation.finalizing = allocation.investigation_left == 0
+        cap = limits.max_response_bytes
+        capacity = getattr(model, "host_packet_capacity", None)
+        if callable(capacity):
+            cap = min(cap, capacity(question, [finding_tool], cap))
+        header, _ = _packet([], session, {}, session.information_gaps(), cap=cap)
+        if not header:
+            stop = "requirement_packet_limit"
             break
-        if not capture and (provider_left == 1 or slots < 2):
+        # Leave room for citation/window metadata. Never acknowledge omitted text.
+        remaining = cap - len(header.encode("utf-8")) - 512
+        while actions and calls + 1 < limits.max_tool_calls and budget.corpus_slots > 1:
+            name, args, recovery = actions[0]
+            if name == "get_spans":
+                chunk = runner.corpus.get_chunk(args["chunk_id"])
+                boundaries = passage_spans(chunk.text)
+                size = sum(len(chunk.text[slice(*boundaries[span])].encode("utf-8")) + 80
+                           for span in args["span_ids"]) + 500
+                if size > remaining and pending:
+                    break
+                if size > remaining and len(args["span_ids"]) > 1:
+                    actions.popleft()
+                    middle = len(args["span_ids"]) // 2
+                    for half in reversed((args["span_ids"][:middle], args["span_ids"][middle:])):
+                        actions.appendleft((name, {**args, "span_ids": half}, recovery))
+                    continue
+            actions.popleft()
+            step = StepTrace(iteration, phase="investigation", tool_name=name, evidence_recovery=recovery)
+            steps.append(step)
+            controller._execute_tool(step, _ToolAction(type="tool", name=name, arguments=args), deadline,
+                                     coverage, session, batch_share=max(0, remaining))
+            calls += int(not step.reused_evidence)
+            ledger.observe(step.evidence)
+            pending.append(step)
+            remaining -= step.observation_bytes + 128
+            if remaining < 512:
+                break
+        candidates = session.capture_candidates(pending)
+        packet, included = _packet(pending, session, candidates, session.information_gaps(), repair_draft, cap=cap)
+        fingerprint = frozenset((*included, ("repair", repair_draft.claim))) if repair_draft else frozenset(included)
+        if (not included and repair_draft is None) or fingerprint in seen_packets:
+            budget_stop = "evidence_delivery_exhausted"
             break
-        packet, included = _packet(pending, session, candidates, missing, repair_draft)
-        if capture:
-            candidates = {pair: spans & included for pair, spans in candidates.items() if spans & included}
-            if not candidates:
-                pending = [op for op in pending if not op.delivery_error]
-                continue
-        packet_tool = deepcopy(finding_tool)
-        if session.requirement_aliases:
-            assessment_fields = packet_tool["input_schema"]["$defs"]["RequirementAssessmentDraft"]["properties"]
-            assessment_fields["requirement_id"]["enum"] = list(session.requirement_aliases)
-        exposed = [packet_tool] if capture else [packet_tool if tool is finding_tool else tool for tool in tools]
-        configure(model, "set_required_tool", SUBMIT_FINDINGS if capture else None)
-        configure(model, "set_finish_allowed", False)
-        configure(model, "set_research_budget_notice",
-                   ("Record scoped observations from these filing sections " + observation_json(tuple(candidates))
-                   + ". For unresolved information, use requirement_assessments to judge whether this finding’s exact spans answer the requirement. Explain the link or the gap. "
-                   "Bind exact excerpts for every value, period and stated "
-                   "reason. A rejected claim is a draft. Resubmit it only if the excerpts support it. "
-                   "Claims are local to one source. Empty findings are permitted."
-                   if capture else "Search authorized sources for the unresolved information in the packet, "
-                   "or yield the retained findings if the remaining sources cannot help."))
-        step = StepTrace(iteration, phase="capture" if capture else "investigation",
-                         offered_tool_names=tuple(item["name"] for item in exposed),
+        seen_packets.add(fingerprint)
+        step = StepTrace(iteration, phase="capture", offered_tool_names=(SUBMIT_FINDINGS,),
                          evidence_recovery=repair_read,
-                         capture_sources=tuple(candidates))
+                         capture_sources=tuple(candidates),
+                         assessment_windows=tuple({"window": alias, "chunk_id": chunk, "span_ids": spans}
+                             for alias, (_, chunk, spans) in session.assessment_windows.items()))
         steps.append(step)
-        began = clock()
-        acknowledged = False
+        began, delivered = clock(), False
         try:
             budget.start_decision()
-            raw = request(model, question, exposed, packet, deadline - began)
-            acknowledged = getattr(model, "last_observation_delivered", True)
+            raw = request(model, question, [finding_tool], packet, deadline - began)
+            delivered = getattr(model, "last_observation_delivered", True)
         except BudgetExceeded as exc:
-            budget_stop = str(exc)
+            stop, budget_stop = "budget_exhausted", str(exc)
             step.error = {"code": budget_stop}
-            if budget_stop == "deadline":
-                stop = "deadline"
             break
         except Exception as exc:
-            acknowledged = getattr(model, "last_observation_delivered", False)
-            step.error = {"code": "model_error", "message": type(exc).__name__}
             stop = "model_error"
+            step.error = {"code": stop, "message": type(exc).__name__}
             break
         finally:
             observe_attempt(step, model, clock() - began)
             for op in pending:
                 op.observation_attempted = bool(step.model_attempts)
-                if acknowledged and not op.delivery_error:
+                if delivered and not op.delivery_error:
                     controller._deliver(op, coverage)
                     session.record_delivery(op)
                     ledger.observe(op.evidence, acknowledged=True)
-        if capture and acknowledged:
-            repair = {}
-            session.start_capture(candidates)
-            capture_used = True
         pending = []
+        if not delivered:
+            stop = "unacknowledged_packet"
+            break
         try:
             action = _ACTION.validate_python(raw)
+            if not isinstance(action, _ToolAction) or action.name != SUBMIT_FINDINGS:
+                raise ValueError("expected_evidence_analysis")
+            assessments = action.arguments.pop("assessments", [])
+            assessed = [_WindowAssessment.model_validate(item) for item in assessments]
+            if any(item.window not in session.assessment_windows for item in assessed):
+                raise ValueError("unknown_window")
+            step.evidence_assessments = tuple(item.model_dump() for item in assessed)
+            for item in assessed:
+                if item.status != "nonresponsive" or not item.requirement_id:
+                    continue
+                ident = session.requirement_aliases.get(item.requirement_id)
+                window = session.assessment_windows.get(item.window)
+                if ident is None or window is None:
+                    continue
+                _, chunk_id, spans = window
+                source = EvidenceRef.from_chunk(runner.corpus.get_chunk(chunk_id))
+                bucket = ledger.reviewed_spans.setdefault(ident, [])
+                known = {(row.chunk_id, row.span_id) for row in bucket}
+                for span in spans:
+                    if (chunk_id, span) not in known:
+                        bucket.append(ReviewedSpan(chunk_id, span, source))
+                        reviewed_rows.append((ident, chunk_id, span))
+            for item in assessed:
+                if item.status != "missing_context":
+                    continue
+                window = session.assessment_windows.get(item.window)
+                if window is None:
+                    continue
+                _, chunk_id, shown = window
+                delivered = session.direct_spans.get(chunk_id, set())
+                chunk = runner.corpus.get_chunk(chunk_id)
+                remainder = [span for span in passage_spans(chunk.text) if span not in delivered and span not in shown]
+                queued = {args.get("chunk_id") for _, args, _ in actions if isinstance(args, dict)}
+                if remainder and chunk_id not in queued and calls + 1 < limits.max_tool_calls:
+                    actions.appendleft(("get_spans", {"chunk_id": chunk_id, "span_ids": remainder[:_WINDOW]}, None))
         except ValueError:
-            step.error = {"code": "invalid_action"}
-            if capture and acknowledged:
-                repair = session.capture_candidates(())
+            step.error = {"code": "invalid_evidence_analysis"}
             continue
-        if not capture and isinstance(action, _ToolAction) and action.name == YIELD and not action.arguments:
-            if missing and slots >= 2 and provider_left >= 2 and session.unexplored_information_locations(missing):
-                continue
-            break
-        if capture and (not isinstance(action, _ToolAction) or action.name != SUBMIT_FINDINGS):
-            step.error = {"code": "capture_only"}
-            if acknowledged:
-                repair = session.capture_candidates(())
-            continue
-        if isinstance(action, _ToolBatch) and not capture:
-            _, calls = controller._execute_batch(action, step, calls, calls + slots - 1,
-                                                  deadline, coverage, session)
-            pending.extend(step.operations)
-        elif isinstance(action, _ToolAction) and action.name in {item["name"] for item in exposed}:
-            step.tool_name = action.name
-            step.tool_use_id = step.provider_tool_requests[0]["tool_use_id"] if step.provider_tool_requests else None
-            if not capture and not session.allow_investigation_tool(action.name, action.arguments, slots - 1):
-                controller._feedback(step, "source_read_reserved", session.source_read_notice())
-                pending.append(step)
-                continue
-            calls += 1
-            controller._execute_tool(step, action, deadline, coverage, session)
-            if capture:
-                session.complete_capture(candidates, step)
-            pending.append(step)
-        else:
-            step.error = {"code": "invalid_action"}
-        for op in pending:
-            if op.delegation is None:
-                ledger.observe(op.evidence)
+        step.tool_name = SUBMIT_FINDINGS
+        session.start_capture(candidates)
+        controller._execute_tool(step, action, deadline, coverage, session)
+        calls += 1
+        capture_used = True
+        session.complete_capture(candidates, step)
         ledger.retain(tuple(session.retained_findings.values()))
-
+        # New evidence only. Targeted recovery uses unsatisfied information slots
+        # and the existing scoped retrieval implementation, never an identical retry.
+        if (not actions and not session.claim_repairs and session.information_gaps()
+                and session.capture_sufficiency == "needs_evidence" and calls + 1 < limits.max_tool_calls):
+            read = session.recovery_read((), urgent=True, deadline=deadline)
+            locators = {(read.chunk_id, span) for span in read.spans} if read else set()
+            if read and (not locators or not locators <= set().union(*seen_packets)):
+                session._remember_attempt(read)
+                actions.append((read.tool, read.arguments, read))
+        if not actions and not session.claim_repairs:
+            break
+    else:
+        budget_stop = "analysis_iteration_limit"
+    if actions and budget_stop is None:
+        budget_stop = "evidence_delivery_exhausted"
     report = coverage.report()
-    session.analysis_status = ("analyzed" if session.capture_sufficiency == "sufficient"
-                               and not session.information_gaps() else "incomplete")
+    complete = not session.information_gaps() and session.complete_assignment_scope()
+    session.analysis_status = "analyzed" if complete else "incomplete"
     return ExecutionTrace(question, tuple(steps), calls, clock() - start, stop, report, None, (),
                           budget_stop=budget_stop, unused_capture_reservation=not capture_used,
-                          settled_by_capture=capture_used and stop == "finished", **session.trace_fields(report))
+                          settled_by_capture=complete and stop == "finished",
+                          reviewed_nonresponsive_spans=tuple(reviewed_rows), **session.trace_fields(report))

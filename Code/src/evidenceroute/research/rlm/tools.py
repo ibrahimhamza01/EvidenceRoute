@@ -22,8 +22,8 @@ from evidenceroute.research.rlm.environment import (
 from evidenceroute.research.rlm.retrieval_runtime import RetrievalDeadline, evidence_window
 from evidenceroute.retrieval import ChunkFilter
 from evidenceroute.retrieval.rerank import RerankerError
-from evidenceroute.retrieval.tokenization import tokenize
 from evidenceroute.research.rlm.spans import passage_spans
+from evidenceroute.retrieval.tokenization import tokenize
 from evidenceroute.schemas import Chunk, RetrievalResult
 
 if TYPE_CHECKING:
@@ -144,9 +144,9 @@ class _Search(_ChunkPage):
 
 
 def search_page_key(arguments: dict) -> tuple:
-    """Identify a lexical search page within the current corpus view."""
+    """Identify one search page without erasing distinctions in natural-language queries."""
     filters = arguments["filters"] or {}
-    return (tuple(sorted(set(tokenize(arguments["query"], remove_stopwords=False)))),
+    return (tuple(tokenize(arguments["query"], remove_stopwords=False)),
             tuple(sorted((key, tuple(sorted(set(values)))) for key, values in filters.items() if values)),
             arguments["offset"], arguments["limit"])
 
@@ -252,6 +252,20 @@ class CorpusToolDispatcher:
         self._max_bytes = max_response_bytes
         self._include_spans = include_spans
         self._candidate_search = include_spans if candidate_search is None else candidate_search
+
+    def delivered_span_receipt(self, arguments: dict, delivered: dict[str, set[str]]) -> DispatchResult | None:
+        """A validated request fully covered by already acknowledged canonical spans."""
+        if not self._include_spans:
+            return None
+        try:
+            request = _Spans.model_validate(arguments)
+        except ValidationError:
+            return None
+        if not set(request.span_ids).issubset(delivered.get(request.chunk_id, ())):
+            return None
+        return DispatchResult(request.model_dump(mode="json"), observation_json({"ok": True, "result": {
+            "chunk_id": request.chunk_id, "already_delivered": True,
+        }}))
 
     def dispatch(self, name: str, arguments: dict, *, delivered_chunks: set[str] | None = None,
                  delivered_spans: dict[tuple[str, str, str], tuple[str, str]] | None = None,

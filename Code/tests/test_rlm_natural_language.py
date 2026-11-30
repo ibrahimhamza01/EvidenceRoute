@@ -148,7 +148,7 @@ def test_inventory_and_original_question_reach_one_forced_structured_request(cor
     assert "section_selection" in requirements["required"]
     assert requirements["properties"]["section_selection"]["enum"] == ["explicit", "risk_factors_default", "inferred"]
     assert schema["properties"]["mode"]["enum"] == [
-        "review", "generic_synthesis", "ai_infrastructure_comparison", "ambiguous", "unsupported",
+        "review", "generic_synthesis", "period_comparison", "ai_infrastructure_comparison", "ambiguous", "unsupported",
     ]
     assert "section_ids" not in requirements["properties"]["inferred_fields"]["items"]["enum"]
     assert requirements["properties"]["inferred_fields"]["items"]["enum"] == [
@@ -1277,3 +1277,24 @@ def test_fabricated_period_anchor_is_rejected(corpus):
                   question="Compare Apple's FY2024 business description with its MD&A.")
     assert result.interpretation.validation_failures[0].issues[0].code == "fabricated_period_text"
     assert result.plan is None
+
+
+@pytest.mark.parametrize(("field", "replacement"), [
+    ("companies", ["AMZN"]),
+    ("fiscal_years", [2022, 2024]),
+    ("section_ids", ["item_1"]),
+])
+def test_forbidden_operand_correction_cannot_change_explicit_comparison_scope(corpus, field, replacement):
+    scope = {
+        "companies": ["AAPL"], "fiscal_years": [2023, 2024], "section_selection": "explicit",
+        "section_ids": ["item_1a"], "topic": "Supply interruptions",
+    }
+    first = _structured(mode="period_comparison", **scope, required_operands=[_operand("AAPL", 2023, "item_1a")])
+    corrected = _structured(mode="period_comparison", **(scope | {field: replacement}))
+    result = _run(corpus, MockTransport([_interpretation(first), _interpretation(corrected)]),
+                  question="Compare Apple's 2023 and 2024 Item 1A disclosures on supply interruptions.", max_batches=0)
+    assert result.plan is None and result.research is None
+    assert [attempt.issues for attempt in result.interpretation.validation_failures] == [
+        (ValidationIssue("requirements.required_operands", "inconsistent_requirements", "operands_not_allowed"),),
+        (ValidationIssue(f"requirements.{field}", "inconsistent_requirements", "correction_changed_scope"),),
+    ]

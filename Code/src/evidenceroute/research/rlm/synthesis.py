@@ -70,11 +70,20 @@ class ConclusionDraft(Assessment):
 class DifferenceValue(StrictInput):
     finding_id: Identifier
     value: Annotated[str, Field(min_length=1, max_length=100)]
+    period: str | None = Field(default=None, min_length=1, max_length=60)
 
 
 class BoundDifference(StrictInput):
     left: DifferenceValue
     right: DifferenceValue
+
+
+def measurement_matches(value: str, excerpt: str):
+    """Find an exact measurement literal without accepting a truncated number or unit."""
+    pattern = (r"(?<![\w.,$+(−-])(?P<approx>(?:approximately|about|roughly)\s+)?"
+               + re.escape(value) + r"(?![\w]|[.,]\d|\s+(?:thousand|million|billion|trillion)\b)")
+    return (match for match in re.finditer(pattern, excerpt, re.I) if match[0].endswith(value))
+
 
 
 def difference_statement(difference: BoundDifference, available: Mapping[str, Finding]) -> str:
@@ -85,10 +94,12 @@ def difference_statement(difference: BoundDifference, available: Mapping[str, Fi
                 or not finding.evidence or any(not item.span_id for item in finding.evidence)):
             raise ValueError("invalid_difference")
         literal = operand.value
-        pattern = (r"(?<![\w.,$+(−-])(?P<approx>(?:approximately|about|roughly)\s+)?"
-                   + re.escape(literal) + r"(?![\w]|[.,]\d|\s+(?:thousand|million|billion|trillion)\b)")
-        matches = [match for excerpt in evidence_passages(finding.evidence)
-                   for match in re.finditer(pattern, excerpt, re.I) if match[0].endswith(literal)]
+        from evidenceroute.research.rlm.obligations import text_has_period
+
+        excerpts = (item.quote for item in finding.evidence) if operand.period else evidence_passages(finding.evidence)
+        matches = [match for excerpt in excerpts
+                   if operand.period is None or text_has_period(operand.period, excerpt)
+                   for match in measurement_matches(literal, excerpt)]
         if not matches:
             raise ValueError("invalid_difference")
         typed = re.fullmatch(
@@ -111,11 +122,13 @@ def difference_statement(difference: BoundDifference, available: Mapping[str, Fi
             kind, unit = "count", count[3].casefold()
             value = Decimal(count[1].replace(",", "")) * _MONEY_SCALE.get((count[2] or "").casefold(), 1)
         source = finding.evidence[0].source
-        return (kind, unit), value, (source.ticker, source.fiscal_year), any(match["approx"] for match in matches)
+        return (kind, unit), value, (source.ticker, operand.period or f"FY{source.fiscal_year}"), any(
+            match["approx"] for match in matches
+        )
 
     unit, left, first, left_approx = measurement(difference.left)
     other_unit, right, second, right_approx = measurement(difference.right)
-    if first == second or unit != other_unit:
+    if first == second or unit != other_unit or bool(difference.left.period) != bool(difference.right.period):
         raise ValueError("invalid_difference")
     kind, count_unit = unit
     amount = f"{abs(left - right):,f}"
@@ -127,10 +140,10 @@ def difference_statement(difference: BoundDifference, available: Mapping[str, Fi
     approximate = left_approx or right_approx
     if left == right:
         equality = "approximately equal" if approximate else "equal"
-        return f"The reported values for {first[0]} (FY{first[1]}) and {second[0]} (FY{second[1]}) were {equality}."
+        return f"The reported values for {first[0]} ({first[1]}) and {second[0]} ({second[1]}) were {equality}."
     prefix = "about " if approximate else ""
-    return (f"The reported value for {higher[0]} (FY{higher[1]}) was {prefix}{label} higher "
-            f"than for {lower[0]} (FY{lower[1]}).")
+    return (f"The reported value for {higher[0]} ({higher[1]}) was {prefix}{label} higher "
+            f"than for {lower[0]} ({lower[1]}).")
 
 
 def conclusion_base_statement(record: "Conclusion", available: Mapping[str, Finding]) -> str:

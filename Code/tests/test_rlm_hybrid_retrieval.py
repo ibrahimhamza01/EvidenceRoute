@@ -471,7 +471,7 @@ def test_reranked_pool_survives_selection_and_keeps_coverage_and_provenance(tmp_
         list(scoped_hits), focus, set(focus.phrases), retain_semantic=True, corpus=env, query=question,
     )
     assert [hit.chunk_id for hit in probed] == [relevant.chunk_id, direct.chunk_id]
-    assert direct_terms == {"supply interruptions"}
+    assert direct_terms == {"supply interruption"}
     slot = InformationSlot(InformationRequirement(kind="description", subject="subscription sales"), (pair,))
     recovery = focused_semantic_read(env, (slot,), (pair,), {})
     assert recovery.chunk_id == relevant.chunk_id

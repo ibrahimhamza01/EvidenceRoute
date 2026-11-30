@@ -36,7 +36,8 @@ _REPORTING_HISTORY = re.compile(
     r"\b(?:ceased|stopped|discontinued|began|started|resumed|no longer)\s+"
     r"(?:\w+\s+){0,3}(?:report|disclos|provid)\w*\b", re.I,
 )
-_YEAR = re.compile(r"\b(?:19|20)\d{2}\b")
+# Recognize bare years and FY/CY prefixes. A word boundary does not fall between "FY" and "2024".
+_YEAR = re.compile(r"(?i)(?<![A-Za-z0-9])(?:FY|CY)?\s*((?:19|20)\d{2})\b")
 _RELATIVE_PERIOD = re.compile(
     r"\b(?:past|last|previous|prior|preceding) (?:\w+ ){0,2}(?:years?|quarters?|months?)\b"
     r"|\ba year earlier\b|\byear[- ]over[- ]year\b|\byoy\b",
@@ -82,6 +83,9 @@ def unsupported_assertion(text: str, quotes: Iterable[str], filing_years: Iterab
         if not normalized or any(normalized in quote for quote in passages):
             continue
         stated_years = set(_YEAR.findall(sentence))
+        # A source year does not authorize an arbitrary different filing year.
+        if stated_years - years - source_years:
+            return True
         history = _REPORTING_HISTORY.search(normalized)
         if history and not any(history[0] in quote and stated_years <= set(_YEAR.findall(quote))
                                for quote in passages):
@@ -298,7 +302,13 @@ class ScopedCaptureFindings(CaptureFindings):
     )
 
 
+EmptyCaptureReason = Literal["nonresponsive", "missing_context", "unresolved", "repeated_evidence"]
+
+
 class PlannedCaptureFindings(ScopedCaptureFindings):
+    empty_reason: EmptyCaptureReason | None = Field(
+        default=None, description="For an empty submission, record why the delivered evidence did not yield a finding.",
+    )
     sufficiency: Literal["sufficient", "needs_evidence"] = Field(
         description="Use sufficient only when retained and submitted findings answer the assigned parts. "
                     "Source representation alone is insufficient. Use needs_evidence for unresolved semantic gaps.",
@@ -307,11 +317,10 @@ class PlannedCaptureFindings(ScopedCaptureFindings):
 
 class ComparativeCaptureFindings(CaptureFindings):
     findings: list[SpanFindingDraft] = Field(max_length=MAX_FINDINGS_PER_SUBMISSION, description=(
-        "Record an atomic observation supported by acknowledged text from one fiscal year and filing section. "
-        "A supported infrastructure dependency, disruption or constraint is eligible with an unresolved AI link "
-        "or missing comparison year. Record uncertainty separately from the claim. Leave AI relevance, "
-        "cross-year relationships and novelty to comparison. Use an empty list when no meaningful scoped "
-        "observation is supported by the acknowledged text."
+        "Record an atomic observation supported by acknowledged text from one source and section. "
+        "Retain relevant partial observations and counterevidence with their qualifications. "
+        "Leave cross-source conclusions to the comparative assessment. "
+        "Use an empty list when the excerpts support no meaningful scoped observation."
     ))
 
 

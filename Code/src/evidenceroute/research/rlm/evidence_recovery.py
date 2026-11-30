@@ -7,7 +7,7 @@ import re
 from collections.abc import Callable
 from typing import Literal
 
-from evidenceroute.research.rlm.adaptive_scope import QuestionFocus, complementary_terms
+from evidenceroute.research.rlm.adaptive_scope import QuestionFocus, complementary_terms, normalize_scope_phrase
 from evidenceroute.research.rlm.coverage import SectionTarget
 from evidenceroute.research.rlm.discovery import Candidate
 from evidenceroute.research.rlm.environment import CorpusEnvironment
@@ -87,7 +87,7 @@ def information_read(
     corpus: CorpusEnvironment, slots: tuple[InformationSlot, ...], partitions: tuple[SectionTarget, ...],
     candidates: dict[SectionTarget, tuple[Candidate, ...]], seen: dict[str, set[str]],
     *, delivered_text: set[tuple[str, str, str]] | None = None,
-    attempted: set[tuple[str, str]] | None = None,
+    attempted: set[tuple[str, str]] | None = None, prioritize_requirements: bool = False,
 ) -> RecoveryRead | None:
     """Rank exact excerpts per requirement, keeping adjacent spans for antecedents and units."""
     best = None
@@ -120,7 +120,11 @@ def information_read(
                     text = chunk.text[first[0]:last[1]]
                     ranks = [slot.rank(text, chunk.fiscal_year) for slot in requirements]
                     direct = [rank for rank in ranks if rank[0]]
-                    if not direct:
+                    semantic = [match for match in hit.queries
+                                if match.method == "semantic"
+                                and any(match.query == requirement_query(slot.requirement) for slot in requirements)
+                                and set(locators) <= set(match.span_ids)]
+                    if not (direct or semantic):
                         continue
                     primary = chunk.text[start:end].lstrip()
                     needs_context = primary[:1] in "([\"“" or bool(
@@ -128,12 +132,41 @@ def information_read(
                     )
                     # One strong requirement match outranks a passage that only touches several loosely.
                     # Keep the adjacent span when the selected sentence depends on it for its antecedent.
-                    priority = (max(direct), len(direct), int(needs_context and len(locators) > 1),
+                    priority = (bool(direct), max(direct or ranks), bool(semantic), len(direct),
+                                int(needs_context and len(locators) > 1),
                                 -int(needs_context and len(locators) == 1), -len(locators))
-                    if getattr(corpus, "passage_scorer", None) is not None:
-                        priority = (*_relevance(hit), *priority)
+                    relevance = _relevance(hit) if getattr(corpus, "passage_scorer", None) is not None else ()
+                    if prioritize_requirements:
+                        priority = (len(direct), *priority, *relevance)
+                    else:
+                        priority = (*relevance, *priority)
                     if best is None or priority > best[0]:
                         best = priority, RecoveryRead(pair, "missing_information", chunk.chunk_id, locators)
+        if best is None:
+            unread = _unread_requirement_read(corpus, pair, requirements, seen, attempted)
+            if unread is not None:
+                best = (1,), unread
+    return best[1] if best else None
+
+
+def _unread_requirement_read(corpus, pair, slots, seen, attempted):
+    """When ranked candidates miss a requirement, score unread chunks in that section."""
+    from evidenceroute.research.rlm.environment import MAX_CHUNK_ROWS
+    from evidenceroute.research.rlm.spans import passage_spans
+
+    page = corpus.read_chunks(pair.document_id, pair.section_id, offset=0, limit=MAX_CHUNK_ROWS)
+    best = None
+    for chunk in page.items:
+        if chunk.chunk_id in seen or any(chunk_id == chunk.chunk_id for chunk_id, _ in attempted):
+            continue
+        spans = list(passage_spans(chunk.text))
+        if not spans:
+            continue
+        rank = max(slot.rank(chunk.text, chunk.fiscal_year) for slot in slots)
+        if rank <= (0, 0, 0, 0):
+            continue
+        if best is None or rank > best[0]:
+            best = rank, RecoveryRead(pair, "missing_information", chunk.chunk_id, (spans[0],))
     return best[1] if best else None
 
 
@@ -246,17 +279,16 @@ def choose_recovery(
         choices = []
         for pair in pairs:
             # A filing can be represented while a ranked complementary cue is still uncovered.
-            expected = set(focus.get(pair, ()))
+            expected = set(map(normalize_scope_phrase, focus.get(pair, ())))
             if supported and pair not in optional:
                 continue
             remaining = complementary_terms(expected or set(question_focus.phrases), covered)
             if supported and not remaining:
                 continue
             for hit in candidates.get(pair, ()):
-                if hit.chunk_id in attempted_chunks:
-                    continue
                 semantic_hit = bool(getattr(hit, "semantic", False))
-                spans = tuple(span for span in hit.matching_span_ids
+                query_windows = tuple(span for match in hit.queries for span in match.span_ids)
+                spans = tuple(span for span in dict.fromkeys((*hit.matching_span_ids, *query_windows))
                               if span not in direct_spans.get(hit.chunk_id, ())
                               and (hit.chunk_id, span) not in attempted_spans)
                 if not spans:
