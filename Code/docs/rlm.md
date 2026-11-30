@@ -1945,3 +1945,33 @@ without a valid assessment, or when the exact passages required for support cann
 Numeric differences currently handle two compatible literal values from different issuers or filing
 years. Currency amounts, rates and explicitly labeled counts are supported. Arbitrary table
 arithmetic and unit conversion still require additional evidence or a different calculation.
+
+### Hybrid discovery checkpoint validation after 2063756
+
+The three experiment reports under `.rlm-runs/reliability-2063756-20261130-001349/`
+were written before checkpoint creation failed with
+`Checkpoint discovery cache has an invalid candidate inventory.`
+The validator bounded the entire shortlist by `matched_chunks`, the number of chunks
+matched by the lexical scan. Hybrid discovery can add candidates without a lexical phrase
+match. For example, q029-v2 retained 15 candidates in a section with 2 lexical matches.
+
+For a checkpoint recorded in hybrid mode, the lexical match count now bounds only the
+non-semantic candidates. The total shortlist is still bounded by the canonical section
+inventory and the configured per-section candidate cap. The validator still checks unique
+chunk IDs, canonical chunk membership, exact span IDs, and the original discovery scope
+and policy. Lexical checkpoints and older checkpoints without retrieval metadata keep the
+original lexical bound. Checkpoint schema and retrieval behavior are unchanged.
+
+Offline replay reconstructed the checkpoint payloads from q029-v2, q042, and q045-v2
+and successfully validated, saved, and reloaded each one against the local corpus. A
+synthetic regression also discovers a phrase-free semantic candidate, saves and reloads
+the checkpoint, and resumes from the cached shortlist to produce a cited answer. It
+covers lexical compatibility and rejects duplicate candidates, invalid spans,
+out-of-scope chunks, and an exceeded candidate cap. The replay used saved reports
+and the regression used scripted decisions. Both ran without provider calls.
+
+```sh
+HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 PYTHONPATH=Code/src \
+  python -m pytest Code/tests/test_rlm_checkpoint.py Code/tests/test_rlm_discovery.py \
+  Code/tests/test_rlm_hybrid_retrieval.py -q
+```

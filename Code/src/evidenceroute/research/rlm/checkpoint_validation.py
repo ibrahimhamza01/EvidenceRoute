@@ -561,14 +561,17 @@ def validate_checkpoint(checkpoint: ResearchCheckpoint, corpus: CorpusEnvironmen
                  and not scan.unvisited_targets and scan.years == tuple(sorted(set(plan.intent.fiscal_years)))
                  and tuple(row.pair for row in scan.sections) == plan.resolved_targets,
                  "Checkpoint discovery cache differs from its original scope or policy.")
+        hybrid = checkpoint.retrieval is not None and checkpoint.retrieval.mode == "hybrid"
         for row in scan.sections:
             pair = row.pair
             metadata = corpus.get_section(pair.document_id, pair.section_id, limit=1).metadata
+            # Hybrid discovery adds candidates outside the lexical match inventory.
+            lexical_candidates = sum(not hit.semantic for hit in row.candidates) if hybrid else len(row.candidates)
             _require(row.ticker == metadata.ticker and row.fiscal_year == metadata.fiscal_year
                      and row.inventory_chunks == row.scanned_chunks == metadata.chunk_count
                      and len({hit.chunk_id for hit in row.candidates}) == len(row.candidates)
-                     <= min(row.matched_chunks, scan.discovery.max_candidates_per_section)
-                     and row.matched_chunks <= row.inventory_chunks,
+                     <= min(row.inventory_chunks, scan.discovery.max_candidates_per_section)
+                     and lexical_candidates <= row.matched_chunks <= row.inventory_chunks,
                      "Checkpoint discovery cache has an invalid candidate inventory.")
             for hit in row.candidates:
                 try:

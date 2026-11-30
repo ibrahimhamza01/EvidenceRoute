@@ -1,20 +1,27 @@
 """Hybrid retrieval stays on the shared retriever and still admits phrase-free evidence."""
 
 import csv
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from evidenceroute.ingestion.processor import chunk_sections, write_parquet
 from evidenceroute.research.rlm import CorpusEnvironment
-from evidenceroute.research.rlm.checkpoint import CheckpointError, RetrievalCheckpoint, _require_same_retrieval
+from evidenceroute.research.rlm.checkpoint import (
+    CheckpointError, RetrievalCheckpoint, _require_same_retrieval,
+    continue_research, create_checkpoint, load_checkpoint, save_checkpoint,
+)
+from evidenceroute.research.rlm.controller import ScriptedModelClient
+from evidenceroute.research.rlm.corpus_research import CorpusLimits, execute_corpus_research
 from evidenceroute.research.rlm.coverage import SectionTarget
 from evidenceroute.research.rlm.discovery import DiscoverySpec, discover_research_plan
 from evidenceroute.research.rlm.evidence_recovery import focused_semantic_read
 from evidenceroute.research.rlm.obligations import InformationSlot
 from evidenceroute.research.rlm.planning import (
-    CompanyPartition, InformationRequirement, ResearchIntent, ResearchPlan,
+    CompanyPartition, InformationRequirement, ResearchIntent, ResearchPlan, resolve_research_plan,
 )
+from evidenceroute.research.rlm.recursive import RecursiveResearch
 from evidenceroute.research.rlm.retrieval_runtime import (
     RetrievalConfiguration, RetrievalConfigurationError, RetrievalOperationLimit,
     RetrievedHit, fair_order,
@@ -150,6 +157,112 @@ def test_semantic_candidate_reaches_span_delivery_without_the_query_phrase(tmp_p
         call is None or call.document_ids is None or set(call.document_ids) <= {semantic.document_id}
         for call in retriever.filters
     )
+
+
+def test_hybrid_checkpoint_round_trip_resumes_with_phrase_free_candidates(tmp_path):
+    manifest, directory, _, chunks = _snapshot(tmp_path)
+    semantic = next(chunk for chunk in chunks if "analytics platform" in chunk.text)
+    lexical = next(chunk for chunk in chunks if "supply interruptions" in chunk.text)
+    retriever = _ScriptedHybrid([
+        FusedHit(semantic, 0.4, ranks={"dense": 1}),
+        FusedHit(lexical, 0.2, ranks={"bm25": 1}),
+    ])
+    corpus = CorpusEnvironment(
+        manifest_path=manifest, processed_dir=directory,
+        retrieval=RetrievalConfiguration(mode="hybrid"), retriever=retriever,
+    )
+    intent = ResearchIntent(
+        question="How did the platform affect subscription sales?",
+        company_selection="explicit", companies=(semantic.ticker,), fiscal_years=(semantic.fiscal_year,),
+        section_ids=(semantic.section_id,), objective="review", topic="Subscription sales",
+        comprehensive=False, inferred_fields=(),
+        information_requirements=(InformationRequirement(kind="description", subject="subscription sales"),),
+    )
+    plan = resolve_research_plan(intent, corpus)
+    spec = DiscoverySpec(topic=intent.topic, phrases=("supply interruptions",), max_candidates_per_section=2)
+    limits = CorpusLimits(max_batches=1, max_provider_attempts=8, max_reported_tokens=40_000,
+                          max_corpus_attempts=6, max_delegations=1, max_partitions=1, deadline_seconds=30.0)
+
+    def unused_model(_):
+        pytest.fail("Discovery-only execution should not call a model.")
+
+    initial = execute_corpus_research(
+        plan, RecursiveResearch(corpus, unused_model), limits=limits.model_copy(update={"max_batches": 0}),
+        discovery=spec,
+    )
+    checkpoint = create_checkpoint(corpus, initial)
+    scan = checkpoint.discovery_cache
+    assert scan is not None and checkpoint.retrieval.mode == "hybrid"
+    row, = scan.sections
+    assert len(row.candidates) == 2 and row.matched_chunks == 1
+    hit, = (candidate for candidate in row.candidates if candidate.semantic)
+    assert hit.chunk_id == semantic.chunk_id and not hit.terms and hit.matching_span_ids
+    assert spec.phrases[0] not in semantic.text.casefold()
+
+    path = tmp_path / "hybrid-checkpoint.json"
+    save_checkpoint(path, checkpoint)
+    loaded = load_checkpoint(path, corpus)
+    assert loaded == checkpoint
+
+    # A legacy or lexical cache still cannot exceed the lexical inventory.
+    for retrieval in (None, RetrievalCheckpoint(mode="lexical")):
+        save_checkpoint(path, loaded.model_copy(update={"retrieval": retrieval}))
+        with pytest.raises(CheckpointError, match="invalid candidate inventory"):
+            load_checkpoint(path, corpus)
+
+    lexical_corpus = CorpusEnvironment(manifest_path=manifest, processed_dir=directory)
+    lexical_result = execute_corpus_research(
+        plan, RecursiveResearch(lexical_corpus, unused_model), limits=initial.limits, discovery=spec,
+    )
+    lexical_checkpoint = create_checkpoint(lexical_corpus, lexical_result)
+    lexical_row, = lexical_checkpoint.discovery_cache.sections
+    assert len(lexical_row.candidates) == lexical_row.matched_chunks == 1
+    save_checkpoint(path, lexical_checkpoint)
+    assert load_checkpoint(path, lexical_corpus) == lexical_checkpoint
+
+    smaller_budget = spec.model_copy(update={"max_candidates_per_section": 1})
+    save_checkpoint(path, loaded.model_copy(update={
+        "discovery": smaller_budget, "discovery_cache": replace(scan, discovery=smaller_budget),
+    }))
+    with pytest.raises(CheckpointError, match="invalid candidate inventory"):
+        load_checkpoint(path, corpus)
+
+    bad_rows = (
+        (replace(row, candidates=(hit, hit)), "invalid candidate inventory"),
+        (replace(row, matched_chunks=0), "invalid candidate inventory"),
+        (replace(row, candidates=(replace(hit, matching_span_ids=("0:1",)),)), "outside its canonical section"),
+        (replace(row, candidates=(replace(hit, chunk_id=next(
+            chunk.chunk_id for chunk in chunks if chunk.document_id != semantic.document_id
+        )),)), "outside its canonical section"),
+    )
+    for changed, error in bad_rows:
+        save_checkpoint(path, loaded.model_copy(update={"discovery_cache": replace(scan, sections=(changed,))}))
+        with pytest.raises(CheckpointError, match=error):
+            load_checkpoint(path, corpus)
+
+    claim = semantic.text.strip()
+    span = next(span for span, (first, last) in passage_spans(semantic.text).items()
+                if semantic.text[first:last] == claim)
+    finding = {"claim": claim, "analysis_status": "analyzed",
+               "evidence": [{"chunk_id": hit.chunk_id, "span_id": span}],
+               "requirement_assessments": [{"requirement_id": "r1", "entailment": "supports",
+                                            "rationale": "The passage states the platform's effect on sales."}]}
+
+    def resume_model(invocation):
+        if invocation.depth:
+            return ScriptedModelClient([{"type": "tool", "name": "submit_findings",
+                                         "arguments": {"findings": [finding], "sufficiency": "sufficient"}}])
+        return ScriptedModelClient([{"type": "tool", "name": "synthesize_research", "arguments": {
+            "conclusions": [{"statement": claim, "disposition": "answered", "refs": ["d1"]}],
+        }}])
+
+    resumed = continue_research(loaded, RecursiveResearch(corpus, resume_model), limits=limits)
+    assert len(resumed.runs) == 2 and resumed.discovery_cache == scan
+    assert resumed.current_usage.lexical_chunks_scanned == 0
+    assert resumed.publication.answer_disposition == "answered"
+    assert {ref.chunk_id for ref in resumed.publication.answer_citations} == {semantic.chunk_id}
+    save_checkpoint(path, resumed)
+    assert load_checkpoint(path, corpus) == resumed
 
 
 def test_hybrid_failure_is_not_replaced_with_lexical_search(tmp_path, monkeypatch):
