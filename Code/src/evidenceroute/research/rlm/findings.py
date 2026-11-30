@@ -73,6 +73,7 @@ def findings_from_payload(
     payload: ModelPayload, allowed: dict[str, Chunk], *,
     aliases: dict[str, str] | None = None,
     rejected_results: dict[str, set[float]] | None = None,
+    require_all_evidence: bool = False,
 ) -> tuple[list[Finding], list[str]]:
     """Accept claims whose evidence was delivered. Invalid references are reported, not silently dropped."""
 
@@ -129,6 +130,9 @@ def findings_from_payload(
                 problems.append(f"Omitted a finding whose evidence was not delivered: {claim[:160]}")
             continue
         if invalid:
+            if require_all_evidence:
+                problems.append("Omitted a summary citing unavailable evidence IDs: " + ", ".join(invalid))
+                continue
             note = "Some cited evidence was not in the delivered passages."
             uncertainty = f"{uncertainty} {note}".strip() if uncertainty else note
             problems.append("Qualified a finding after removing unavailable evidence ids: " + ", ".join(invalid))

@@ -6,6 +6,7 @@ corpus, the manifest, or a vector index.
 
 from __future__ import annotations
 
+from collections import defaultdict
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -47,6 +48,9 @@ class CorpusView:
         self._by_document = by_document
         self._chunks = stored.chunks
         self._by_chunk = {chunk.chunk_id: chunk for chunk in self._chunks}
+        self._chunks_by_document: dict[str, list[Chunk]] = defaultdict(list)
+        for chunk in self._chunks:
+            self._chunks_by_document[chunk.document_id].append(chunk)
         self._by_position = {
             (chunk.document_id, chunk.section_id, chunk.chunk_index): chunk for chunk in self._chunks
         }
@@ -130,6 +134,26 @@ class CorpusView:
 
     def get_chunk(self, chunk_id: str) -> Chunk | None:
         return self._by_chunk.get(chunk_id)
+
+    def exact_line(self, query: str, document_id: str, section_ids: Sequence[str]) -> tuple[Chunk, bool] | None:
+        """Find an unambiguous heading or row label, and indicate whether it is a table row."""
+
+        key = " ".join(query.split()).casefold()
+        if not key:
+            return None
+        sections = {section_id.lower() for section_id in section_ids}
+        hit = None
+        for chunk in self._chunks_by_document.get(document_id, ()):
+            if sections and chunk.section_id.lower() not in sections:
+                continue
+            for line in chunk.text.splitlines():
+                label, separator, cells = line.partition("|")
+                if " ".join(label.split()).casefold() != key:
+                    continue
+                if hit is not None:
+                    return None
+                hit = (chunk, bool(separator and cells.strip(" |\t")))
+        return hit
 
     def neighbor(self, chunk: Chunk, direction: str) -> Chunk | None:
         """Read one immediate neighbor inside the same filing section."""

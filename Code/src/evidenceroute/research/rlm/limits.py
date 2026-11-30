@@ -62,6 +62,7 @@ class Budget:
         self.reserved_output_tokens = 0
         self.token_overrun = False
         self.errors: list[str] = []
+        self.final_input_tokens = FINAL_INPUT_RESERVE
 
     def _check_clock_and_tokens(self) -> None:
         if self.clock() >= self.deadline:
@@ -77,12 +78,21 @@ class Budget:
         return self._leaves_final_reserve(self.input_tokens + self.output_tokens)
 
     def _leaves_final_reserve(self, projected_tokens: int) -> bool:
-        final_attempts = 1 + int(self.limits.max_retries > 0)
-        cushion = final_attempts * (self.limits.max_output_tokens + FINAL_INPUT_RESERVE)
+        final_attempts = self._final_attempts()
         return (
             self.provider_attempts + 1 + final_attempts <= self.limits.max_provider_attempts
-            and projected_tokens + cushion <= self.limits.max_tokens
+            and projected_tokens + self._final_tokens() <= self.limits.max_tokens
         )
+
+    def _final_attempts(self) -> int:
+        return 1 + int(self.limits.max_retries > 0)
+
+    def _final_tokens(self) -> int:
+        return self._final_attempts() * (self.limits.max_output_tokens + max(FINAL_INPUT_RESERVE, self.final_input_tokens))
+
+    def input_tokens_available(self, *, reserve_final: bool = False) -> int:
+        remaining = self.limits.max_tokens - self.input_tokens - self.output_tokens - self.limits.max_output_tokens
+        return remaining - self._final_tokens() if reserve_final else remaining
 
     def begin_provider_attempt(
         self,

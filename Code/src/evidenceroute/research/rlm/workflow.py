@@ -13,6 +13,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from hashlib import sha256
 from time import perf_counter
+from typing import TypeVar
 
 from evidenceroute.research.citations import CITATION_PATTERN, extract_citation_ids
 from evidenceroute.research.rlm.corpus import CorpusView
@@ -30,7 +31,7 @@ from evidenceroute.research.rlm.findings import (
 from evidenceroute.research.rlm.limits import Budget, BudgetExceeded, ResourceLimits
 from evidenceroute.research.rlm.partition import partition_filings
 from evidenceroute.research.rlm.prompts import investigate_prompt, plan_prompt, synthesize_prompt
-from evidenceroute.research.rlm.provider import JsonClient, Transport
+from evidenceroute.research.rlm.provider import JsonClient, Transport, estimate_input_tokens
 from evidenceroute.research.rlm.report import write_json, write_jsonl
 from evidenceroute.research.rlm.scope import ResolvedScope, _named_tickers, resolve_scope
 from evidenceroute.retrieval.hybrid import reciprocal_rank_fusion
@@ -38,10 +39,14 @@ from evidenceroute.schemas import Chunk, Filing, ResearchResponse
 
 _FALLBACK = "The research did not produce cited findings for this question."
 _GROUPED_ALIASES = re.compile(r"\[[ \t]*(E[0-9]+(?:[ \t]*,[ \t]*E[0-9]+)*)[ \t]*\]")
+_NUMBER_LITERAL = re.compile(r"\d+(?:,\d{3})*(?:\.\d+)?")
+_TABLE_SEPARATOR = re.compile(r"\|(?:\s*:?-+:?\s*\|)+")
+_HEADING = re.compile(r"^(#{1,6})\s+")
 _JSON_SUFFIX = re.compile(
     r'^\s*(?:```json[ \t]*\n)?[ \t]*\{\s*"(?:findings|answer|calculations|unresolved|follow_ups)"\s*:',
     re.MULTILINE,
 )
+_T = TypeVar("_T")
 
 
 @dataclass
@@ -55,11 +60,11 @@ class Task:
     reread_ids: tuple[str, ...] = ()
     adjacent: str | None = None
     section_ids: tuple[str, ...] = ()
+    prior_findings: tuple[Finding, ...] = ()
 
     def signature(self) -> tuple:
         return (
-            " ".join(self.objective.lower().split()),
-            self.document_ids,
+            tuple(sorted(self.document_ids)),
             tuple(query.lower() for query in self.queries),
             self.reread_ids,
             self.adjacent,
@@ -93,6 +98,7 @@ class RunState:
     retrieved: set[str] = field(default_factory=set)
     delivered: set[str] = field(default_factory=set)
     stopped_reason: str | None = None
+    corpus_limited: bool = False
     not_reached: list[str] = field(default_factory=list)
     removed_components: list[str] = field(default_factory=list)
     rejected_results: dict[str, set[float]] = field(default_factory=dict)
@@ -156,6 +162,8 @@ def run_research(
     final_text = None
     if state.stopped_reason is None:
         final_text = _aggregate(question, client, budget, state, limits, scope)
+    if state.corpus_limited and state.stopped_reason is None:
+        state.stopped_reason = "corpus_operation_limit"
     response = _publish(question, state, scope, final_text, budget)
     report = _report(
         question, question_id, model_name, retrieval_mode, limits, budget, state, scope,
@@ -166,7 +174,7 @@ def run_research(
 
 
 def _plan(question, corpus, client, budget, state, limits) -> ResolvedScope:
-    system, user = plan_prompt(question, corpus.catalog())
+    system, user = plan_prompt(question, corpus.catalog(), max_queries=limits.max_queries)
     data = _complete(client, budget, state, stage="plan", task_id=None, system=system, user=user, limits=limits)
     if data is None and state.stopped_reason is None:
         state.unresolved.append("The planning call did not return a plan. Scope was taken from the question.")
@@ -177,41 +185,36 @@ def _plan(question, corpus, client, budget, state, limits) -> ResolvedScope:
 
 def _investigate(question, corpus, client, budget, state, limits, scope, partitions) -> None:
     queries = scope.queries or (question.strip(),)
-    wave = [
-        Task(
-            task_id=partition.partition_id,
-            objective="Find the disclosures in your assigned filings that answer your portion of the question.",
-            document_ids=partition.document_ids,
-            queries=queries,
-            depth=1,
-            parent_id=None,
-            section_ids=scope.section_ids,
-        )
-        for partition in partitions
-    ]
+    width = limits.passages_per_call
+    batches = []
+    for partition in partitions:
+        tasks = []
+        for start in range(0, len(partition.document_ids), width):
+            task_id = partition.partition_id if not start else f"{partition.partition_id}-b{start // width + 1}"
+            tasks.append(Task(
+                task_id=task_id,
+                objective="Find the disclosures in your assigned filings that answer your portion of the question.",
+                document_ids=partition.document_ids[start:start + width],
+                queries=queries,
+                depth=1,
+                parent_id=None,
+                section_ids=scope.section_ids,
+            ))
+        batches.append(tasks)
+    wave = _interleave(batches)
     seen: set[tuple] = set()
     while wave and state.stopped_reason is None:
-        if wave[0].depth > 1 and not budget.final_reserve_available():
-            state.unresolved.append("Skipped follow-ups to reserve the final synthesis.")
-            for task in wave:
-                state.tasks.append(task.record("skipped_budget"))
-            break
-        next_wave: list[Task] = []
+        next_wave = []
         for task in wave:
             if state.stopped_reason is not None:
                 state.tasks.append(task.record("skipped_budget"))
                 continue
-            children = _run_task(task, question, corpus, client, budget, state, limits, scope, seen)
-            if children:
-                next_wave.append(children[0])
-                for child in children[1:]:
-                    duplicate = child.signature() == children[0].signature() or child.signature() in seen
-                    state.tasks.append(child.record("skipped_duplicate" if duplicate else "skipped_priority"))
+            next_wave.append(_run_task(task, question, corpus, client, budget, state, limits, scope, seen))
+        wave = _interleave(next_wave)
         if state.stopped_reason is not None:
-            for task in next_wave:
+            for task in wave:
                 state.tasks.append(task.record("skipped_budget"))
             break
-        wave = next_wave
 
 
 def _run_task(task, question, corpus, client, budget, state, limits, scope, seen) -> list[Task]:
@@ -219,24 +222,29 @@ def _run_task(task, question, corpus, client, budget, state, limits, scope, seen
     if signature in seen:
         state.tasks.append(task.record("skipped_duplicate"))
         return []
-    seen.add(signature)
     if task.depth > limits.max_depth:
         state.unresolved.append(f"Skipped {task.task_id} because max_depth is {limits.max_depth}.")
         state.tasks.append(task.record("skipped_depth"))
         return []
+    optional = task.depth > 1
+    if optional:
+        budget.final_input_tokens = _final_prompt_tokens(question, state, scope, dedupe(state.findings))
+        if not budget.final_reserve_available():
+            state.unresolved.append("Skipped follow-ups to reserve the final synthesis.")
+            state.tasks.append(task.record("skipped_budget"))
+            return []
+    seen.add(signature)
     try:
         evidence = _collect_evidence(task, corpus, budget, state, limits)
-        if not evidence and task.depth == 1 and task.section_ids and not scope.explicit_section_ids:
+        if not evidence and not state.corpus_limited and task.depth == 1 and task.section_ids and not scope.explicit_section_ids:
             task = replace(task, section_ids=())
             evidence = _collect_evidence(task, corpus, budget, state, limits)
     except BudgetExceeded as exc:
         _stop(state, task, exc.code)
         return []
     if not evidence:
-        state.tasks.append(task.record("no_evidence"))
+        state.tasks.append(task.record("skipped_budget" if state.corpus_limited else "no_evidence"))
         return []
-    allowed = {chunk.chunk_id: chunk for chunk in evidence}
-    aliases = evidence_aliases(allowed)
     if scope.explicit_section_ids:
         guidance = "User-restricted sections: " + ", ".join(task.section_ids) + ". Keep follow-ups inside them."
     elif task.section_ids:
@@ -247,20 +255,27 @@ def _run_task(task, question, corpus, client, budget, state, limits, scope, seen
         )
     else:
         guidance = "Search scope: all indexed sections of the assigned filings."
-    system, user = investigate_prompt(
-        question,
-        task_id=task.task_id,
-        objective=task.objective,
-        criteria=scope.criteria,
-        queries=task.queries,
-        authorized=_authorized(corpus, task.document_ids),
-        section_guidance=guidance,
-        passages=evidence,
-        aliases=aliases,
-    )
+    prior = list(task.prior_findings)
+    authorized = _authorized(corpus, task.document_ids)
+    while True:
+        allowed = {chunk.chunk_id: chunk for chunk in evidence}
+        aliases = evidence_aliases(allowed)
+        system, user = investigate_prompt(
+            question, task_id=task.task_id, objective=task.objective, criteria=scope.criteria,
+            queries=task.queries, authorized=authorized, section_guidance=guidance,
+            passages=evidence, aliases=aliases, prior_findings=prior,
+        )
+        if estimate_input_tokens(system, user) <= budget.input_tokens_available(reserve_final=optional):
+            break
+        if prior:
+            prior.pop(0)
+        elif len(evidence) > 1:
+            evidence.pop()
+        else:
+            break
     data = _complete(
         client, budget, state, stage="investigate", task_id=task.task_id,
-        system=system, user=user, limits=limits, reserve_final=task.depth > 1, aliases=aliases,
+        system=system, user=user, limits=limits, reserve_final=optional, aliases=aliases,
     )
     if state.stopped_reason is not None:
         state.tasks.append(task.record("skipped_budget"))
@@ -282,12 +297,14 @@ def _run_task(task, question, corpus, client, budget, state, limits, scope, seen
     _note_problems(state, problems)
     state.findings.extend(accepted)
     state.tasks.append(task.record("completed", [chunk.chunk_id for chunk in evidence]))
-    return _children(task, payload.follow_ups, allowed, aliases, corpus, state, limits, scope.explicit_section_ids)
+    accumulated = dedupe([*task.prior_findings, *accepted])
+    return _children(task, payload.follow_ups, allowed, aliases, corpus, state, limits,
+                     scope.explicit_section_ids, accumulated)
 
 
 def _children(parent: Task, follow_ups: list, evidence: dict[str, Chunk], aliases: dict[str, str],
               corpus: CorpusView, state: RunState, limits: ResourceLimits,
-              explicit_sections: tuple[str, ...]) -> list[Task]:
+              explicit_sections: tuple[str, ...], accumulated: list[Finding]) -> list[Task]:
     inventory = [filing for document_id in parent.document_ids if (filing := corpus.filing(document_id))]
     companies = dict(corpus.companies())
 
@@ -379,6 +396,12 @@ def _children(parent: Task, follow_ups: list, evidence: dict[str, Chunk], aliase
             reread_ids=tuple(reread[:limits.passages_per_call]),
             adjacent=adjacent,
             section_ids=child_sections,
+            prior_findings=tuple(
+                finding for finding in accumulated
+                if all(chunk.document_id in document_ids
+                       and (not explicit_sections or chunk.section_id.lower() in child_sections)
+                       for chunk in finding.evidence)
+            ),
         )
         if child.signature() == parent.signature():
             state.tasks.append(child.record("skipped_duplicate"))
@@ -450,9 +473,9 @@ def _record_unreached(task: Task, state: RunState) -> None:
             state.not_reached.append(document_id)
 
 
-def _interleave(groups: list[list[Chunk]]) -> list[Chunk]:
+def _interleave(groups: list[list[_T]]) -> list[_T]:
     indexes = [0] * len(groups)
-    merged: list[Chunk] = []
+    merged: list[_T] = []
     while True:
         progressed = False
         for index, group in enumerate(groups):
@@ -465,10 +488,12 @@ def _interleave(groups: list[list[Chunk]]) -> list[Chunk]:
 
 
 def _collect_evidence(task: Task, corpus: CorpusView, budget: Budget, state: RunState, limits: ResourceLimits) -> list[Chunk]:
-    """Keep each filing's primary hit and promote passages supported across searches."""
+    """Interleave scoped label matches, primary hits and cross-query-ranked passages."""
 
     by_filing = {document_id: {} for document_id in task.document_ids}
     rereads: dict[str, list[Chunk]] = defaultdict(list)
+    exact_matches: dict[str, list[Chunk]] = defaultdict(list)
+    exact_context: dict[str, list[Chunk]] = defaultdict(list)
     allowed_sections = {section_id.lower() for section_id in task.section_ids}
     try:
         if task.reread_ids:
@@ -498,7 +523,7 @@ def _collect_evidence(task: Task, corpus: CorpusView, budget: Budget, state: Run
                 key = (query, (document_id,), task.section_ids, limits.passages_per_call)
                 if key in state.cache:
                     budget.cache_hits += 1
-                    hits = state.cache[key]
+                    hits, exact = state.cache[key]
                     cache_hit = True
                 else:
                     budget.begin_corpus_operation()
@@ -507,9 +532,19 @@ def _collect_evidence(task: Task, corpus: CorpusView, budget: Budget, state: Run
                         if hit.chunk.document_id == document_id
                         and (not allowed_sections or hit.chunk.section_id.lower() in allowed_sections)
                     ]
-                    state.cache[key] = hits
+                    exact = corpus.exact_line(query, document_id, task.section_ids)
+                    state.cache[key] = hits, exact
                     cache_hit = False
                 state.searched.add(document_id)
+                context = None
+                if exact is not None:
+                    match, table_row = exact
+                    exact_matches[document_id].append(match)
+                    state.retrieved.add(document_id)
+                    if table_row:
+                        context = corpus.neighbor(match, "before")
+                        if context is not None:
+                            exact_context[document_id].append(context)
                 state.trace.append({
                     "event": "retrieval",
                     "task_id": task.task_id,
@@ -518,13 +553,17 @@ def _collect_evidence(task: Task, corpus: CorpusView, budget: Budget, state: Run
                     "section_ids": list(task.section_ids),
                     "cache_hit": cache_hit,
                     "hit_ids": [hit.chunk.chunk_id for hit in hits],
+                    "exact_hit_id": exact[0].chunk_id if exact else None,
+                    "exact_context_id": context.chunk_id if context else None,
                 })
                 for hit in hits:
                     state.retrieved.add(hit.chunk.document_id)
                 by_filing[document_id][query.casefold()] = hits
-    except BudgetExceeded:
+    except BudgetExceeded as exc:
         _record_unreached(task, state)
-        raise
+        if exc.code != "corpus_operation_limit":
+            raise
+        state.corpus_limited = True
 
     filing_lists = []
     for document_id in task.document_ids:
@@ -536,7 +575,7 @@ def _collect_evidence(task: Task, corpus: CorpusView, budget: Budget, state: Run
         else:
             ranked = [hit.chunk for hit in primary]
         # Deduplicate before interleaving so repeated hits cannot skew filing balance.
-        priority = rereads[document_id] + primary_chunk + ranked
+        priority = rereads[document_id] + exact_matches[document_id] + exact_context[document_id] + primary_chunk + ranked
         filing_lists.append(list({chunk.chunk_id: chunk for chunk in priority}.values()))
     ordered: list[Chunk] = []
     seen: set[str] = set()
@@ -564,17 +603,19 @@ def _aggregate(question, client, budget, state, limits, scope):
     working = [finding for finding in originals if finding.calculation is None]
     if len(working) > limits.aggregate_threshold:
         consolidated = []
-        for index, piece in enumerate(_pieces(working, limits.aggregate_threshold)):
+        pieces = _pieces(working, limits.aggregate_threshold)
+        for index, piece in enumerate(pieces):
             if state.stopped_reason is not None:
                 return None
             companies = {chunk.ticker for finding in piece for chunk in finding.evidence}
             if len(piece) <= len(companies):
                 consolidated.extend(piece)
                 continue
-            fallback = [finding for group in _company_groups(piece) for finding in group[:3]]
+            remaining = [finding for batch in pieces[index:] for finding in batch]
+            budget.final_input_tokens = _final_prompt_tokens(question, state, scope, calculated + consolidated + remaining)
             if not budget.final_reserve_available():
                 state.unresolved.append("Skipped optional aggregation to reserve final synthesis and recovery.")
-                consolidated.extend(fallback)
+                consolidated.extend(piece)
                 continue
             allowed = {chunk.chunk_id: chunk for finding in piece for chunk in finding.evidence}
             aliases = evidence_aliases(allowed)
@@ -583,20 +624,22 @@ def _aggregate(question, client, budget, state, limits, scope):
                 final=False, task_id=f"agg-1-{index}", reserve_final=True,
             )
             if data is None:
-                consolidated.extend(fallback)
+                consolidated.extend(piece)
                 continue
             payload = parse_payload(data)
             state.unresolved.extend(payload.unresolved)
-            got, problems = findings_from_payload(payload, allowed, aliases=aliases, rejected_results=state.rejected_results)
+            got, problems = findings_from_payload(payload, allowed, aliases=aliases, require_all_evidence=True)
             _note_problems(state, problems)
-            covered = {chunk.ticker for finding in got for chunk in finding.evidence}
-            compact = (
-                not problems and covered == companies and len(got) <= len(companies)
-                and all(finding.calculation is None and len(finding.claim.split()) <= 80 for finding in got)
-            )
-            if not compact:
-                state.unresolved.append(f"Aggregation batch {index + 1} did not return compact cited summaries.")
-            consolidated.extend(got if compact else fallback)
+            summaries = _company_groups([finding for finding in got if finding.calculation is None])
+            for company, group in _company_groups(piece).items():
+                candidates = summaries.get(company, [])
+                merged = _retain_unsummarized(group, candidates)
+                if candidates and _final_prompt_tokens(question, state, scope, merged) < _final_prompt_tokens(
+                    question, state, scope, group
+                ):
+                    consolidated.extend(merged)
+                else:
+                    consolidated.extend(group)
         working = dedupe(consolidated)
     if state.stopped_reason is not None:
         return None
@@ -608,6 +651,29 @@ def _aggregate(question, client, budget, state, limits, scope):
         question, client, budget, state, limits, scope, state.synthesis_findings, aliases,
         final=True, task_id="answer", reserve_final=False,
     )
+
+
+def _retain_unsummarized(originals: list[Finding], summaries: list[Finding]) -> list[Finding]:
+    """Keep original evidence, numeric literals and caveats omitted by a summary."""
+
+    evidence = {chunk.chunk_id for finding in summaries for chunk in finding.evidence}
+    claims = " ".join(finding.claim for finding in summaries)
+    caveats = " ".join(finding.uncertainty or "" for finding in summaries).casefold()
+    numbers = {value.replace(",", "") for value in _NUMBER_LITERAL.findall(claims)}
+    return dedupe(summaries + [
+        finding for finding in originals
+        if any(chunk.chunk_id not in evidence for chunk in finding.evidence)
+        or any(value.replace(",", "") not in numbers for value in _NUMBER_LITERAL.findall(finding.claim))
+        or (finding.uncertainty and finding.uncertainty.casefold() not in caveats)
+    ])
+
+
+def _final_prompt_tokens(question, state, scope, findings: list[Finding]) -> int:
+    aliases = evidence_aliases(chunk.chunk_id for finding in findings for chunk in finding.evidence)
+    system, user = synthesize_prompt(
+        question, findings, final=True, coverage_facts=_coverage_note(state, scope), aliases=aliases,
+    )
+    return estimate_input_tokens(system, user)
 
 
 def _synthesis_call(question, client, budget, state, limits, scope, findings, aliases,
@@ -623,18 +689,18 @@ def _synthesis_call(question, client, budget, state, limits, scope, findings, al
     )
 
 
-def _company_groups(findings: list[Finding]) -> list[list[Finding]]:
+def _company_groups(findings: list[Finding]) -> dict[tuple[str, ...], list[Finding]]:
     groups: dict[tuple[str, ...], list[Finding]] = defaultdict(list)
     for finding in findings:
         key = tuple(sorted({chunk.ticker for chunk in finding.evidence}))
         groups[key].append(finding)
-    return list(groups.values())
+    return groups
 
 
 def _pieces(findings: list[Finding], threshold: int) -> list[list[Finding]]:
     """Batch whole company groups, leaving room for multiple facts per company."""
 
-    groups = _company_groups(findings)
+    groups = list(_company_groups(findings).values())
     batch_size = max(2, threshold // 2)
     return [
         [finding for group in groups[start:start + batch_size] for finding in group]
@@ -696,6 +762,7 @@ def _publish(question: str, state: RunState, scope: ResolvedScope, final_text: s
     }
     invalid = set(extract_citation_ids(answer)) - allowed.keys()
     valid: list[Chunk] = []
+    lost_content = False
     if answer:
         answer, removed, mixed = _drop_ungrounded(answer, set(allowed))
         if removed:
@@ -707,17 +774,26 @@ def _publish(question: str, state: RunState, scope: ResolvedScope, final_text: s
             state.unresolved.append(
                 "Removed unavailable evidence markers from a statement that still cites delivered evidence."
             )
-        answer = _drop_rejected_results(answer, state)
+        filtered = _drop_rejected_results(answer, state)
+        lost_content = bool(removed) or filtered != answer
+        answer = _without_empty_markdown(filtered.splitlines())
         valid = [allowed[ident] for ident in extract_citation_ids(answer)]
     if budget.token_overrun:
         state.unresolved.append(
             "A model call reported more tokens than the pre-call estimate or the token budget."
         )
     if not valid:
-        answer, valid = _answer_from_findings(state.synthesis_findings or state.findings, inspected, assigned)
+        findings = (state.findings if lost_content else []) or state.synthesis_findings or state.findings
+        answer, valid = _answer_from_findings(findings, inspected, assigned)
         if valid:
             state.unresolved.append("Final synthesis was unavailable. Published the accepted findings.")
             answer = "**Available findings**\n\n" + answer
+    elif lost_content:
+        supplement, citations = _answer_from_findings(state.findings, inspected, assigned, exclude=answer)
+        if citations:
+            answer += "\n\n**Additional cited findings**\n\n" + supplement
+            valid = list({chunk.chunk_id: chunk for chunk in [*valid, *citations]}.values())
+            state.unresolved.append("Published accepted findings alongside the filtered synthesis.")
     answer = answer + "\n\n" + _coverage_note(state, scope)
     status = _status(valid, invalid, state, scope)
     return ResearchResponse(
@@ -735,27 +811,35 @@ def _drop_ungrounded(answer: str, valid_ids: set[str]) -> tuple[str, list[str], 
     kept_lines = []
     removed = []
     mixed = False
-    lines = answer.splitlines()
-    table_separator = re.compile(r"\|(?:\s*:?-+:?\s*\|)+")
+    lines = []
+    for line in answer.splitlines():
+        if (lines and lines[-1].strip() and CITATION_PATTERN.search(line)
+                and not CITATION_PATTERN.sub("", line).strip()):
+            lines[-1] += " " + line.strip()
+        else:
+            lines.append(line)
     for index, line in enumerate(lines):
         grouped = _citation_groups(line)
         if not grouped:
             text = line.strip()
-            table_header = text.startswith("|") and index + 1 < len(lines) and table_separator.fullmatch(lines[index + 1].strip())
-            if (not text or text.startswith(("#", "**Unresolved:**")) or table_header or table_separator.fullmatch(text)
-                    or (text.startswith("**") and text.endswith("**"))):
+            table_header = text.startswith("|") and index + 1 < len(lines) and _TABLE_SEPARATOR.fullmatch(lines[index + 1].strip())
+            if text.startswith("**Coverage.**") or re.fullmatch(r"(?:-{3,}|_{3,}|\*{3,})", text):
+                continue
+            if (not text or _HEADING.match(text) or text.startswith("**Unresolved:**")
+                    or table_header or _TABLE_SEPARATOR.fullmatch(text)
+                    or (text.startswith("**") and text.endswith(":**"))):
                 kept_lines.append(line)
             else:
                 removed.append(text[:240])
             continue
-        if all(ident in valid_ids for _, idents in grouped for ident in idents):
+        if all(idents and set(idents) <= valid_ids for _, idents in grouped):
             kept_lines.append(line)
             continue
         kept = []
         for text, idents in grouped:
             bad = [ident for ident in idents if ident not in valid_ids]
             good = [ident for ident in idents if ident in valid_ids]
-            if idents and not good:
+            if not good:
                 removed.append(" ".join(f"{text} {' '.join(f'[chunk:{ident}]' for ident in bad)}".split())[:240])
                 continue
             cleaned = " ".join(f"{text} {' '.join(f'[chunk:{ident}]' for ident in good)}".split())
@@ -768,6 +852,23 @@ def _drop_ungrounded(answer: str, valid_ids: set[str]) -> tuple[str, list[str], 
         if kept:
             kept_lines.append(" ".join(kept))
     return "\n".join(kept_lines).strip(), removed, mixed
+
+
+def _without_empty_markdown(lines: list[str]) -> str:
+    for index in range(len(lines) - 2, -1, -1):
+        if (index + 1 < len(lines) and lines[index].lstrip().startswith("|")
+                and _TABLE_SEPARATOR.fullmatch(lines[index + 1].strip())):
+            next_line = lines[index + 2].strip() if index + 2 < len(lines) else ""
+            if not next_line.startswith("|"):
+                del lines[index:index + 2]
+    for index in range(len(lines) - 1, -1, -1):
+        heading = _HEADING.match(lines[index].strip())
+        if heading:
+            following = next((line.strip() for line in lines[index + 1:] if line.strip()), "")
+            next_heading = _HEADING.match(following)
+            if not following or (next_heading and len(next_heading[1]) <= len(heading[1])):
+                del lines[index]
+    return "\n".join(lines).strip()
 
 
 def _drop_rejected_results(answer: str, state: RunState) -> str:
@@ -804,21 +905,30 @@ def _citation_groups(line: str) -> list[list]:
     for match in matches:
         text = line[cursor:match.start()]
         ident = match.group(1)
-        if text.strip() or not grouped:
+        if text.strip(" \t,;") or not grouped:
             grouped.append([text, [ident]])
         else:
             grouped[-1][1].append(ident)
         cursor = match.end()
     tail = line[cursor:]
     if tail.strip():
-        grouped[-1][0] += tail
+        if re.search(r"\w", tail):
+            grouped.append([tail, []])
+        else:
+            grouped[-1][0] += tail
     return grouped
 
 
-def _answer_from_findings(findings: list[Finding], inspected: set[str], assigned: set[str]) -> tuple[str, list[Chunk]]:
+def _answer_from_findings(findings: list[Finding], inspected: set[str], assigned: set[str],
+                          *, exclude: str = "") -> tuple[str, list[Chunk]]:
     lines = []
     citations: list[Chunk] = []
+    already_stated = {CITATION_PATTERN.sub("", line).strip(" -").casefold() for line in exclude.splitlines()}
     for finding in findings:
+        qualifier = f" ({finding.uncertainty})" if finding.uncertainty else ""
+        text = CITATION_PATTERN.sub("", finding.claim + qualifier).strip()
+        if text.casefold() in already_stated:
+            continue
         cites = []
         for chunk in finding.evidence:
             if chunk.chunk_id in inspected and chunk.document_id in assigned:
@@ -826,8 +936,7 @@ def _answer_from_findings(findings: list[Finding], inspected: set[str], assigned
                 if all(existing.chunk_id != chunk.chunk_id for existing in citations):
                     citations.append(chunk)
         if cites:
-            qualifier = f" ({finding.uncertainty})" if finding.uncertainty else ""
-            lines.append(f"{finding.claim}{qualifier} " + " ".join(cites))
+            lines.append(f"- {text} " + " ".join(cites))
     if not lines:
         return _FALLBACK, []
     return "\n".join(lines), citations
@@ -863,7 +972,11 @@ def _coverage_note(state: RunState, scope: ResolvedScope) -> str:
         document_id for document_id in assigned
         if document_id in state.retrieved and document_id not in state.delivered
     ]
-    lines = [f"**Coverage.** Evidence was analyzed for {len(state.delivered & assigned_set)} of {len(assigned)} assigned filings."]
+    with_findings = {chunk.document_id for finding in state.findings for chunk in finding.evidence}
+    lines = [
+        f"**Coverage.** Excerpts were reviewed for {len(state.delivered & assigned_set)} of {len(assigned)} assigned filings. "
+        f"Accepted findings cite {len(with_findings & assigned_set)} assigned filings."
+    ]
     for documents, label in (
         (no_hits, "No passages retrieved"),
         (not_searched, "Assigned filings not searched"),
@@ -900,6 +1013,7 @@ def _authorized(corpus: CorpusView, document_ids: Sequence[str]) -> str:
 
 def _report(question, question_id, model_name, retrieval_mode, limits, budget, state, scope, partitions, response, elapsed) -> dict:
     assigned = [filing.document_id for filing in scope.filings]
+    with_findings = {chunk.document_id for finding in state.findings for chunk in finding.evidence}
     cost = budget.approximate_cost_usd()
     return {
         "question_id": question_id,
@@ -958,6 +1072,10 @@ def _report(question, question_id, model_name, retrieval_mode, limits, budget, s
             "documents_not_analyzed": [
                 document_id for document_id in assigned
                 if document_id in state.retrieved and document_id not in state.delivered
+            ],
+            "reviewed_documents_without_findings": [
+                document_id for document_id in assigned
+                if document_id in state.delivered and document_id not in with_findings
             ],
             "documents_not_reached": [document_id for document_id in assigned if document_id in state.not_reached],
             "removed_components": list(state.removed_components),

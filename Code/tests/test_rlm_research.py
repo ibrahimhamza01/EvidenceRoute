@@ -337,6 +337,32 @@ def test_depth_limit_blocks_the_follow_up_and_keeps_the_parent_finding():
     assert result.response.citations[0].chunk_id == "c-alp"
 
 
+def test_distinct_follow_ups_run_breadth_first_with_ancestor_findings():
+    topics = ("overview", "first", "second", "deeper")
+    chunks = [_chunk(ALPHA, f"Alpha reported {topic} detail.", topic) for topic in topics]
+    follow = lambda topic: {"objective": f"Find {topic} detail", "queries": [topic]}
+    result, transport = _run(
+        "What did Alpha Industries report?",
+        [ALPHA],
+        chunks,
+        [
+            _plan(query="overview"),
+            _analysis([_finding("Prior finding from the root.", "E1")], [follow("first"), follow("second")]),
+            _analysis([_finding("New finding from the parent.", "E1")], [follow("deeper")]),
+            _analysis([_finding("Finding from the sibling.", "E1")]),
+            _analysis([_finding("Final detail was found.", "E1")]),
+            "Final detail was found. [chunk:deeper]",
+        ],
+        [(topic, [_hit(chunk)]) for topic, chunk in zip(topics, chunks)],
+        limits=_limits(max_depth=3),
+    )
+    assert [task["depth"] for task in result.report["tasks"]] == [1, 2, 2, 3]
+    deeper = _users(transport)[-2]
+    assert "Prior finding from the root." in deeper and "New finding from the parent." in deeper
+    assert "Finding from the sibling." not in deeper
+    assert result.response.citations[0].chunk_id == "deeper"
+
+
 def test_hierarchical_aggregation_does_not_resend_raw_passages():
     marker = "UNIQUE_MARKER_END"
     chunks = []
@@ -344,15 +370,19 @@ def test_hierarchical_aggregation_does_not_resend_raw_passages():
         text = f"Support for finding {index}. " + ("A" * 400) + " " + marker
         filing = ALPHA if index < 3 else BETA
         chunks.append(_chunk(filing, text, f"c{index}"))
+    summary = "CONSOLIDATED_ONE records 1 in the first period, with " + ("supporting context " * 44).strip()
     script = [
         _plan(query="support"),
-        _analysis([_finding("ORIGINAL_1", "E1", "E2"), _finding("ORIGINAL_2", "E2")]),
+        _analysis([
+            _finding("ORIGINAL_1 " + "additional background " * 100, "E1", "E2"),
+            _finding("ORIGINAL_2: the other requested figure was 31.", "E2"),
+        ]),
         _analysis([_finding("ORIGINAL_3", "E1"), _finding("ORIGINAL_4", "E2")]),
         {"findings": [
-            _finding("CONSOLIDATED_ONE", "chunk:E1", "[chunk:E1]", "E1"),
-            _finding("CONSOLIDATED_TWO", "[chunk:E3]"),
+            _finding(summary, "chunk:E1", "[chunk:E1]", "E2"),
+            _finding("CONSOLIDATED_TWO", "[chunk:E3]", "E99"),
         ]},
-        "## Synthesis\n\nConsolidated result. [E1, E2]\n\n"
+        "## Synthesis\n\nConsolidated result. [E1, E3]\n\n"
         '{"answer":"The uncited answer should not be selected.","findings":[]}',
     ]
     result, transport = _run(
@@ -368,17 +398,19 @@ def test_hierarchical_aggregation_does_not_resend_raw_passages():
     assert all(marker not in text for text in users if "Stage:" in text)
     batches = [text for text in users if "Stage: intermediate" in text]
     assert len(batches) == 1
-    assert "- ORIGINAL_1 [chunk:E1] [chunk:E2]" in batches[0] and "ORIGINAL_3" in batches[0]
-    assert "CONSOLIDATED_ONE" in users[-1]
+    assert "[chunk:E1] [chunk:E2]" in batches[0] and "ORIGINAL_3" in batches[0]
+    assert len(summary.split()) > 80 and summary in users[-1]
     assert "ORIGINAL_1" not in users[-1]
+    assert "the other requested figure was 31" in users[-1] and "ORIGINAL_3" in users[-1]
+    assert "CONSOLIDATED_TWO" not in users[-1]
     assert result.response.answer.startswith("## Synthesis\n\nConsolidated result.")
     assert "The uncited answer" not in result.response.answer
     assert "[chunk:c1] [chunk:c3]" in result.response.answer
-    assert not result.report["incomplete"]["removed_components"]
+    assert len(result.report["incomplete"]["removed_components"]) == 1
     assert len(result.report["findings"]) == 4
     assert {chunk.chunk_id for chunk in result.response.citations} == {"c1", "c3"}
     alias_events = {event["task_id"]: event["aliases"] for event in result.trace if event["event"] == "evidence_aliases"}
-    assert alias_events["p2"]["E1"] == alias_events["agg-1-0"]["E3"] == alias_events["answer"]["E2"] == "c3"
+    assert alias_events["p2"]["E1"] == alias_events["agg-1-0"]["E3"] == alias_events["answer"]["E3"] == "c3"
 
 
 def test_identical_text_from_two_filings_keeps_both_provenances():
@@ -745,6 +777,27 @@ def test_passage_relevant_to_several_queries_reaches_the_window():
     assert len(transport.payloads) == 2
 
 
+def test_large_partition_batches_filings_and_promotes_exact_row_labels():
+    filings, chunks, pairs = _companies()
+    row = _chunk(ALPHA, "Reported price | | 10 | | 12 |", "c-row")
+    result, transport = _run(
+        "What pricing did every company describe in 2024?",
+        filings,
+        [*chunks, row],
+        [
+            _plan(queries=["pricing", "reported price"]),
+            _analysis([_finding("Alpha reported 10.", "E1"), _finding("Beta reported 12.", "E2")]),
+            _analysis([_finding("Gamma reported 14.", "E1")]),
+            "Prices varied. [chunk:c-row] [chunk:c-bet] [chunk:c-gam]",
+        ],
+        pairs,
+        limits=_limits(max_partitions=1, passages_per_call=2),
+    )
+    assert len(result.report["partitions"]) == 1
+    assert [task["evidence_ids"] for task in result.report["tasks"]] == [["c-row", "c-bet"], ["c-gam"]]
+    assert "Reported price | | 10" in _users(transport)[1]
+
+
 def test_labeled_reread_can_fetch_adjacent_heading_inside_the_filing():
     heading = _chunk(ALPHA, "Consolidated statement\nUSD millions | 2024 | 2023", "heading")
     row = _chunk(ALPHA, "Operating income | 120 | 100", "row").model_copy(update={"chunk_index": 1})
@@ -782,13 +835,16 @@ def test_a_filing_the_budget_cannot_reach_is_recorded():
         "How did Alpha Industries and Beta Mills describe pricing?",
         [ALPHA, BETA],
         [alpha, beta],
-        [_plan()],
+        [_plan(), _analysis([_finding("Alpha reported pricing.", "E1")]),
+         "Alpha reported pricing. [chunk:E1]"],
         [("pricing", [_hit(alpha), _hit(beta)])],
         limits=_limits(max_corpus_operations=1, max_partitions=1),
     )
     assert result.report["incomplete"]["stopped_reason"] == "corpus_operation_limit"
     assert result.report["incomplete"]["documents_not_reached"] == ["BET-2024"]
     assert "ALP-2024" not in result.report["incomplete"]["documents_not_reached"]
+    assert result.report["corpus_operations"] == 1
+    assert result.response.citations[0].chunk_id == "c-alp"
 
 
 @pytest.mark.parametrize("explicit", [True, False])
@@ -896,7 +952,7 @@ def test_optional_work_leaves_a_final_truncation_retry():
     )
     stages = [event["stage"] for event in result.trace if event["event"] == "provider"]
     assert stages == ["plan", "investigate", "answer", "answer"]
-    assert "Peripheral detail" not in _users(transport)[-1]
+    assert "Peripheral detail" in _users(transport)[-1]
     assert len(result.report["findings"]) == 4
     assert result.response.answer.startswith("Alpha reported a pricing program. [chunk:c-alp]")
     assert result.report["incomplete"]["stopped_reason"] is None
@@ -921,6 +977,26 @@ def test_unsupported_statements_are_removed_and_reported():
     assert result.response.verification_status == "partial"
     assert result.report["incomplete"]["removed_components"]
     assert "not in the delivered passages" in result.report["findings"][0]["uncertainty"]
+
+
+def test_publisher_recovers_cited_figures_after_removing_uncited_table_rows():
+    chunk = _chunk(ALPHA, "Alpha's price rose from 10 to 20 as demand increased.", "c-alp")
+    result, _transport = _run(
+        "How did Alpha Industries' price change and why?",
+        [ALPHA],
+        [chunk],
+        [
+            _plan(),
+            _analysis([_finding("Alpha's price rose from 10 to 20.", "E1")]),
+            "## Comparison\n\n| Company | From | To |\n| --- | --- | --- |\n"
+            "| Alpha | 10 | 20 |\n\n## Reason\n\nDemand increased.\n[E1]",
+        ],
+        [("pricing", [_hit(chunk)])],
+    )
+    assert all(text not in result.response.answer for text in ("## Comparison", "| Company |", "| Alpha |"))
+    assert "Demand increased. [chunk:c-alp]" in result.response.answer
+    assert "Alpha's price rose from 10 to 20. [chunk:c-alp]" in result.response.answer
+    assert result.report["incomplete"]["removed_components"] == ["| Alpha | 10 | 20 |"]
 
 
 def test_token_overrun_is_reported_and_the_finding_is_kept():

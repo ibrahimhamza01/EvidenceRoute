@@ -22,12 +22,12 @@ Claude interprets the question, states research criteria, reads excerpts, extrac
    - If the question names nothing and the plan names nothing, the applicable set is the whole corpus. If the plan names only unknown tickers, the scope stays empty and the miss is recorded.
    - There is no global cap on how many sources a question may name.
 3. **Partition.** Filings for the same company stay together so years can be compared. Companies are packed round-robin into at most `max_partitions` partitions. Packing never drops a filing. Partition ids, document ids, and order are stored on the report.
-4. **Investigate.** Each depth-1 call answers the portion of the original question covered by its assigned filings. The prompt lists exact document IDs and treats the original question and criteria as context. Searches run per filing. The window keeps the first hit of the primary query, promotes passages that rank across several queries, and interleaves filings before giving any filing a second slot. The trace records both the per-query hits and the selected window. Passages preserve the corpus text and line breaks.
-5. **Reinvestigate.** Follow-ups run in later breadth-first waves. The host schedules at most one valid follow-up per investigation, and the prompt asks for the gap that could most affect the answer. The authorized documents and any user-specified sections remain binding. When sections were planning preferences, a follow-up can search all indexed sections of the same filings or specify other indexed sections. It can also request one immediate neighbor before or after a delivered chunk in the same filing section. The read counts as one corpus operation and uses the existing passage window.
-6. **Aggregate.** Original findings and chunk provenance stay in the report. When consolidation is needed, the host batches whole company groups across partitions in a single pass. It skips batches that are already compact, including singletons. The model returns short company summaries with original evidence aliases. If an optional batch is skipped or returns unsuitable summaries, final synthesis receives up to three prioritized original findings per company group from that batch. Synthesis prompts use a compact alias legend and findings, with full passages available during investigation. Checked calculations carry through to final synthesis.
-7. **Publish.** Python checks `[chunk:CHUNK_ID]` citations against the evidence supplied to final synthesis and the resolved scope. It removes statements with unavailable citations and qualifies statements that mix available and unavailable citations. When final synthesis fails, the publisher can still show accepted findings. The answer adds a concise coverage note and can state material content gaps. The report records the detailed diagnostics.
+4. **Investigate.** Depth-1 calls process their assigned filings. If a partition contains more filings than can each receive a passage, the host visits it in batches within the same depth and interleaves those batches across partitions. Searches run per filing. The RLM corpus view promotes unique exact heading and table-row labels within the filing and requested sections. A matched table row brings its immediate predecessor when the window has room. Other slots retain primary and cross-query-ranked hits. Selected passages are interleaved by filing. The trace records per-query retrieval, exact matches and the selected window.
+5. **Reinvestigate.** Distinct material follow-ups run breadth-first through the configured depth. Siblings from different parents are interleaved. Each child sees accepted ancestor findings within its scope as context and cites only current excerpts for new claims. Explicit filing and section limits stay binding. Follow-ups may widen section preferences or request one immediate neighbor of a delivered passage. Earlier excerpts are kept when the corpus-operation limit ends retrieval partway through a task.
+6. **Aggregate.** Original findings stay in the report. A single pass batches company groups across partitions. Each group's summary is evaluated separately by its estimated synthesis input size. The host retains originals when a summary omits cited evidence, numeric literals or uncertainty. It also retains originals for groups with no usable compression. Synthesis uses this compact context and carries through checked calculations.
+7. **Publish.** Python resolves model aliases and checks citations against the supplied synthesis evidence and assigned scope. It removes uncited or unauthorized substantive material and cleans up empty Markdown. When content is removed, accepted original findings can supplement the surviving synthesis. A cited findings-based answer remains available when synthesis fails. The coverage note distinguishes filings reviewed from filings cited by accepted findings.
 
-Depth counts investigation calls. Planning and aggregation spend provider attempts and tokens, not investigation depth. `max_depth` 1 runs the initial partitions and still allows a final synthesis. `max_depth` 2 also allows one follow-up wave.
+Depth counts investigation levels. `max_depth=1` allows depth-1 batches and `max_depth=3` allows two follow-up waves. Planning, aggregation and the final answer spend attempts and tokens independently of depth. A lower depth continues to bind even if other budgets have room.
 
 ## Provider contract
 
@@ -61,6 +61,7 @@ Coverage counts are not the same thing as semantic support:
 | Searched | A retrieval query actually ran |
 | Retrieved | The query returned a passage |
 | Inspected | A passage was delivered to a completed model call |
+| Cited by an accepted finding | An accepted finding cites at least one passage from the filing |
 | `not_checked` | Citations exist and were not dropped; entailment was not independently verified |
 
 `verification_status="supported"` is not used. A retrieval miss is reported as a miss, not as proof that a disclosure is absent. The answer always says it is not an exhaustive review. Searching every assigned filing does not change that sentence.
@@ -69,7 +70,7 @@ Coverage counts are not the same thing as semantic support:
 
 `ResourceLimits` is enforced by the host before each provider call and corpus operation: `max_depth`, `max_provider_attempts`, `max_partitions`, `max_tokens`, `deadline_seconds`, `max_retries`, `max_corpus_operations`. `passages_per_call`, `max_queries`, and `aggregate_threshold` bound prompt size. They are not caps on how many sources or conclusions a question may have. These configured numbers are not raised to make a call fit.
 
-Before each model call the host reserves a conservative input estimate (about one token per three characters) plus the call's maximum output allowance. Optional follow-ups and aggregation leave attempts and a token cushion for final synthesis and its first retry when retries are enabled. The reserve comes from the existing run caps. The request timeout is the smaller of `request_timeout_seconds` and the time left before the deadline. After the call, actual usage replaces the reservation. If the provider reports more tokens than the estimate, the output allowance, or `max_tokens`, the report sets `token_overrun`. The result of that call is kept.
+Before each model call the host reserves a conservative input estimate (about one token per three characters) plus the call's maximum output allowance. Optional follow-ups and aggregation leave attempts and a token allowance for final synthesis and its first retry when enabled. The allowance uses the rendered final prompt estimate, with a 3,000-input-token floor per final attempt. Prior context and lower-priority excerpts can be trimmed to fit an investigation. The request timeout is the smaller of `request_timeout_seconds` and the time left before the deadline. After the call, actual usage replaces the reservation. If the provider reports more tokens than the estimate, the output allowance, or `max_tokens`, the report sets `token_overrun`. The result of that call is kept.
 
 When input and output prices in USD per million tokens are both set, the report includes `approximate_cost_usd`. There is no pricing catalog.
 
@@ -143,6 +144,55 @@ The archived run at `bd85e62b90da8ef90c06c56e9b1ae55d5e50ad48` used 7 calls, 21,
 The synthesis prompt showed findings with grouped aliases such as `[E1, E2, E3]`, while its instructions requested individual markers such as `[chunk:E1]`. Claude used the grouped format. The publisher removed all six substantive paragraphs for lack of recognized citations and displayed the four summaries. The prompt now uses individual markers consistently. Before validation, the publisher expands grouped aliases into individual markers and uses the final call's exact alias map. The existing delivered-evidence and filing-scope checks still apply.
 
 Offline replay of the archived response retained all six substantive paragraphs with 13 unique canonical citations. Replay validates publication. The archived comparison still overstates a link between Intel's CHIPS Act dividend restrictions and repurchases. Intel discussed those dividend restrictions separately from its cash-flow and investment outlook for repurchases. Meta explicitly described its repurchase program as imposing no specific repurchase obligation. Visa's cited buyback passages describe execution discretion. The final prompt now requires evidence for each company and activity before attributing a restriction, obligation or cause.
+
+## Fresh-q1 reliability review
+
+The archive in `.rlm-runs/fresh-q1/` identifies baseline `3d8d78b105d09d08e2c67bd495894238daebf61d`. The run used 8 provider attempts, 27,502 tokens and 30 corpus operations in 56.11 seconds, at an estimated cost of $0.142712. It had 6 attempts, 42,498 tokens and 18 corpus operations left. Microsoft's proposed cash-flow-statement search and Amazon's proposed reconciliation stopped at the configured depth of 2. The archive has only one proposed child on each active branch, so the one-child rule was a separate scheduler limitation, rather than the reason Microsoft's depth-3 task stopped. The previous follow-up prompts supplied the new objective and excerpts with no accepted findings from the prior investigations.
+
+### Microsoft retrieval replay
+
+The canonical Item 8 chunk `44738a9fdca73123fdbabdd5` contains the FY2024 cash-flow row for additions to property and equipment, including cash outflows of $44,477 million for FY2024 and $28,107 million for FY2023. The preceding chunk `288e639af396c01d60b10d99` supplies the fiscal-year columns and units. The FY2023 filing has the row in `4f3b1804117709b4ed7e033d`. Its immediate predecessor starts mid-header, so confirming all of that filing's column labels can require another adjacent read.
+
+The replay used the archived filters, the existing canonical index and cached retrieval models, with 20 reranker candidates. The twelve initial and depth-2 query/filing pairs reproduced the archived top six. Each cell lists BM25 / dense / fused / reranked rank for that filing's row. A dash means the row was outside the inspected top 50 for that first-stage ranking or outside the 20 reranked candidates.
+
+| Wave | Archived query | FY2023 row | FY2024 row |
+| --- | --- | --- | --- |
+| Initial | capital expenditures fiscal 2024 2023 | 47 / – / – / – | 45 / – / – / – |
+| Initial | additions to property and equipment | 3 / – / 14 / 3 | 4 / – / 17 / 2 |
+| Initial | reasons for changes in capital spending | 18 / 41 / 17 / 14 | 18 / – / 34 / – |
+| Depth 2 | property and equipment additions fiscal 2024 2023 amount | 3 / – / 39 / – | 5 / – / 40 / – |
+| Depth 2 | capital expenditures table fiscal 2024 2023 | 28 / 46 / 39 / – | 31 / 47 / 38 / – |
+| Depth 2 | cash flows investing activities property equipment | 1 / 14 / 4 / 2 | 1 / 19 / 6 / 2 |
+| Depth 3, skipped live | additions to property and equipment fiscal 2024 2023 | 3 / 50 / 20 / 1 | 4 / – / 41 / – |
+| Depth 3, skipped live | cash flows from investing activities property equipment purchases fiscal 2024 2023 | 1 / 26 / 7 / 2 | 1 / 39 / 12 / 18 |
+| Depth 3, skipped live | consolidated statements of cash flows investing activities | 3 / 6 / 3 / 10 | 3 / 4 / 2 / 14 |
+
+The old six-passage selection excluded both rows at depths 1 and 2, even though each wave had a query with both rows among its top hits. Consensus across queries favored recurring passages. The old depth-3 selection would have included only FY2023, in slot 2. A separate Item 8 replay of the bare row label ranked both rows first after reranking. The RLM exact heading and row lookup is scoped to the filing and sections, and it uses the existing query operation and passage cap. With the original initial queries and six slots, it recovered both rows in slots 1–2 and their immediate predecessors in slots 3–4. The shared retrievers and index were left intact. Queries with ambiguous or paraphrased labels still depend on normal ranking.
+
+### Aggregation and publication replay
+
+The archived aggregation returned three citation-valid summaries of 86, 57 and 67 words. The old batch-level cap rejected all three because the Amazon summary exceeded 80 words. The corrected pass accepted the Alphabet and Microsoft summaries independently and retained seven originals. In the Amazon group, preserving omitted evidence, exact figures and caveats would have made the replacement longer under the rendered prompt estimate, so it kept the original findings. The decision now follows estimated context size and retained content. A focused regression accepts a grounded summary over 80 words that actually compresses its group, retains an omitted figure, and rejects an unauthorized sibling summary.
+
+The archived final response had uncited comparison rows for all three companies. The old publisher stripped the rows and left their header because other cited prose survived. The corrected replay removed the empty table and heading, kept the cited prose and recovered Amazon and Alphabet's primary figures from accepted original findings. The archived input contained no accepted Microsoft absolute figures to recover. The replay of the prior `dev-q3-r2` response still retains all six substantive paragraphs with their original canonical references. These are publication and scheduling checks. A fresh response is needed to assess whether the model interprets the newly delivered figures and their scope correctly.
+
+## Corpus-wide capacity and proposed live configuration
+
+Full-v1 contains 25 companies and 75 filings, up to three filings per company. With 25 partitions and nine passages per call, a first wave can deliver three excerpts per filing when each search supplies enough hits. A six-passage window gives each of three filings at most two slots when every filing fills its share. Fewer partitions can make the windows thinner still. Batching gives oversized partitions additional first-wave visits, which use model attempts and can split a company's years across calls.
+
+Three queries per filing require 225 search operations for the first wave alone. The library default of 200 cannot finish that shape. With all 25 companies investigated and up to seven aggregation batches at threshold 8, the first pass can need 34 calls before a final retry or any follow-up. The library default of 32 cannot reliably cover that shape. Set the depth and provider, corpus, token and deadline caps together.
+
+Proposed owner-operated full-corpus trial, using the current model and retrieval pipeline:
+
+```text
+--max-depth 3 --max-partitions 25 --passages 9 --max-queries 3
+--max-provider-attempts 60 --max-corpus-operations 350 --max-tokens 350000
+--deadline-seconds 1200 --request-timeout-seconds 60 --max-retries 1
+--aggregate-threshold 8 --rerank-candidates 20 --max-output-tokens 4000
+```
+
+The proposed envelope leaves 125 corpus operations and 25 provider attempts beyond 225 initial searches and a 35-attempt path that includes one final retry. Extra research, retrieval retries and failed calls draw from that headroom. At the development report's configured output-token rate, pricing every token at that rate gives a $5.775 ceiling. These values are a proposal and leave committed settings unchanged.
+
+An offline capacity check used all 75 canonical filing IDs, three fixture-selected canonical excerpts per filing and a scripted transport. It delivered 225 distinct excerpts in 225 corpus operations and completed 34 calls, including seven aggregation calls and synthesis, with 176,572 simulated usage tokens. This checks that the host can visit every filing in the proposed shape. It does not measure live retrieval quality, actual provider usage, or semantic coverage. A few excerpts per filing can still miss key disclosures. Review the separate search, delivery and accepted-finding counts before judging coverage or increasing the scope.
 
 ## Owner-operated live gate
 
@@ -233,6 +283,7 @@ Reject the gate if the answer is generic, cites the wrong company or year, treat
 - The pre-call estimate can decline work that would have fit by actual usage. A long final prompt or required calls near a cap can still prevent recovery.
 - Unrecognized company names are recorded when the planner emits them, not by guessing from arbitrary words.
 - Aggregation quality and follow-up quality depend on the model.
+- Summary retention protects cited evidence, numeric literals and explicit caveats. It cannot independently detect a dropped qualitative distinction or conflict that shares the same citations. Original findings remain available in the report.
 - The latest corrections have been checked offline. Live acceptance on the diverse gate and corpus-wide behavior remain open.
 
 ## Issue #16 status
