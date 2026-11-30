@@ -1,4 +1,4 @@
-"""One JSON completion per research stage, with a Bedrock transport and a fake one."""
+"""Bounded JSON and text completions with Bedrock and scripted transports."""
 
 from __future__ import annotations
 
@@ -154,13 +154,19 @@ def parse_json_object(text: str) -> dict:
 
 
 class JsonClient:
-    """Call the transport and accept only one JSON object."""
+    """Share budget, retry and trace handling between JSON and text stages."""
 
     def __init__(self, transport: Transport, model_name: str):
         self.transport = transport
         self.model_name = model_name
 
-    def complete_json(
+    def complete_json(self, **kwargs) -> dict | None:
+        return self._complete(as_json=True, **kwargs)
+
+    def complete_text(self, **kwargs) -> str | None:
+        return self._complete(as_json=False, **kwargs)
+
+    def _complete(
         self,
         *,
         stage: str,
@@ -170,8 +176,9 @@ class JsonClient:
         trace: list[dict],
         task_id: str | None,
         max_output_tokens: int,
+        as_json: bool,
         reserve_final: bool = False,
-    ) -> dict | None:
+    ) -> dict | str | None:
         retries_left = budget.limits.max_retries
         current_user = user
         while True:
@@ -215,10 +222,13 @@ class JsonClient:
                 estimated_input=estimated_input,
                 reserved_output=max_output_tokens,
             )
-            try:
-                parsed = parse_json_object(text)
-            except ValueError:
-                parsed = None
+            if as_json:
+                try:
+                    parsed = parse_json_object(text)
+                except ValueError:
+                    parsed = None
+            else:
+                parsed = text.strip() if text.strip() and stop != "max_tokens" else None
             accepted = parsed is not None
             trace.append({
                 "event": "provider",
@@ -242,13 +252,16 @@ class JsonClient:
                 return parsed
             if retries_left > 0:
                 retries_left -= 1
-                if stop == "max_tokens":
+                if not as_json:
+                    note = "Return a short, complete, cited Markdown answer."
+                elif stop == "max_tokens":
                     note = "The previous response was cut off. Return one complete JSON object only, shorter if needed."
                 else:
                     note = "The previous response was not a JSON object. Return one JSON object and nothing else."
                 current_user = user + "\n\n" + note
                 continue
-            budget.errors.append("truncated_model_output" if stop == "max_tokens" else "invalid_model_json")
+            error = "invalid_model_json" if as_json else "empty_model_text"
+            budget.errors.append("truncated_model_output" if stop == "max_tokens" else error)
             return None
 
 

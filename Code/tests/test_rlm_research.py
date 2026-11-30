@@ -77,18 +77,6 @@ def _analysis(findings, follow_ups=()):
         "findings": findings,
         "follow_ups": list(follow_ups),
         "unresolved": [],
-        "calculations": [],
-        "answer": None,
-    }
-
-
-def _answer(text, calculations=()):
-    return {
-        "findings": [],
-        "follow_ups": [],
-        "unresolved": [],
-        "calculations": list(calculations),
-        "answer": text,
     }
 
 
@@ -260,7 +248,7 @@ def test_initial_sources_run_before_follow_ups_even_when_budget_is_tight():
         _analysis([_finding("Alpha priced goods.", "c-alp")], [follow]),
         _analysis([_finding("Beta priced goods.", "c-bet")]),
         _analysis([_finding("Gamma priced goods.", "c-gam")]),
-        _answer("Should not be called."),
+        "Should not be called.",
     ]
     result, transport = _run(
         "What pricing did every company describe in 2024?",
@@ -289,12 +277,13 @@ def test_follow_up_is_a_later_recursive_call_and_duplicate_work_is_skipped():
         {"objective": "Northwind results", "queries": ["Northwind"], "document_ids": None, "evidence_ids": None},
         {"objective": "Northwind results", "queries": ["Northwind"], "document_ids": None, "evidence_ids": None},
         {"objective": "Southwind results", "queries": ["Southwind"], "document_ids": [BETA.document_id], "evidence_ids": None},
+        {"objective": "Get Beta Mills results", "queries": ["Beta Mills results"], "document_ids": None},
     ]
     script = [
         _plan(query="businesses"),
         _analysis([_finding("Alpha operates Northwind and Southwind.", "c-overview")], follow),
         _analysis([_finding("Northwind produced revenue.", "c-north")]),
-        _answer("Northwind produced revenue. [chunk:c-north] Southwind was also reported. [chunk:c-south]"),
+        "Northwind produced revenue. [chunk:c-north] Southwind was also reported. [chunk:c-south]",
     ]
     result, transport = _run(
         "What did Alpha Industries report about its businesses?",
@@ -311,7 +300,9 @@ def test_follow_up_is_a_later_recursive_call_and_duplicate_work_is_skipped():
     )
     statuses = [task["status"] for task in result.report["tasks"]]
     assert statuses.count("skipped_duplicate") == 1
-    assert "outside the authorized scope" in result.response.answer
+    assert all("Get Beta Mills results" not in text for text in users)
+    assert "outside the authorized scope" not in result.response.answer
+    assert sum("outside the authorized scope" in gap for gap in result.report["incomplete"]["unresolved"]) == 2
     assert result.report["findings"]
     north_finding = next(item for item in result.report["findings"] if "Northwind" in item["claim"])
     evidence = north_finding["evidence"][0]
@@ -330,7 +321,7 @@ def test_depth_limit_blocks_the_follow_up_and_keeps_the_parent_finding():
             [_finding("Alpha has a cloud segment.", "c-alp")],
             [{"objective": "Cloud revenue", "queries": ["cloud"], "document_ids": None, "evidence_ids": None}],
         ),
-        _answer("Alpha has a cloud segment. [chunk:c-alp]"),
+        "Alpha has a cloud segment. [chunk:c-alp]",
     ]
     result, transport = _run(
         "What did Alpha Industries report about pricing?",
@@ -355,9 +346,10 @@ def test_hierarchical_aggregation_does_not_resend_raw_passages():
     script = [
         _plan(query="support"),
         _analysis([_finding(f"ORIGINAL_{index}", f"c{index}") for index in range(1, 5)]),
-        _analysis([_finding("CONSOLIDATED_ONE", "c1")]),
-        _analysis([_finding("CONSOLIDATED_TWO", "c3")]),
-        _answer("Consolidated result. [chunk:c1] [chunk:c3]"),
+        {"findings": [_finding("CONSOLIDATED_ONE", "chunk:c1", "[chunk:c1]", "c1")]},
+        {"findings": [_finding("CONSOLIDATED_TWO", "[chunk:c3]")]},
+        "## Synthesis\n\nConsolidated result. [chunk:c1] [chunk:c3]\n\n"
+        '{"answer":"The uncited answer should not be selected.","findings":[]}',
     ]
     result, transport = _run(
         "What did Alpha Industries report?",
@@ -373,6 +365,9 @@ def test_hierarchical_aggregation_does_not_resend_raw_passages():
     assert "ORIGINAL_1" in next(text for text in users if "Stage: intermediate" in text)
     assert "CONSOLIDATED_ONE" in users[-1]
     assert "ORIGINAL_1" not in users[-1]
+    assert result.response.answer.startswith("## Synthesis\n\nConsolidated result.")
+    assert "The uncited answer" not in result.response.answer
+    assert not result.report["incomplete"]["removed_components"]
     assert {chunk.chunk_id for chunk in result.response.citations} == {"c1", "c3"}
 
 
@@ -387,7 +382,7 @@ def test_identical_text_from_two_filings_keeps_both_provenances():
             _finding("The company depends on one foundry.", "c-alp"),
             _finding("The company depends on one foundry.", "c-bet"),
         ]),
-        _answer("Both filings use the same sentence. [chunk:c-alp] [chunk:c-bet]"),
+        "Both filings use the same sentence. [chunk:c-alp] [chunk:c-bet]",
     ]
     result, _transport = _run(
         "How did Alpha Industries and Beta Mills describe pricing?",
@@ -413,7 +408,7 @@ def test_conflicting_findings_are_both_kept():
             _finding("Alpha faces material water risk.", "c-yes"),
             _finding("Alpha reported no water scarcity.", "c-no"),
         ]),
-        _answer("The filing both states water risk and denies scarcity. [chunk:c-yes] [chunk:c-no]"),
+        "The filing both states water risk and denies scarcity. [chunk:c-yes] [chunk:c-no]",
     ]
     result, transport = _run(
         "What did Alpha Industries report about pricing?",
@@ -447,14 +442,14 @@ def test_retrieval_miss_is_not_reported_as_absence():
     assert result.response.citations == []
 
 
-def test_calculations_keep_the_answer_when_one_operation_fails():
+def test_rejected_calculations_are_removed_before_synthesis_and_publication():
     current = _chunk(ALPHA, "Net interest income was 120.", "c-now")
     prior = _chunk(ALPHA, "The prior figure was 100.", "c-then")
     good = {
         "op": "subtract",
         "operands": [
-            {"value": 120, "unit": "USD", "evidence_id": "c-now"},
-            {"value": 100, "unit": "USD", "evidence_id": "c-then"},
+            {"value": 120, "unit": "USD", "evidence_id": "chunk:c-now"},
+            {"value": 100, "unit": "USD", "evidence_id": "[chunk:c-then]"},
         ],
         "result": 20,
         "result_unit": "USD",
@@ -471,10 +466,15 @@ def test_calculations_keep_the_answer_when_one_operation_fails():
     }
     script = [
         _plan(query="interest"),
-        _analysis([_finding("Income was 120 then 100.", "c-now", "c-then")]),
-        _answer("Income changed. [chunk:c-now]", [good, bad, mismatched]),
+        _analysis([
+            {**_finding("Income rose by 20 USD.", "c-now", "c-then"), "calculation": good},
+            {**_finding("Income rose by 50 USD.", "c-now"), "calculation": bad},
+            {**_finding("Combined value was 220 USD.", "c-now"), "calculation": mismatched},
+        ]),
+        "Income rose by 20 USD. [chunk:c-now] [chunk:c-then]\n"
+        "Income rose by 50 USD. [chunk:c-now]",
     ]
-    result, _transport = _run(
+    result, transport = _run(
         "What did Alpha Industries report?",
         [ALPHA],
         [current, prior],
@@ -482,11 +482,16 @@ def test_calculations_keep_the_answer_when_one_operation_fails():
         [("interest", [_hit(current), _hit(prior)])],
         limits=_limits(input_usd_per_million=3.3, output_usd_per_million=16.5),
     )
-    assert "120 - 100 = 20 USD" in result.response.answer
+    assert "20 USD" in result.response.answer
+    assert "50 USD" not in result.response.answer
+    assert "50 USD" not in _users(transport)[-1]
+    assert "220 USD" not in _users(transport)[-1]
     assert "omitted" in result.response.answer
     assert result.response.verification_status == "partial"
     assert {chunk.chunk_id for chunk in result.response.citations} >= {"c-now", "c-then"}
     report = result.report
+    assert len(report["findings"]) == 1
+    assert report["findings"][0]["calculation"]["operands"][1]["evidence_id"] == "c-then"
     expected = (report["input_tokens"] * 3.3 + report["output_tokens"] * 16.5) / 1_000_000
     assert report["approximate_cost_usd"] == round(expected, 6)
 
@@ -496,7 +501,7 @@ def test_invalid_citation_is_removed_and_the_valid_one_is_kept():
     script = [
         _plan(),
         _analysis([_finding("Alpha grew.", "c-alp")]),
-        _answer("Alpha grew. [chunk:c-alp] Ghost. [chunk:not-real]"),
+        "Alpha grew. [chunk:c-alp] Ghost. [chunk:not-real]",
     ]
     result, _transport = _run(
         "What did Alpha Industries report about pricing?",
@@ -518,7 +523,7 @@ def test_provider_failure_preserves_earlier_findings():
         _plan(),
         _analysis([_finding("Alpha priced goods.", "c-alp")]),
         ProviderTransportError("aws_unavailable"),
-        _answer("Alpha priced goods. [chunk:c-alp]"),
+        "Alpha priced goods. [chunk:c-alp]",
     ]
     result, _transport = _run(
         "How did Alpha Industries and Beta Mills describe pricing in 2024?",
@@ -540,7 +545,7 @@ def test_truncation_and_retryable_failures_recover_within_the_retry_cap():
         [ALPHA],
         [chunk],
         [("{", "max_tokens"), _plan(), _analysis([_finding("Alpha reported pricing.", "c-alp")]),
-         _answer("Alpha reported pricing. [chunk:c-alp]")],
+         "Alpha reported pricing. [chunk:c-alp]"],
         [("pricing", [_hit(chunk)])],
     )
     assert truncated.response.citations[0].chunk_id == "c-alp"
@@ -553,7 +558,7 @@ def test_truncation_and_retryable_failures_recover_within_the_retry_cap():
         [chunk],
         [_plan(), ProviderTransportError("aws_throttled", retryable=True),
          _analysis([_finding("Alpha reported pricing.", "c-alp")]),
-         _answer("Alpha reported pricing. [chunk:c-alp]")],
+         "Alpha reported pricing. [chunk:c-alp]"],
         [("pricing", [_hit(chunk)])],
     )
     assert recovered.report["errors"] == []
@@ -570,7 +575,7 @@ def test_plan_failure_still_honors_a_named_company():
         [ALPHA, BETA],
         [alpha, beta],
         [ProviderTransportError("aws_timeout"), _analysis([_finding("Alpha reported pricing.", "c-alp")]),
-         _answer("Alpha reported pricing. [chunk:c-alp]")],
+         "Alpha reported pricing. [chunk:c-alp]"],
         [("pricing", [_hit(alpha), _hit(beta)])],
         limits=_limits(max_retries=0),
     )
@@ -589,7 +594,7 @@ def test_deadline_corpus_and_token_limits_return_incomplete_results():
         "What pricing did every company describe in 2024?",
         filings,
         chunks,
-        [_plan(), _answer("too late")],
+        [_plan(), "too late"],
         pairs,
         limits=_limits(deadline_seconds=10),
         clock=clock,
@@ -614,7 +619,7 @@ def test_deadline_corpus_and_token_limits_return_incomplete_results():
         "What did Alpha Industries report about pricing?",
         [ALPHA],
         [chunks[0]],
-        [_plan(), _answer("too many tokens")],
+        [_plan(), "too many tokens"],
         pairs,
         limits=_limits(max_tokens=1),
     )
@@ -629,7 +634,7 @@ def test_bm25_retrieval_delivers_the_matching_chunk():
     transport = ScriptedTransport([
         _plan(query="xylophonequartz"),
         _analysis([_finding("Alpha disclosed xylophonequartz capacity.", "c-rare")]),
-        _answer("Alpha disclosed xylophonequartz capacity. [chunk:c-rare]"),
+        "Alpha disclosed xylophonequartz capacity. [chunk:c-rare]",
     ])
     corpus = CorpusView([ALPHA], [rare, other])
     result = run_research("What did Alpha Industries report?", corpus, transport, limits=_limits())
@@ -646,7 +651,7 @@ def test_failed_report_write_keeps_the_result(tmp_path):
         [ALPHA],
         [chunk],
         [_plan(), _analysis([_finding("Alpha reported pricing.", "c-alp")]),
-         _answer("Alpha reported pricing. [chunk:c-alp]")],
+         "Alpha reported pricing. [chunk:c-alp]"],
         [("pricing", [_hit(chunk)])],
         question_id="persist-check",
         report_path=str(blocked / "report.json"),
@@ -690,7 +695,7 @@ def test_evidence_is_interleaved_across_required_filings():
         [ALPHA, BETA],
         [*alphas, beta],
         [_plan(), _analysis([_finding("Both disclosed pricing.", "a0", "b0")]),
-         _answer("Both disclosed pricing. [chunk:a0] [chunk:b0]")],
+         "Both disclosed pricing. [chunk:a0] [chunk:b0]"],
         [("pricing", hits)],
         limits=_limits(passages_per_call=2, max_partitions=1),
     )
@@ -698,6 +703,63 @@ def test_evidence_is_interleaved_across_required_filings():
     assert "Alpha passage 0" in investigation
     assert "Beta passage" in investigation
     assert "Alpha passage 1" not in investigation
+
+
+def test_passage_relevant_to_several_queries_reaches_the_window():
+    primary, drivers, rates, direct = [
+        _chunk(ALPHA, text, ident)
+        for text, ident in [
+            ("A parent-only result.", "parent"),
+            ("A segment driver.", "segment"),
+            ("A rate table.", "rates"),
+            ("The consolidated filing states the result and drivers.", "consolidated"),
+        ]
+    ]
+    beta = _chunk(BETA, "Beta passage.", "beta")
+    pairs = [
+        (query, [_hit(first), _hit(direct), _hit(beta)])
+        for query, first in [("primary", primary), ("drivers", drivers), ("rates", rates)]
+    ]
+    result, transport = _run(
+        "How did Alpha Industries and Beta Mills describe results and drivers?",
+        [ALPHA, BETA],
+        [primary, drivers, rates, direct, beta],
+        [_plan(queries=["primary", "drivers", "rates"]), _analysis([])],
+        pairs,
+        limits=_limits(max_partitions=1, passages_per_call=3),
+    )
+    assert result.report["tasks"][0]["evidence_ids"] == ["parent", "beta", "consolidated"]
+    assert len(transport.payloads) == 2
+
+
+def test_labeled_reread_can_fetch_adjacent_heading_inside_the_filing():
+    heading = _chunk(ALPHA, "Consolidated statement\nUSD millions | 2024 | 2023", "heading")
+    row = _chunk(ALPHA, "Operating income | 120 | 100", "row").model_copy(update={"chunk_index": 1})
+    follow = {
+        "objective": "Confirm reporting scope and column labels",
+        "document_ids": [f"ALP FY2024 {ALPHA.document_id}"],
+        "queries": [],
+        "evidence_ids": ["[chunk:row]", "chunk:row", "chunk:heading"],
+        "adjacent": "before",
+    }
+    result, transport = _run(
+        "What did Alpha Industries report for operating income?",
+        [ALPHA],
+        [heading, row],
+        [
+            _plan(),
+            _analysis([], [follow]),
+            _analysis([_finding("Consolidated operating income was USD 120 million.", "heading", "row")]),
+            "Consolidated operating income was USD 120 million. [chunk:heading] [chunk:row]",
+        ],
+        [("pricing", [_hit(row)])],
+    )
+    child = result.report["tasks"][1]
+    assert child["document_ids"] == [ALPHA.document_id]
+    assert child["reread_ids"] == ["row"]
+    assert child["evidence_ids"] == ["heading", "row"]
+    assert "USD millions | 2024 | 2023" in _users(transport)[2]
+    assert result.report["corpus_operations"] == 2
 
 
 def test_a_filing_the_budget_cannot_reach_is_recorded():
@@ -745,7 +807,7 @@ def test_explicit_sections_are_kept_and_inherited():
             _plan(query="pricing", section_ids=["item_1a"]),
             _analysis([_finding("Alpha disclosed a risk.", "c-risk")], [follow]),
             _analysis([_finding("Risk detail stays in Item 1A.", "c-risk")]),
-            _answer("Risk. [chunk:c-risk]"),
+            "Risk. [chunk:c-risk]",
         ],
         [("pricing", [_hit(discussion), _hit(risk)]), ("risk", [_hit(discussion), _hit(risk)])],
     )
@@ -778,7 +840,7 @@ def test_single_findings_are_batched_across_companies():
             ]),
             _analysis([_finding("First pair.", "c-alp")]),
             _analysis([_finding("Second pair.", "c-gam")]),
-            _answer("They differ. [chunk:c-alp] [chunk:c-gam]"),
+            "They differ. [chunk:c-alp] [chunk:c-gam]",
         ],
         [("repurchase", [_hit(chunk) for chunk in chunks])],
         limits=_limits(max_partitions=1, aggregate_threshold=2),
@@ -802,7 +864,7 @@ def test_unsupported_statements_are_removed_and_reported():
         [
             _plan(),
             _analysis([_finding("Alpha grew and vanished.", "c-alp", "missing-id")]),
-            _answer("Ghost claim only. [chunk:not-real]\nAlpha grew. [chunk:c-alp]"),
+            "Ghost claim only. [chunk:not-real]\nAlpha grew. [chunk:c-alp]",
         ],
         [("pricing", [_hit(chunk)])],
     )
@@ -848,7 +910,7 @@ def test_report_stores_the_answer_and_the_trace_is_sanitized():
         [
             secret_plan,
             _analysis([_finding("Alpha grew.", "c-alp")]),
-            _answer("Alpha grew. [chunk:c-alp]\nAuthorization: Bearer SECRETTOKEN"),
+            "Alpha grew. [chunk:c-alp]\nAuthorization: Bearer SECRETTOKEN",
         ],
         [("pricing", [_hit(chunk)])],
     )

@@ -47,6 +47,9 @@ class CorpusView:
         self._by_document = by_document
         self._chunks = stored.chunks
         self._by_chunk = {chunk.chunk_id: chunk for chunk in self._chunks}
+        self._by_position = {
+            (chunk.document_id, chunk.section_id, chunk.chunk_index): chunk for chunk in self._chunks
+        }
         self._sections = tuple(section_index[key] for key in sorted(section_index))
         self._section_ids = tuple(sorted({section.section_id for section in self._sections}
                                          or {chunk.section_id for chunk in self._chunks}))
@@ -127,6 +130,14 @@ class CorpusView:
 
     def get_chunk(self, chunk_id: str) -> Chunk | None:
         return self._by_chunk.get(chunk_id)
+
+    def neighbor(self, chunk: Chunk, direction: str) -> Chunk | None:
+        """Read one immediate neighbor inside the same filing section."""
+
+        offset = {"before": -1, "after": 1}.get(direction)
+        if offset is None:
+            return None
+        return self._by_position.get((chunk.document_id, chunk.section_id, chunk.chunk_index + offset))
 
     def catalog(self) -> str:
         """Metadata only: one line per company, then the section ids."""

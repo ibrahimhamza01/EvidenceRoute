@@ -1,7 +1,7 @@
 """Findings, provenance copies, and checked arithmetic.
 
-Provenance is taken from the chunk record. The model supplies a claim and
-chunk ids only.
+Provenance is taken from the chunk record. The model supplies a claim,
+chunk IDs and any arithmetic needed to support the claim.
 """
 
 from __future__ import annotations
@@ -13,6 +13,13 @@ from dataclasses import dataclass
 from evidenceroute.schemas import Chunk
 
 _OPS = {"add", "subtract", "multiply", "divide"}
+_EVIDENCE_ID = re.compile(r"(?:\[chunk:([^\[\]\s]+)\]|chunk:([^\[\]\s]+)|([^\[\]\s:]+))", re.IGNORECASE)
+REJECTED_CALCULATION = "Omitted a finding with a rejected calculation"
+
+
+def normalize_evidence_id(raw: object) -> str:
+    match = _EVIDENCE_ID.fullmatch(raw.strip()) if isinstance(raw, str) else None
+    return next(ident for ident in match.groups() if ident is not None) if match else ""
 
 
 @dataclass(frozen=True)
@@ -20,6 +27,7 @@ class Finding:
     claim: str
     evidence: tuple[Chunk, ...]
     uncertainty: str | None = None
+    calculation: dict | None = None
 
     def key(self) -> tuple:
         claim = " ".join(self.claim.lower().split())
@@ -31,8 +39,6 @@ class ModelPayload:
     findings: list
     follow_ups: list
     unresolved: tuple[str, ...]
-    calculations: list
-    answer: str | None
 
 
 def parse_payload(data: dict | None) -> ModelPayload:
@@ -44,18 +50,17 @@ def parse_payload(data: dict | None) -> ModelPayload:
             text = " ".join(str(item).split())
             if text:
                 unresolved.append(text)
-    answer = source.get("answer")
-    answer_text = answer.strip() if isinstance(answer, str) and answer.strip() else None
     return ModelPayload(
         findings=source.get("findings") if isinstance(source.get("findings"), list) else [],
         follow_ups=source.get("follow_ups") if isinstance(source.get("follow_ups"), list) else [],
         unresolved=tuple(unresolved),
-        calculations=source.get("calculations") if isinstance(source.get("calculations"), list) else [],
-        answer=answer_text,
     )
 
 
-def findings_from_payload(payload: ModelPayload, allowed: dict[str, Chunk]) -> tuple[list[Finding], list[str]]:
+def findings_from_payload(
+    payload: ModelPayload, allowed: dict[str, Chunk], *,
+    rejected_results: dict[str, set[float]] | None = None,
+) -> tuple[list[Finding], list[str]]:
     """Accept claims whose evidence was delivered. Invalid references are reported, not silently dropped."""
 
     findings = []
@@ -66,21 +71,46 @@ def findings_from_payload(payload: ModelPayload, allowed: dict[str, Chunk]) -> t
         claim = " ".join(str(item.get("claim") or "").split())
         raw_uncertainty = item.get("uncertainty")
         uncertainty = " ".join(str(raw_uncertainty).split()) if raw_uncertainty else None
-        evidence: list[Chunk] = []
+        evidence: dict[str, Chunk] = {}
         invalid: list[str] = []
         raw_ids = item.get("evidence_ids")
         if isinstance(raw_ids, list):
             for raw in raw_ids:
-                ident = str(raw).strip()
-                if not ident:
-                    continue
+                ident = normalize_evidence_id(raw)
                 chunk = allowed.get(ident)
-                if chunk is not None and all(existing.chunk_id != ident for existing in evidence):
-                    evidence.append(chunk)
-                elif ident not in invalid:
-                    invalid.append(ident)
+                if chunk is not None:
+                    evidence[ident] = chunk
+                elif raw and str(raw) not in invalid:
+                    invalid.append(str(raw))
         if not claim:
             continue
+        calculation = item.get("calculation")
+        if calculation is not None:
+            ok, reason = check_calculation(calculation, allowed)
+            if ok and (uncertainty or invalid):
+                ok, reason = False, "uncertain_evidence"
+            if not ok:
+                problems.append(f"{REJECTED_CALCULATION} ({reason}): {claim[:160]}")
+                value = _number(calculation.get("result")) if isinstance(calculation, dict) else None
+                if value is not None and rejected_results is not None:
+                    operands = calculation.get("operands")
+                    ids = set(evidence)
+                    if isinstance(operands, list):
+                        ids.update(normalize_evidence_id(op.get("evidence_id")) for op in operands if isinstance(op, dict))
+                    for ident in ids & allowed.keys():
+                        rejected_results.setdefault(ident, set()).add(value)
+                continue
+            calculation = {
+                **calculation,
+                "op": calculation["op"].strip().lower(),
+                "operands": [
+                    {**operand, "evidence_id": normalize_evidence_id(operand["evidence_id"])}
+                    for operand in calculation["operands"]
+                ],
+            }
+            for operand in calculation["operands"]:
+                ident = operand["evidence_id"]
+                evidence[ident] = allowed[ident]
         if not evidence:
             if invalid:
                 problems.append(f"Omitted a finding whose evidence was not delivered: {claim[:160]}")
@@ -89,7 +119,7 @@ def findings_from_payload(payload: ModelPayload, allowed: dict[str, Chunk]) -> t
             note = "Some cited evidence was not in the delivered passages."
             uncertainty = f"{uncertainty} {note}".strip() if uncertainty else note
             problems.append("Qualified a finding after removing unavailable evidence ids: " + ", ".join(invalid))
-        findings.append(Finding(claim, tuple(evidence), uncertainty or None))
+        findings.append(Finding(claim, tuple(evidence.values()), uncertainty or None, calculation))
     return dedupe(findings), problems
 
 
@@ -108,11 +138,14 @@ def dedupe(findings: list[Finding]) -> list[Finding]:
 
 
 def finding_record(finding: Finding) -> dict:
-    return {
+    record = {
         "claim": finding.claim,
         "uncertainty": finding.uncertainty,
         "evidence": [evidence_record(chunk) for chunk in finding.evidence],
     }
+    if finding.calculation is not None:
+        record["calculation"] = finding.calculation
+    return record
 
 
 def evidence_record(chunk: Chunk) -> dict:
@@ -130,11 +163,17 @@ def evidence_record(chunk: Chunk) -> dict:
     }
 
 
-def excerpt(text: str, limit: int = 320) -> str:
-    collapsed = " ".join(text.split())
-    if len(collapsed) <= limit:
-        return collapsed
-    return collapsed[:limit].rstrip() + "..."
+def excerpt(text: str, claim: str, limit: int = 320) -> str:
+    cleaned = text.strip()
+    if len(cleaned) <= limit:
+        return cleaned
+    terms = set(re.findall(r"\w+", claim.casefold()))
+    best = max(cleaned.splitlines(), key=lambda line: len(terms.intersection(re.findall(r"\w+", line.casefold()))))
+    if best and not cleaned.startswith(best) and best not in cleaned[:limit]:
+        prefix = cleaned[:limit // 3].rstrip()
+        support = best[:limit - len(prefix) - 5].rstrip()
+        return f"{prefix}\n...\n{support}"
+    return cleaned[:limit].rstrip() + "..."
 
 
 def check_calculation(raw: dict, chunks: dict[str, Chunk]) -> tuple[bool, str]:
@@ -155,7 +194,7 @@ def check_calculation(raw: dict, chunks: dict[str, Chunk]) -> tuple[bool, str]:
         if not isinstance(operand, dict):
             return False, "operands"
         value = _number(operand.get("value"))
-        ident = str(operand.get("evidence_id") or "").strip()
+        ident = normalize_evidence_id(operand.get("evidence_id"))
         unit = " ".join(str(operand.get("unit") or "").split())
         chunk = chunks.get(ident)
         if value is None or chunk is None or not unit:
@@ -194,7 +233,7 @@ def number_in_text(value: float, text: str) -> bool:
             forms.add(f"{int(whole):,}.{fraction}")
     for form in forms:
         # A sentence period may follow the number. A decimal point may not.
-        pattern = rf"(?<![\d.]){re.escape(form)}(?![\d.])|(?<![\d.]){re.escape(form)}(?=\.(?!\d))"
+        pattern = rf"(?<![\d.])(?<!\d,){re.escape(form)}(?!\d|[.,]\d)"
         if re.search(pattern, text):
             return True
     return False
@@ -203,9 +242,11 @@ def number_in_text(value: float, text: str) -> bool:
 def _number(value):
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    if isinstance(value, float) and not math.isfinite(value):
+    try:
+        number = float(value)
+    except OverflowError:
         return None
-    return float(value)
+    return number if math.isfinite(number) else None
 
 
 def _unit(value: str) -> str:
@@ -228,5 +269,7 @@ def _apply(op: str, values: list[float]) -> float:
 
 
 def _close(left: float, right: float) -> bool:
+    if not math.isfinite(left):
+        return False
     scale = max(abs(left), abs(right), 1.0)
     return abs(left - right) <= max(1e-6, 1e-4 * scale)

@@ -22,28 +22,26 @@ Claude interprets the question, states research criteria, reads excerpts, extrac
    - If the question names nothing and the plan names nothing, the applicable set is the whole corpus. If the plan names only unknown tickers, the scope stays empty and the miss is recorded.
    - There is no global cap on how many sources a question may name.
 3. **Partition.** Filings for the same company stay together so years can be compared. Companies are packed round-robin into at most `max_partitions` partitions. Packing never drops a filing. Partition ids, document ids, and order are stored on the report.
-4. **Investigate.** Each partition is a depth-1 sub-model call. Retrieval is scoped to one required filing at a time and the hits are interleaved, so the first query or filing cannot fill the passage window. Every required filing gets an initial evidence slot before any filing gets a second passage. A filing the corpus budget stops before searching is recorded as not reached. The child returns findings and optional follow-ups. A follow-up is another sub-model call at depth + 1. It inherits the parent documents and any explicit section restriction, and may narrow that restriction but cannot widen it. Requests outside that scope are clipped and recorded. A follow-up that repeats the same objective, documents, queries, and sections is not run again.
-5. **Aggregate.** Original findings and their chunk provenance stay in the report. When there are more than `aggregate_threshold` findings, the host consolidates them in batches of that size, including a simple cross-company batch when each company contributed one finding. Those calls receive claims, evidence ids, and short excerpts. They do not receive the raw passages again. One provider attempt and a token cushion inside the existing cap are held back for the final synthesis before any optional follow-up or aggregation call. A final call writes the answer.
-6. **Reinvestigate.** Follow-ups are a later breadth-first wave. Every partition gets its initial call before any follow-up is started. Duplicate follow-ups are skipped. Follow-ups are skipped when spending them would consume the final-synthesis reserve.
-7. **Publish.** The answer cites `[chunk:CHUNK_ID]`. Python keeps citations whose chunk was delivered to a completed model call and whose document was in the resolved scope. A statement whose only citations were not delivered is removed. A statement that mixes a delivered citation with an unavailable one is kept and qualified. A finding that cites an id the model was not given is omitted, or kept only with its delivered evidence and an explicit qualification. The problem is recorded. Valid findings remain when other prose or a calculation fails. Missing source evidence and a failed analysis stay in the incomplete section. A host-written coverage note is always appended.
+4. **Investigate.** Each depth-1 call answers the portion of the original question covered by its assigned filings. The prompt lists exact document IDs and treats the original question and criteria as context. Searches run per filing. The window keeps the first hit of the primary query, promotes passages that rank across several queries, and interleaves filings before giving any filing a second slot. The trace records both the per-query hits and the selected window. Passages preserve the corpus text and line breaks.
+5. **Reinvestigate.** Follow-ups run in later breadth-first waves and inherit their parent's document and section restrictions. Python resolves exact IDs and unambiguous filing labels against that inventory and records rejected references. A follow-up can request one immediate neighbor before or after a delivered chunk in the same filing section. The read counts as one corpus operation and uses the existing passage window. The final-synthesis reserve applies to follow-ups and intermediate aggregation.
+6. **Aggregate.** Original findings and chunk provenance stay in the report. For batches above the aggregation threshold, the model consolidates claims using evidence from the batch's own filings and short excerpts. Checked calculations carry through to the final call. Final synthesis compares across batches and writes cited Markdown.
+7. **Publish.** Python checks `[chunk:CHUNK_ID]` citations against the evidence supplied to final synthesis and the resolved scope. It removes statements with unavailable citations and qualifies statements that mix available and unavailable citations. When final synthesis fails, the publisher can still show accepted findings. The answer adds a concise coverage note and can state material content gaps. The report records the detailed diagnostics.
 
 Depth counts investigation calls. Planning and aggregation spend provider attempts and tokens, not investigation depth. `max_depth` 1 runs the initial partitions and still allows a final synthesis. `max_depth` 2 also allows one follow-up wave.
 
 ## Provider contract
 
-Investigation and synthesis share one JSON object:
+Planning returns a small JSON object with the objective, criteria, queries and optional source restrictions. Investigation returns findings, focused follow-ups and uncertainties.
 
 ```json
 {
   "findings": [{"claim": "...", "evidence_ids": ["..."], "uncertainty": null}],
-  "follow_ups": [{"objective": "...", "queries": ["..."], "document_ids": null, "evidence_ids": null}],
-  "unresolved": [],
-  "calculations": [],
-  "answer": null
+  "follow_ups": [{"objective": "...", "queries": ["..."], "document_ids": null, "evidence_ids": null, "adjacent": null}],
+  "unresolved": []
 }
 ```
 
-The final call sets `answer` and may include calculations `{op, operands: [{value, unit, evidence_id}], result, result_unit}`. The plan call uses a smaller object: `objective`, `criteria`, `queries`, `tickers`, `fiscal_years`, `document_ids`, `section_ids`.
+An investigation can attach `calculation: {op, operands: [{value, unit, evidence_id}], result, result_unit}` to the finding that depends on it. Intermediate aggregation returns a JSON object with consolidated `findings`. Final synthesis returns directly cited Markdown. If a legacy JSON response is appended to the Markdown, the publisher keeps the cited Markdown and records the unexpected suffix in diagnostics.
 
 Claude Sonnet 4.5 is called through the Bedrock Converse API. Configuration is `BEDROCK_MODEL_ID` and `BEDROCK_REGION` or `AWS_REGION`. A truncated or unparseable response gets one bounded recovery attempt, within `max_retries` and the provider-attempt cap. A failed call keeps findings already accepted and the run returns an incomplete result. Tests inject a fake transport. Nothing in the test suite sends a paid request.
 
@@ -51,7 +49,9 @@ Claude Sonnet 4.5 is called through the Bedrock Converse API. Configuration is `
 
 Each accepted finding stores the canonical chunk fields: company, ticker, fiscal year, document id, section id, chunk id, `char_start`, `char_end`, and the SEC URL. Those fields are copied from the chunk record. The same sentence from two filings stays two pieces of evidence.
 
-A calculation is published only when the operand numbers occur in the cited chunks, addition and subtraction use one unit, and the arithmetic matches. A failed calculation is omitted and the rest of the answer remains.
+For quantitative questions, the prompts require the model to establish the reporting entity, period, scope and units from headings, tables and notes. They prefer directly reported consolidated values when the question concerns the company as a whole. The model requests focused evidence or states uncertainty when a derived number conflicts with a direct disclosure or when a passage is missing material context.
+
+The validator treats raw, `chunk:`-prefixed and bracketed IDs as equivalent for findings, operands and rereads. A derived finding passes only if each operand number appears in its cited passage, addition and subtraction use matching units, the arithmetic matches, and the evidence carries no declared uncertainty. A rejected finding is withheld from synthesis and fallback. The publisher also suppresses unsupported restatements of a known rejected result in a line citing the same evidence.
 
 Coverage counts are not the same thing as semantic support:
 
@@ -69,7 +69,7 @@ Coverage counts are not the same thing as semantic support:
 
 `ResourceLimits` is enforced by the host before each provider call and corpus operation: `max_depth`, `max_provider_attempts`, `max_partitions`, `max_tokens`, `deadline_seconds`, `max_retries`, `max_corpus_operations`. `passages_per_call`, `max_queries`, and `aggregate_threshold` bound prompt size. They are not caps on how many sources or conclusions a question may have. These configured numbers are not raised to make a call fit.
 
-Before each model call the host reserves a conservative input estimate (about one token per three characters) plus the call's maximum output allowance. If that reservation does not fit in the remaining token budget, the call is not sent. The request timeout is the smaller of `request_timeout_seconds` and the time left before the deadline. After the call, actual usage replaces the reservation. If the provider reports more tokens than the estimate, the output allowance, or `max_tokens`, the report sets `token_overrun` and the answer notes it. The result of that call is kept.
+Before each model call the host reserves a conservative input estimate (about one token per three characters) plus the call's maximum output allowance. If that reservation does not fit in the remaining token budget, the call is not sent. The request timeout is the smaller of `request_timeout_seconds` and the time left before the deadline. After the call, actual usage replaces the reservation. If the provider reports more tokens than the estimate, the output allowance, or `max_tokens`, the report sets `token_overrun`. The result of that call is kept.
 
 When input and output prices in USD per million tokens are both set, the report includes `approximate_cost_usd`. There is no pricing catalog.
 
@@ -83,13 +83,13 @@ When input and output prices in USD per million tokens are both set, the report 
 | `Code/src/evidenceroute/research/rlm/scope.py` | Deterministic source resolution |
 | `Code/src/evidenceroute/research/rlm/partition.py` | Fair filing partitions |
 | `Code/src/evidenceroute/research/rlm/corpus.py` | Read-only corpus view |
-| `Code/src/evidenceroute/research/rlm/provider.py` | JSON calls, fake transport, Bedrock |
+| `Code/src/evidenceroute/research/rlm/provider.py` | JSON and text calls, fake transport, Bedrock |
 | `Code/src/evidenceroute/research/rlm/findings.py` | Provenance and arithmetic |
 | `Code/src/evidenceroute/research/rlm/limits.py` | Budgets |
 | `Code/src/evidenceroute/research/rlm/report.py` | JSON and JSONL output |
 | `Code/examples/run_rlm_research.py` | Owner-operated live command |
 
-The corpus view reads `data/filings_manifest.csv`, `data/companies.csv`, and `data/processed/full-v1/`. It does not write them. Live search uses the existing BM25 index, `BAAI/bge-small-en-v1.5` Qdrant index, reciprocal rank fusion, and the BGE cross-encoder. The command refuses to build or rebuild the vector index.
+The corpus view reads `data/filings_manifest.csv`, `data/companies.csv`, and `data/processed/full-v1/`. Live search uses in-memory BM25, the existing `BAAI/bge-small-en-v1.5` Qdrant index, reciprocal rank fusion, and the BGE cross-encoder. The command refuses to build or rebuild the vector index.
 
 ## Offline tests
 
@@ -112,11 +112,20 @@ The simplified architecture is unchanged. These host corrections are in place:
 - A statement or finding that cites evidence the model was not given is removed or qualified, and the problem is reported. Search misses and failed analysis remain in the incomplete section.
 - The JSON report includes the published answer. The optional trace includes the sanitized request and response.
 
-The next milestone is one real Claude Sonnet 4.5 answer. Run only the first command below. Do not run dev-q2, dev-q3, or a 25-company question until that answer has been read.
+## First live run and targeted corrections
+
+The archived `dev-q1` run at `63506e17e43b7e569a95fe45ac06881a935beef3` completed in 77.18 seconds with 8 provider attempts, 34,780 tokens, 24 corpus operations and estimated cost of $0.232452. Its report, provider trace and terminal output are under `.rlm-runs/dev-q1/`.
+
+- Each initial investigator tried to research the other company. With no document IDs in those requests, the old scheduler ran the queries against the investigator's own filings. The two follow-ups consumed 12 corpus operations. A later follow-up for the correct Goldman Sachs FY2024 filing supplied a ticker and year before the exact ID, which the old resolver rejected. The corrected prompts localize the work, and the host rejects follow-ups naming only companies outside their authorized inventory. It resolves unambiguous labels to exact IDs.
+- The archived answer used parent-only interest income and expense to infer a decline from $6.88 billion to $5.74 billion. The FY2024 consolidated statement instead reports $8,056 million for 2024 and $6,351 million for 2023. The FY2024 MD&A reports a 27% increase. It attributes the increase to higher interest income, partly offset by higher interest expense, and specifies the drivers of each. The parent-only note begins mid-sentence, and the filing's volume/rate table spans multiple chunks.
+- Local hybrid and cross-encoder replay of the six archived FY2024 Goldman Sachs searches reproduced the logged top six for each query. The consolidated MD&A discussion ranked 6th, 11th and 4th in the fused candidates for the three initial searches, then 3rd, 4th and 2nd after reranking. The previous interleave filled the six-passage window before reaching it. The consolidated statement was outside the 20 candidates on those archived searches. A focused query for the consolidated statements and metric brought that statement to hybrid rank 17 and reranked position 6. With the archived hits and the corrected selection, the MD&A discussion reaches slot 4 of the same six-passage window. No shared retrieval change was needed.
+- The trace contains three and seven findings from the two aggregation calls. The old validator rejected all ten because their IDs carried a `chunk:` prefix. Replay with normalized IDs accepted all ten in their original batch scopes. The final response contained cited Markdown followed by JSON with an uncited answer. The old publisher selected the JSON and fell back to intermediate findings. Text-mode replay retains the cited Markdown and drops the suffix. Replaying the old text tests publication mechanics, while the factual result depends on supplying and correctly interpreting the recovered passages in a new run.
+
+The corrections were checked locally with the archived artifacts, cached retrieval models, the canonical corpus and focused offline tests. The model, limits and overall workflow are unchanged. A fresh owner-operated `dev-q1` run is the next step for live validation, followed by different questions to test generalization.
 
 ## Owner-operated live gate
 
-Do not run these until you intend to spend money. They have not been run. Run them from the repository root. The exact first live command is dev-q1. Stop after that answer.
+Run from the repository root when ready to make paid requests. The first command reruns dev-q1 with the original limits.
 
 Set the model id your account is allowed to call. A typical US inference profile is `us.anthropic.claude-sonnet-4-5-20250929-v1:0`; confirm the id in the Bedrock console.
 
@@ -196,7 +205,7 @@ Reject the gate if the answer is generic, cites the wrong company or year, treat
 
 - The host schedules recursion. This is not an open-ended root agent with a free corpus tool loop.
 - Citation checks prove that a delivered chunk was named. They do not prove entailment.
-- Only structured calculations are checked. A wrong number written only in prose can survive.
+- Python checks structured arithmetic and delivered citations. Correct interpretation of reporting scope, units and table columns still depends on the model. A wrong number stated only in prose can survive.
 - Passage, query, and aggregation thresholds bound prompts. They can hide a relevant passage. A filing skipped because the corpus budget ran out is reported as not reached.
 - The pre-call token reserve can refuse a call that would have fit the actual, smaller usage. That refusal is `token_limit`, not a larger budget.
 - Unrecognized company names are recorded when the planner emits them, not by guessing from arbitrary words.
@@ -205,7 +214,7 @@ Reject the gate if the answer is generic, cites the wrong company or year, treat
 
 ## Issue #16 status
 
-Not complete. Offline behavior is implemented and tested. The live demonstration has not been run, so the acceptance item that requires a real Claude Sonnet 4.5 result is open.
+The first Claude Sonnet 4.5 run completed and failed factual acceptance. The targeted offline corrections are implemented. The owner's follow-up live run remains open.
 
 | Acceptance item | Status |
 | --- | --- |
@@ -218,8 +227,8 @@ Not complete. Offline behavior is implemented and tested. The live demonstration
 | Uncertain findings can trigger another look | Implemented and covered offline |
 | Depth, tokens, calls, and latency are tracked | Implemented |
 | Resource limits are enforced by the host | Implemented and covered offline |
-| Final claims point at original passages | Implemented offline; not yet shown on a live answer |
+| Final claims point at original passages | Tested offline with cited Markdown and scoped evidence |
 | Incomplete coverage is not called exhaustive | Implemented |
 | Tests run without paid calls | `Code/tests/test_rlm_research.py` |
-| Reproducible Claude demonstration | First command is dev-q1 above; not executed |
+| Reproducible Claude demonstration | First dev-q1 run archived. Corrected rerun pending. |
 | Ingestion, retrieval, and RAG tests remain | Not modified by this work |
