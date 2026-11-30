@@ -218,8 +218,11 @@ def test_hybrid_checkpoint_round_trip_resumes_with_phrase_free_candidates(tmp_pa
 
     if rerank:
         assert loaded.retrieval.reranker_model_id == "test-checkpoint-reranker"
-        assert dict(hit.ranks)["reranked"] == 1
-        assert hit.rerank_score > 0
+        assert dict(hit.ranks)["dense"] == 1 and dict(hit.ranks)["fused"] >= 1
+        window = next(query for query in hit.queries if query.method == "ranking")
+        assert window.passage_rank == 1 and window.passage_score > 0
+        assert "analytics platform" in " ".join(semantic.text[slice(*map(int, span.split(":")))]
+                                                 for span in window.span_ids)
 
     # A legacy or lexical cache still cannot exceed the lexical inventory.
     for retrieval in (None, RetrievalCheckpoint(mode="lexical")):

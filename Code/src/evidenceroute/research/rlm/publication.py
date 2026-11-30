@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
@@ -12,9 +13,9 @@ from evidenceroute.research.rlm.coverage import SectionTarget
 from evidenceroute.research.rlm.environment import CorpusEnvironment
 from evidenceroute.research.rlm.findings import (
     Finding, _PASSAGE_LIMIT, _sentences, evidence_gap_sentence, evidence_passages, grounded_finding, normalized_claim,
-    present_supported_text, render_findings,
+    present_supported_text, render_findings, unsupported_amount, unsupported_assertion,
 )
-from evidenceroute.research.rlm.obligations import ObligationLedger
+from evidenceroute.research.rlm.obligations import ObligationLedger, slot_id
 from evidenceroute.research.rlm.planning import ResearchPlan
 from evidenceroute.research.rlm.research_coverage import InvocationOutcome
 from evidenceroute.research.rlm.synthesis import (
@@ -25,6 +26,10 @@ from evidenceroute.research.rlm.tools import EvidenceRef
 from evidenceroute.schemas import ResearchResponse
 
 PublicationState = Literal["selected_evidence", "partial_evidence", "insufficient_evidence", "comparison_evidence"]
+_MECHANISM_ASSERTION = re.compile(
+    r"[.!?;\n]|\b(?:new|newly|novel|first[- ]ever|first time|introduced|omitted|absent|never|undisclosed|no|not)\b",
+    re.I,
+)
 
 
 @dataclass(frozen=True)
@@ -224,6 +229,8 @@ def _information_gap(row) -> str:
         label += f" for {slot.source.ticker} FY{slot.source.filing_year}"
         if slot.source.section_id:
             label += f" in {slot.source.section_id}"
+    elif slot.company:
+        label += f" for {slot.company}"
     if row.gap == "scope_not_admitted":
         label += " (scope budget left its eligible locations unassigned)"
     return label
@@ -234,6 +241,8 @@ def publish_coordinated(record, findings: Iterable[Finding], plan: ResearchPlan,
                        required: tuple[SourceOperand, ...] = ()) -> ResearchPublication:
     """Publish actual synthesis selections across all collected trees."""
     findings = tuple(findings)
+    if any(_historical_relationship(row.slot) for row in record.information or ()):
+        return _publish_relationships(record, findings, plan)
     allowed = set(record.acknowledged)
     known = {item.finding_id: item for item in findings if item.finding_id in allowed}
     cited: dict[str, EvidenceRef] = {}
@@ -385,23 +394,33 @@ def publish_coordinated(record, findings: Iterable[Finding], plan: ResearchPlan,
         # A failed synthesis cannot authorize a paraphrase or imply that a
         # source answers the question. Preserve original, acknowledged excerpts.
         scope = set(plan.resolved_targets)
+        local = tuple(row.slot for row in record.information or ()
+                      if record.information_version >= 6 and row.slot.requirement.effective_scope == "source_local")
         by_source = {}
         for finding in findings:
-            for item in finding.evidence:
-                source = item.source
+            supported = finding.finding_id in allowed and any(slot.support(finding) for slot in local)
+            for source in dict.fromkeys(item.source for item in finding.evidence):
                 pair = SectionTarget(source.document_id, source.section_id)
                 if pair in scope:
-                    by_source.setdefault(pair, item)
+                    old = by_source.get(pair)
+                    if old is None or supported and not old[2]:
+                        parts = tuple(item for item in finding.evidence if item.source == source)
+                        text = " ".join(evidence_passages(parts)) if supported else parts[0].quote
+                        by_source[pair] = (source, text, supported)
         if by_source:
             excerpts = list(by_source.values())[:8]
-            lines = [_annotated(item.quote, (item.source,)) for item in excerpts]
-            cited.update((item.source.chunk_id, item.source) for item in excerpts)
+            lines = [_annotated(text, (source,)) for source, text, _ in excerpts]
+            cited.update((source.chunk_id, source) for source, _, _ in excerpts)
             block = "Relevant filing excerpts.\n" + "\n\n".join(lines)
             public.extend((ABSTENTION, block))
             fallback = True
+            if any(supported for _, _, supported in excerpts):
+                disposition = "partial"
     if disposition == "insufficient_evidence" and gaps:
         if not public:
             public.append(ABSTENTION)
+        public.append("Still unresolved—" + "; ".join(gaps) + ".")
+    elif fallback and gaps:
         public.append("Still unresolved—" + "; ".join(gaps) + ".")
     state: PublicationState = (
         "partial_evidence" if fallback else "selected_evidence" if cited
@@ -411,3 +430,145 @@ def publish_coordinated(record, findings: Iterable[Finding], plan: ResearchPlan,
     answer = "\n\n".join(public) or ABSTENTION
     return ResearchPublication(answer, tuple(cited.values()), state, disposition,
                                tuple(conclusions), answer, tuple(cited.values()))
+
+
+def _historical_relationship(slot) -> bool:
+    return slot.requires_relationship or (
+        slot.requirement.effective_scope == "cross_source" and slot.requirement.relation == "novelty")
+
+
+def _publish_relationships(record, findings: tuple[Finding, ...], plan: ResearchPlan) -> ResearchPublication:
+    """Render historical conclusions from relationship outcomes and attributed filing excerpts."""
+    from evidenceroute.research.rlm.comparison import RESOLVED_RELATIONSHIPS
+    from evidenceroute.research.rlm.spans import ends_sentence, starts_continuation
+
+    known = {finding.finding_id: finding for finding in findings}
+    acknowledged = set(record.acknowledged)
+    slots = {slot_id(row.slot): row.slot for row in record.information}
+    paragraphs = []
+    cited = {}
+    shown = set()
+
+    def complete_excerpts(parts):
+        def span_key(part):
+            return int(part.span_id.split(":")[0]) if part.span_id else -1
+
+        text, previous = "", None
+        for part in sorted(parts, key=span_key):
+            adjacent = (previous and previous.span_id and part.span_id
+                        and 0 <= span_key(part) - int(previous.span_id.split(":")[1]) <= 8)
+            if text and adjacent and starts_continuation(part.quote):
+                text += " " + part.quote
+            else:
+                text = "" if starts_continuation(part.quote) else part.quote
+            previous = part
+            if text and ends_sentence(text):
+                yield text
+                text = ""
+
+    def evidence_lines(selected):
+        lines = []
+        for finding in selected:
+            sources = tuple(dict.fromkeys(part.source for part in finding.evidence))
+            for source in sources:
+                parts = tuple(part for part in finding.evidence if part.source == source)
+                for excerpt in complete_excerpts(parts):
+                    key = (source.document_id, normalized_claim(excerpt))
+                    if key not in shown:
+                        shown.add(key)
+                        company = f"{finding.company_name} ({source.ticker})" if finding.company_name else source.ticker
+                        lines.append(_annotated(f"{company} FY{source.fiscal_year} filing. {excerpt}", (source,)))
+                    cited[source.chunk_id] = source
+        return lines
+
+    labels = {
+        "relationship_established": "The cited sources support a relationship",
+        "existing_or_unchanged": "The same mechanism appears in the cited sources",
+        "supported_change": "The cited sources support a change in the mechanism",
+        "expanded_description": "The cited descriptions give different levels of detail about the same mechanism",
+        "changed_qualifier": "The cited disclosures describe the same mechanism with different qualifications",
+        "different_mechanisms": "The cited filings describe different mechanisms",
+        "confirmed_novelty": "The reviewed filings support a newly disclosed mechanism",
+        "possible_change": "The cited evidence supports a possible change",
+        "no_qualifying_evidence": "The complete scoped review found no qualifying evidence",
+        "conflicting": "The cited sources contain conflicting evidence",
+    }
+    settled = set()
+    for outcome in record.relationships:
+        slot = slots.get(outcome.requirement_id)
+        if (slot is None or not _historical_relationship(slot) or outcome.status not in labels
+                or any(fid not in acknowledged or fid not in known for fid in outcome.finding_ids)):
+            continue
+        selected = sorted((known[fid] for fid in outcome.finding_ids),
+                          key=lambda finding: (finding.evidence[0].source.ticker, finding.evidence[0].source.fiscal_year))
+        title = (f"{selected[0].company_name} ({outcome.company}) — " if selected else f"{outcome.company} — ") if outcome.company else ""
+        sources = tuple(dict.fromkeys([part.source for finding in selected for part in finding.evidence]
+                                      + [entry.source for entry in outcome.reviewed if entry.source is not None]))
+        cited.update((source.chunk_id, source) for source in sources)
+        mechanism = outcome.mechanism
+        quotes = evidence_passages(part for finding in selected for part in finding.evidence)
+        if (not mechanism or len(mechanism.split()) > 12 or _MECHANISM_ASSERTION.search(mechanism)
+                or unsupported_amount(mechanism, quotes, include_counts=True)
+                or unsupported_assertion(mechanism, quotes, (source.fiscal_year for source in sources))):
+            mechanism = slot.requirement.subject
+        text = f"{title}{mechanism}. {labels[outcome.status]}."
+        if outcome.status == "existing_or_unchanged" and slot.requirement.relation == "novelty":
+            text += " The earlier disclosure establishes that this mechanism was already reported."
+        paragraphs.append(_annotated(text, sources))
+        paragraphs.extend(evidence_lines(selected))
+        if outcome.status in RESOLVED_RELATIONSHIPS and outcome.status != "conflicting":
+            settled.add(outcome.requirement_id)
+
+    observation_slots = tuple(slot for slot in slots.values() if slot.requirement.effective_scope == "source_local")
+    for slot in observation_slots:
+        relevant = next((finding for finding in findings if slot.support(finding) and
+                         any((part.source.document_id, normalized_claim(part.quote)) not in shown for part in finding.evidence)), None)
+        if relevant:
+            paragraphs.extend(evidence_lines((relevant,)))
+
+    # A mixed request may also contain separately grounded measurements or descriptions.
+    # Use only the original evidence authorized by their individual assessments.
+    for conclusion in record.conclusions:
+        approved = [item for item in conclusion.requirement_assessments
+                    if (slot := slots.get(item.requirement_id)) is not None
+                    and not _historical_relationship(slot) and item.entailment == "supports"
+                    and set(item.finding_ids) <= acknowledged]
+        for assessment in approved:
+            paragraphs.extend(evidence_lines(known[fid] for fid in assessment.finding_ids))
+        if conclusion.difference and any(
+            slots[item.requirement_id].requirement.effective_scope == "derived" for item in approved
+        ):
+            from evidenceroute.research.rlm.synthesis import difference_statement
+
+            sources = tuple(dict.fromkeys(part.source for fid in (
+                conclusion.difference.left.finding_id, conclusion.difference.right.finding_id,
+            ) for part in known[fid].evidence))
+            paragraphs.append(_annotated(difference_statement(conclusion.difference, known), sources))
+
+    by_criterion = {item.requirement_id: item for item in record.relationships}
+    for aggregate in record.aggregates:
+        slot = slots[aggregate.criterion_id]
+        if aggregate.members != slot.dependencies or aggregate.outcome == "unresolved":
+            continue
+        members = [by_criterion[ident] for ident in aggregate.members]
+        sources = tuple(dict.fromkeys(
+            part.source for item in members for fid in item.finding_ids for part in known[fid].evidence
+        ))
+        label = ("The assessed companies disclosed a shared mechanism" if aggregate.outcome == "shared_mechanism"
+                 else "The assessed companies disclosed different mechanisms")
+        paragraphs.insert(0, _annotated(f"{slot.requirement.subject}. {label} across {len(members)} companies.", sources))
+        cited.update((source.chunk_id, source) for source in sources)
+
+    gaps = [_information_gap(row) for row in record.information
+            if not row.slot.dependency_of and (row.gap or _historical_relationship(row.slot) and slot_id(row.slot) not in settled)]
+    gaps.extend(f"{item.company} FY{item.fiscal_year} ({item.reason.replace('_', ' ')})"
+                for item in plan.missing_requirements)
+    disposition = ("answered" if paragraphs and not gaps else "partial" if paragraphs else "insufficient_evidence")
+    if not paragraphs:
+        paragraphs.append(ABSTENTION)
+    if gaps:
+        paragraphs.append("Still unresolved. " + ", ".join(dict.fromkeys(gaps)) + ".")
+    answer = "\n\n".join(paragraphs)
+    return ResearchPublication(answer, tuple(cited.values()),
+                               "comparison_evidence" if settled else "partial_evidence" if cited else "insufficient_evidence",
+                               disposition, (), answer, tuple(cited.values()))

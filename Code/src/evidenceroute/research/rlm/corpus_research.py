@@ -6,7 +6,6 @@ from collections.abc import Iterator
 from copy import copy
 from dataclasses import asdict, dataclass, replace
 from typing import Literal
-from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -14,9 +13,10 @@ from evidenceroute.research.rlm.adaptive_scope import ScopeProbe, adapt_inferred
 from evidenceroute.research.rlm.budget import BudgetUsage, SharedBudget, SharedLimits
 from evidenceroute.research.rlm.comparison import Comparison, render_comparative_scope, render_comparisons
 from evidenceroute.research.rlm.discovery import CorpusScan, DiscoverySpec, discover_research_plan, scan_research_plan
+from evidenceroute.research.rlm.diagnostics import trace_run, trace_run_id
 from evidenceroute.research.rlm.controller import ExecutionTrace
 from evidenceroute.research.rlm.coverage import SectionTarget
-from evidenceroute.research.rlm.coordination import SynthesisRecord, collect, synthesize, synthesis_groups
+from evidenceroute.research.rlm.coordination import SynthesisRecord, aggregation_jobs, collect, synthesize, synthesis_groups
 from evidenceroute.research.rlm.obligations import (
     INFORMATION_VERSION, ObligationLedger, ObligationProgress, compile_information, compile_obligations,
     omitted_dependencies, prioritize_locations, required_for_answer,
@@ -379,6 +379,7 @@ def _diagnostics(
             "decisions": decisions}
 
 
+@trace_run
 def execute_corpus_research(
     plan: ResearchPlan, runner: RecursiveResearch, *, limits: CorpusLimits, max_groups: int = 2,
     scan_terms: tuple[str, ...] | None = None, root_guidance: str | None = None,
@@ -412,10 +413,16 @@ def execute_corpus_research(
     deadline = started + limits.deadline_seconds
     if _deadline is not None:
         deadline = min(deadline, _deadline)
-    run_id = uuid4().hex
+    run_id = trace_run_id()
     scan_deadline = min(deadline, started + limits.scan_deadline_seconds)
     scan_pages = limits.max_scan_pages if limits.max_scan_pages is not None else limits.max_scan_chunks
     semantic_limit = scan_pages // 3 if limits.max_semantic_queries is None else limits.max_semantic_queries
+    ledger = None
+    if coordinated:
+        obligations = compile_obligations(plan, runner.corpus)
+        ledger = ObligationLedger(obligations, information=compile_information(plan, obligations),
+                                  admitted_locations=set())
+        ledger.retain(runner._prior_findings, prior=True)
     scope_probe = None
     scope_seeds = {}
     if _adapt_inferred_scope and review_discovery and _target_companies is None:
@@ -433,9 +440,13 @@ def execute_corpus_research(
         plan, scope_probe, scope_seeds = adapt_inferred_scope(
             plan, runner.corpus, discovery, max_chunks=limits.max_scan_chunks // 4,
             max_pages=(semantic_limit if runner.corpus.retrieval_mode == "hybrid" else scan_pages) // 4,
-            deadline=scan_deadline, clock=clock, fits=fits,
+            deadline=scan_deadline, clock=clock, fits=fits, information=() if ledger is None else ledger.information,
         )
         plan = normalize_plan(plan)
+        if ledger is not None:
+            obligations = compile_obligations(plan, runner.corpus)
+            ledger.obligations = obligations
+            ledger.information = compile_information(plan, obligations)
     work_plan = plan
     if _target_companies is not None:
         selected_companies = set(_target_companies)
@@ -492,7 +503,8 @@ def execute_corpus_research(
             scan_plan = plan if plan.intent.comprehensive or _cached_scan is not None else work_plan
             scan = discover_research_plan(
                 runner.corpus, scan_plan, discovery, previous=_cached_scan,
-                max_semantic_queries=semantic_limit - probe_semantic, **options,
+                max_semantic_queries=semantic_limit - probe_semantic,
+                information=ledger.information if ledger else None, **options,
             )
         else:
             scan = scan_research_plan(runner.corpus, work_plan, scan_terms, **options)
@@ -505,14 +517,19 @@ def execute_corpus_research(
             runner.comparison_scan = scan
         else:
             runner.discovery_scan = scan
-    ledger = None
-    if coordinated:
+    if ledger is not None:
         runner = copy(runner)
-        obligations = compile_obligations(plan, runner.corpus)
-        ledger = ObligationLedger(obligations, information=compile_information(plan, obligations),
-                                  admitted_locations=set())
-        ledger.retain(runner._prior_findings, prior=True)
         runner._ledger = ledger
+        from evidenceroute.research.rlm.diagnostics import trace_event
+        from evidenceroute.research.rlm.obligations import slot_id
+
+        trace_event("compiled_requirements", {
+            "run_id": run_id,
+            "slots": [{"id": slot_id(slot), **slot.packet_requirement(),
+                       "locations": [asdict(pair) for pair in slot.locations],
+                       "dependencies": slot.dependencies, "dependency_of": slot.dependency_of}
+                      for slot in ledger.information],
+        })
     if coordinated or review_discovery and (_recover_evidence or plan.additional_locations is not None):
         if scan is None:
             runner = copy(runner)
@@ -559,8 +576,12 @@ def execute_corpus_research(
     synthesis_steps = ()
     limits_slots = runner.finalization.finalization_attempts if runner.finalization else 1
     planned_batches = min(len(schedule), limits.max_batches)
+    collection_weights = tuple(sum(1 + sum(pair not in plan.optional_targets for pair in group.targets)
+                                   for group in batch) for batch in schedule[:planned_batches])
     planned_companies = tuple(group.ticker for batch in schedule[:limits.max_batches] for group in batch)
     planned_packets = len(synthesis_groups(ledger, plan, planned_companies)) if ledger else 0
+    if ledger is not None:
+        planned_packets += sum(1 for _ in aggregation_jobs(ledger.information))
     # Reserve an initial request per packet and a correction for a small synthesis.
     synthesis_slots = min(max(0, limits.max_provider_attempts - len(planned_companies)),
                           planned_packets + int(planned_packets == 1 and limits_slots > 1))
@@ -595,11 +616,13 @@ def execute_corpus_research(
             if not selected_groups:
                 stop = "insufficient_collection_budget"
                 break
-            # Share the remaining attempts across pending batches while reclaiming unused allocations.
-            future = max(1, planned_batches - number + 1)
-            if future > 1:
-                caps["max_provider_attempts"] = min(caps["max_provider_attempts"],
-                    max(len(selected_groups), remaining["max_provider_attempts"] // future))
+            # Settle unused capacity before dividing the next bounded batch.
+            pending_weights = collection_weights[number - 1:]
+            if len(pending_weights) > 1:
+                weight, total = pending_weights[0], sum(pending_weights)
+                for cap, minimum in (("max_provider_attempts", len(selected_groups)),
+                                     ("max_corpus_attempts", weight), ("max_reported_tokens", 1)):
+                    caps[cap] = min(caps[cap], max(minimum, remaining[cap] * weight // total))
             groups = tuple(selected_groups)
             shared_limits = shared_limits.model_copy(update=caps)
         batch_runner = runner
@@ -622,8 +645,13 @@ def execute_corpus_research(
                                         (*ledger.obligations, *ledger.information)):
                     pending[group.ticker] = "partial_collection_scope"
             ledger.admitted_locations.update(batch_scope)
+        batch_deadline = deadline
+        if coordinated and number < planned_batches:
+            pending_weights = collection_weights[number - 1:]
+            now = clock()
+            batch_deadline = now + (deadline - now) * pending_weights[0] / sum(pending_weights)
         budget = SharedBudget(batch_runner.shared_limits, clock, finalization=runner.finalization,
-                              deadline=deadline, collection=coordinated)
+                              deadline=batch_deadline, collection=coordinated)
         prefix = f"{run_id}.batch-{number}."
         try:
             if coordinated:
@@ -672,16 +700,11 @@ def execute_corpus_research(
         final_slots = min(max(synthesis_slots, outstanding), room)
         recovery_slots = 0
         if ledger.information:
-            from evidenceroute.research.rlm.coordination import _needs_cross_aggregation
-
             gaps = [row for row in ledger.information_progress()
-                    if row.gap in {"no_responsive_evidence", "not_acknowledged", "not_retrieved"}
-                    and not row.slot.dependency_of]
+                    if row.gap in {"no_responsive_evidence", "not_acknowledged", "not_retrieved", "semantic_match_unresolved"}
+                    and row.slot.requirement.effective_scope == "source_local"]
             remaining_corpus = max(0, limits.max_corpus_attempts - used["corpus_attempts"])
             recovery_slots = min(2, remaining_corpus) if gaps else 0
-            groups_now = synthesis_groups(ledger, plan, work_plan.requested_companies)
-            if _needs_cross_aggregation(plan, groups_now) and room > final_slots:
-                final_slots += 1
             if recovery_slots and room > final_slots:
                 final_slots += 1
         relationship_only = plan.intent.objective == "year_over_year" and planned_packets == 0

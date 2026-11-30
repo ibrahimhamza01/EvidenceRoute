@@ -12,6 +12,7 @@ from evidenceroute.research.rlm.controller import ModelAttempt
 from evidenceroute.research.rlm.corpus_research import (
     CorpusLimits, CorpusResearchResult, CorpusUsage, execute_corpus_research,
 )
+from evidenceroute.research.rlm.diagnostics import trace_event, trace_run
 from evidenceroute.research.rlm.interpretation import (
     BedrockIntentInterpreter, InterpretationBudget, InterpretationLimits, InterpretationOutcome,
     InterpretationValidationFailure,
@@ -70,6 +71,7 @@ def generate_rlm_answer(
     ).response
 
 
+@trace_run
 def research_question(
     question: str, runner: RecursiveResearch, *, limits: CorpusLimits,
     interpretation_limits: InterpretationLimits | None = None,
@@ -110,7 +112,13 @@ def research_question(
         if clock() >= budget.deadline:
             raise BudgetExceeded("deadline")
     except (BudgetExceeded, ClaudeModelError) as exc:
-        outcome = InterpretationOutcome("failed", str(exc))
+        failures = interpreter.validation_failures if interpreter is not None else ()
+        missing_criteria = any(issue.code == "criteria_required" for failure in failures for issue in failure.issues)
+        outcome = InterpretationOutcome(
+            "failed", str(exc),
+            "The requested research criteria could not be resolved within the interpretation allowance."
+            if missing_criteria else None,
+        )
         plan = None
     except Exception:
         outcome = InterpretationOutcome("failed", "interpretation_failed")
@@ -126,6 +134,14 @@ def research_question(
         interpreter.validation_failures if attempts else (),
         interpreter.correction_attempt if attempts else None,
     )
+    trace_event("interpretation", {
+        "status": outcome.status, "stop_reason": outcome.stop_reason, "section_selection": outcome.section_selection,
+        "intent": outcome.intent.model_dump() if outcome.intent else None, "correction_attempt": interpretation.correction_attempt,
+        "validation_failures": [
+            {"attempt": failure.attempt, "issues": [issue.__dict__ for issue in failure.issues]}
+            for failure in interpretation.validation_failures
+        ],
+    })
     remaining_seconds = deadline - settled
     result = None
     if plan is not None and remaining_seconds > 0:

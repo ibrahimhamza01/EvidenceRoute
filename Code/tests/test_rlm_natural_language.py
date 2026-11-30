@@ -829,7 +829,10 @@ def test_conflicting_scope_echo_is_rejected_and_correction_cannot_adopt_it(corpu
 
 
 def test_correction_can_reuse_valid_literal_period_operands(corpus):
-    scope = dict(companies=["AAPL"], fiscal_years=[2024], section_selection="explicit", section_ids=["item_7"])
+    scope = dict(companies=["AAPL"], fiscal_years=[2024], section_selection="explicit", section_ids=["item_7"],
+                 topic="Quarterly expenses", information_requirements=[
+                     {"kind": "relationship", "subject": "quarterly expenses", "scope": "cross_source"},
+                 ])
     first = _comparison(**scope, required_operands=[
         {**_operand("AAPL", 2024, "item_7"), "period_text": period} for period in ("first quarter", "second quarter")
     ]) | {"private extra": "private value"}
@@ -843,7 +846,7 @@ def test_correction_can_reuse_valid_literal_period_operands(corpus):
 def test_legacy_execution_flags_cannot_override_compiled_comparison(corpus):
     data = _structured(
         mode="generic_synthesis", fiscal_years=[2023, 2024], section_selection="explicit",
-        section_ids=["item_7"], objective="year_over_year", comprehensive=False,
+        section_ids=["item_7"], objective="year_over_year", comprehensive=False, topic="Item 7 disclosures",
     )
     transport = MockTransport([_interpretation(data | {"objective": "ignored", "comprehensive": False})])
     result = _run(corpus, transport, max_batches=0, question="Compare Apple's FY2023 and FY2024 Item 7 disclosures.")
@@ -966,7 +969,8 @@ def test_single_source_response_uses_the_shared_contract(corpus):
     question = "What does Apple's FY2024 MD&A disclose?"
     statement = "Apple describes its financial results in MD&A."
     result = _run(
-        corpus, MockTransport([_interpretation(_structured(section_selection="explicit", section_ids=["item_7"]))]),
+        corpus, MockTransport([_interpretation(_structured(section_selection="explicit", section_ids=["item_7"],
+                                                          topic="MD&A disclosures"))]),
         research_factory=_scripted_factory(corpus, [], statement=statement), question=question,
     )
     response = result.response
@@ -1185,16 +1189,24 @@ def test_ambiguous_and_unsupported_objectives_stay_explicit(corpus, data, questi
     assert result.plan is result.research is None
 
 
-def test_over_capacity_comparison_is_qualified_instead_of_truncated(corpus):
+def test_incomplete_explicit_operand_list_requires_correction(corpus):
     data = _comparison(
         companies=[f"Company {index}" for index in range(9)], fiscal_years=[2024],
         required_operands=[_operand(f"Company {index}", 2024, "item_1a") for index in range(8)],
+        topic="risk factors",
     )
-    result = _run(corpus, MockTransport([_interpretation(data)]), question="Compare all nine companies' FY2024 risk factors.")
+    correction = _comparison(
+        companies=data["requirements"]["companies"], fiscal_years=[2024], topic="risk factors",
+        required_operands=[_operand(f"Company {index}", 2024, "item_1a") for index in range(9)],
+        information_requirements=[{"kind": "description", "subject": "risk factors",
+                                   "scope": "source_local", "instantiation": "each_source"}],
+    )
+    result = _run(corpus, MockTransport([_interpretation(data), _interpretation(correction)]),
+                  question="Compare all nine companies' FY2024 risk factors.", max_batches=0)
     outcome = result.interpretation.outcome
-    assert outcome.status == "unsupported" and outcome.stop_reason == "unsupported_operand_capacity"
-    assert "eight" in outcome.explanation and "not truncated" in outcome.explanation
-    assert result.plan is None and len(result.interpretation.attempts) == 1
+    assert result.interpretation.validation_failures[0].issues[0].code == "operand_omits_required_source"
+    assert outcome.status == "ready" and len(result.interpretation.attempts) == 2
+    assert len(result.plan.requested_companies) == result.plan.required_target_count == 9
 
 
 def test_correction_cannot_drop_explicit_comparative_requirements(corpus):

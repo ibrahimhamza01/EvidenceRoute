@@ -13,7 +13,7 @@ from evidenceroute.research.rlm.coverage import SectionTarget
 from evidenceroute.research.rlm.discovery import CorpusScan, _MEASURE_QUALIFIERS, _SECTION_ALIASES
 from evidenceroute.research.rlm.environment import CorpusEnvironment
 from evidenceroute.research.rlm.findings import BoundRequirementAssessment, Finding, _CAUSAL, evidence_passages, finding_signature, normalized_claim, quantities
-from evidenceroute.research.rlm.planning import InformationRequirement, ResearchPlan
+from evidenceroute.research.rlm.planning import InformationRequirement, ResearchIntent, ResearchPlan
 from evidenceroute.research.rlm.spans import passage_spans
 from evidenceroute.research.rlm.synthesis import (
     BoundDifference, SourceOperand, distinct_operand_support, measurement_matches,
@@ -22,7 +22,7 @@ from evidenceroute.research.rlm.tools import EvidenceRef
 from evidenceroute.retrieval.tokenization import tokenize
 
 
-INFORMATION_VERSION = 5
+INFORMATION_VERSION = 6
 
 _CHANGE = re.compile(r"\b(?:increas\w*|decreas\w*|rose|ris(?:e|ing)|fell|fall\w*|declin\w*|"
                      r"grew|grow\w*|drop\w*|down|up|flat|unchanged|compar\w*|versus|vs)\b"
@@ -241,6 +241,10 @@ def slot_id(slot: "InformationSlot") -> str:
     ))
     if item.scope or item.relation or slot.company or slot.dependency_of:
         raw += "|" + "|".join((item.effective_scope, item.relation or "", slot.company or "", slot.dependency_of or ""))
+    if slot.identity_version >= 6:
+        raw += "|" + (item.instantiation or "") + "|" + (item.aggregation or "")
+        if slot.source and slot.source.period_text:
+            raw += "|" + slot.source.period_text
     return "r" + hashlib.sha256(raw.encode()).hexdigest()[:10]
 
 
@@ -288,6 +292,30 @@ def _fallback_requirements(plan: ResearchPlan, *, legacy: bool = False) -> tuple
     return tuple(dict.fromkeys(requirements))
 
 
+def fallback_interpreted_requirements(intent: ResearchIntent, mode: str) -> tuple[InformationRequirement, ...]:
+    """Recover a single explicit topic or an older supported quantitative request."""
+    question, topic = intent.question, intent.topic
+    years, companies = len(set(intent.fiscal_years)), len(set(intent.companies))
+    recovered = _fallback_requirements(ResearchPlan(intent, (), (), ()))
+    if recovered:
+        return recovered
+    components = re.split(r"(?:\s*,?\s+and\s+|\?\s*)(?=(?:what|why|how|whether|which|list|compare)\b)|;",
+                          question.strip().rstrip("?"), flags=re.I)
+    if (len(topic) > 100 or not _words(topic).intersection(_words(question))
+            or len(list(filter(str.strip, components))) > 1
+            or intent.company_selection == "all" and years > 1):
+        return ()
+    related = mode != "review"
+    instantiation = ("each_company" if related and years > 1 and companies == 1
+                     else "each_source" if not related and intent.company_selection == "all" else "once")
+    return (InformationRequirement(
+        kind="relationship" if related else "description", subject=topic,
+        scope="cross_source" if related else "source_local",
+        relation=("novelty" if mode == "ai_infrastructure_comparison" else "comparison") if related else None,
+        instantiation=instantiation,
+    ),)
+
+
 def _attachment(clause: str, subject: frozenset[str], related: frozenset[str], item: InformationRequirement) -> int:
     """Prefer a quantity on the requested entity and metric over an unrelated figure."""
     if item.kind in {"value", "change"}:
@@ -312,6 +340,12 @@ class InformationSlot:
     check_measurement_scope: bool = False
     check_argument_role: bool = False
     accept_reported_change: bool = False
+    identity_version: int = 5
+
+    @property
+    def requires_relationship(self) -> bool:
+        return (self.identity_version >= 6 and self.requirement.effective_scope == "cross_source"
+                and self.requirement.kind == "relationship")
 
     def packet_requirement(self) -> dict:
         row = self.requirement.model_dump(exclude_defaults=True, exclude={"per_source"})
@@ -321,6 +355,18 @@ class InformationSlot:
         if self.company:
             row["company"] = self.company
         return row
+
+    def same_local_observation(self, other: "InformationSlot") -> bool:
+        """Stable slot IDs may distinguish consumers of the same assessed observation."""
+        a, b = self.requirement, other.requirement
+        return (self.identity_version >= 6 and other.identity_version >= 6
+                and a.effective_scope == b.effective_scope == "source_local"
+                and self.locations == other.locations and self.source == other.source
+                and (self.company is None or other.company is None or self.company == other.company)
+                and (a.kind, normalized_claim(a.subject), normalized_claim(a.related), a.periods, a.relation)
+                == (b.kind, normalized_claim(b.subject), normalized_claim(b.related), b.periods, b.relation)
+                and self.check_measurement_scope == other.check_measurement_scope
+                and self.check_argument_role == other.check_argument_role)
 
     def rank(self, text: str, filing_year: int | None = None, *, answer: bool = False) -> tuple[int, int, int, int]:
         """Rank local metric, relation and reporting-period signals for retrieval ordering."""
@@ -749,10 +795,95 @@ def _information_sources(sources: tuple[Obligation, ...], section_id: str | None
 
 
 
+def _compile_scoped_information(plan: ResearchPlan, obligations: tuple[Obligation, ...]) -> tuple[InformationSlot, ...]:
+    """Instantiate semantic criteria over source obligations before any retrieval."""
+    slots: dict[str, InformationSlot] = {}
+
+    def add(item, eligible, *, source=None, company=None, parent=None, dependencies=()):
+        locations = tuple(dict.fromkeys(pair for obligation in eligible for pair in obligation.locations
+                                        if item.section_id in (None, pair.section_id)))
+        slot = InformationSlot(
+            item, locations, source, company, parent, tuple(dependencies),
+            check_measurement_scope=item.kind == "value" or item.effective_scope == "derived",
+            check_argument_role=item.kind == "explanation",
+            accept_reported_change=item.kind == "change" and item.effective_scope == "derived",
+            identity_version=6,
+        )
+        ident = slot_id(slot)
+        slots[ident] = slot
+        return ident
+
+    def instantiate(item):
+        eligible = tuple(obligation for obligation in obligations
+                         if item.section_id is None or obligation.operand.section_id in (None, item.section_id))
+        mode = item.instantiation or ("each_source" if item.per_source or (
+            item.effective_scope == "source_local" and plan.intent.comprehensive and not item.periods
+        ) else "once")
+        if item.effective_scope == "corpus":
+            cross = item.relation is not None or item.kind in {"change", "difference"}
+            child = item.model_copy(update={"scope": "cross_source" if cross else "source_local",
+                                           "instantiation": "each_company" if cross else "each_source",
+                                           "aggregation": None})
+            return [add(item, eligible, dependencies=instantiate(child))]
+        if item.effective_scope == "source_local":
+            years = tuple(period for period in item.periods
+                          if any(_filing_reports(period, year) for year in plan.intent.fiscal_years))
+            if years and mode != "each_source":
+                eligible = tuple(row for row in eligible
+                                 if any(_filing_reports(period, row.operand.filing_year) for period in years))
+            if mode == "each_source":
+                return [add(item.model_copy(update={
+                    "periods": tuple(period for period in item.periods if period not in years
+                                     or len(years) == 1 or _filing_reports(period, row.operand.filing_year)),
+                }), (row,), source=row.operand) for row in eligible] or [add(item, ())]
+            if mode == "each_section" and item.section_id is None:
+                return [add(item.model_copy(update={"section_id": section}), eligible)
+                        for section in plan.intent.section_ids]
+            if mode == "each_company":
+                return [add(item, tuple(row for row in eligible if row.operand.ticker == company), company=company)
+                        for company in plan.requested_companies]
+            return [add(item, eligible, source=eligible[0].operand if len(eligible) == 1 else None)]
+
+        company_local = (mode == "each_company" or item.relation == "novelty"
+                         or item.effective_scope == "cross_source" and plan.intent.objective == "year_over_year"
+                         and item.instantiation is None)
+        result = []
+        for company in plan.requested_companies if company_local else (None,):
+            members = tuple(row for row in eligible if company is None or row.operand.ticker == company)
+            ident = add(item, members, company=company)
+            dependencies = []
+            kind = "value" if item.kind in {"value", "change", "difference"} else "description"
+            for row in members:
+                periods = tuple(period for period in item.periods if _filing_reports(period, row.operand.filing_year))
+                observation = InformationRequirement(kind=kind, subject=item.subject, related=item.related,
+                    periods=periods, section_id=item.section_id, scope="source_local", instantiation="each_source")
+                dependencies.append(add(observation, (row,), source=row.operand, parent=ident))
+            for period in item.periods:
+                if any(_filing_reports(period, row.operand.filing_year) for row in members):
+                    continue
+                observation = InformationRequirement(kind=kind, subject=item.subject, related=item.related,
+                    periods=(period,), section_id=item.section_id, scope="source_local", instantiation="once")
+                dependencies.append(add(observation, members, company=company, parent=ident))
+            slots[ident] = replace(slots[ident], dependencies=tuple(dict.fromkeys(dependencies)))
+            result.append(ident)
+        return result
+
+    for item in plan.intent.information_requirements:
+        instantiate(item)
+    return tuple(sorted(slots.values(), key=lambda slot: bool(slot.dependency_of)))
+
+
 def compile_information(plan: ResearchPlan, obligations: tuple[Obligation, ...], *,
                         legacy: bool = False, version: int = INFORMATION_VERSION) -> tuple[InformationSlot, ...]:
     if legacy or version < 3:
         return _compile_legacy_information(plan, obligations, legacy=legacy)
+    if version >= 6 and any(item.scope or item.instantiation for item in plan.intent.information_requirements):
+        scoped = tuple(item for item in plan.intent.information_requirements if item.scope or item.instantiation)
+        unscoped = tuple(item for item in plan.intent.information_requirements if item not in scoped)
+        scoped_plan = replace(plan, intent=plan.intent.model_copy(update={"information_requirements": scoped}))
+        old_plan = replace(plan, intent=plan.intent.model_copy(update={"information_requirements": unscoped}))
+        return (*_compile_scoped_information(scoped_plan, obligations),
+                *(compile_information(old_plan, obligations, version=5) if unscoped else ()))
     intent = plan.intent
     requirements = list(dict.fromkeys(intent.information_requirements))
     if version >= 5:
@@ -929,6 +1060,36 @@ class ObligationLedger:
     reviewed_spans: dict[str, list] = field(default_factory=dict)
     admitted_locations: set[SectionTarget] | None = None
 
+    def resolved_relationships(self) -> set[str]:
+        by_criterion: dict[str, list[CompanyRelationship]] = {}
+        for outcome in self.relationships.values():
+            by_criterion.setdefault(outcome.requirement_id, []).append(outcome)
+        resolved = set()
+        for slot in self.information:
+            ident = slot_id(slot)
+            outcomes = by_criterion.get(ident, ())
+            if not outcomes or any(item.status not in RESOLVED_RELATIONSHIPS
+                                   or slot.requires_relationship and item.status == "conflicting" for item in outcomes):
+                continue
+            if slot.requires_relationship and slot.requirement.relation == "novelty":
+                supported = [dependency for dependency in self.information
+                             if dependency.dependency_of == ident and dependency.source]
+                latest = max((item.source.filing_year for item in supported), default=None)
+                def evidence_key(part):
+                    return part.source.document_id, part.source.section_id, normalized_claim(part.quote)
+
+                used = {evidence_key(part) for outcome in outcomes for fid in outcome.finding_ids
+                        for part in self.findings[fid].evidence}
+                missing = any(
+                    any(dependency.source.filing_year == latest and dependency.support(finding) for dependency in supported)
+                    and not {evidence_key(part) for part in finding.evidence} <= used
+                    for finding in self.findings.values()
+                )
+                if missing and all(item.status != "confirmed_novelty" for item in outcomes):
+                    continue
+            resolved.add(ident)
+        return resolved
+
     def observe(self, refs: tuple[EvidenceRef, ...], *, acknowledged: bool = False) -> None:
         store = self.acknowledged if acknowledged else self.retrieved
         for ref in refs:
@@ -947,10 +1108,11 @@ class ObligationLedger:
         scope = set(partitions)
         supported = {slot_id(item) for item in self.information
                      if scope.intersection(item.locations) and item.covered(findings)}
-        resolved = {ident for ident, outcome in self.relationships.items() if outcome.status in RESOLVED_RELATIONSHIPS}
+        resolved = self.resolved_relationships()
         return tuple(item for item in self.information
                      if item.requirement.effective_scope not in {"derived", "corpus"}
                      and scope.intersection(item.locations)
+                     and not item.requires_relationship
                      and (slot_id(item) not in supported or item.company and not item.dependency_of)
                      and item.dependency_of not in supported and item.dependency_of not in resolved
                      and slot_id(item) not in resolved)
@@ -987,7 +1149,9 @@ class ObligationLedger:
             in_scope = tuple(finding for finding in findings if slot.in_scope(finding)
                              and finding.analysis_status == "analyzed" and not finding.conflict)
             validated = tuple(
-                finding.finding_id for finding in in_scope if slot.grounded(finding)
+                finding.finding_id for finding in in_scope
+                if (slot.support(finding) if slot.identity_version >= 6 and slot.dependency_of
+                    else slot.grounded(finding))
                 and not any(item.requirement_id == slot_id(slot) and item.entailment == "does_not_support"
                             for item in finding.requirement_assessments)
             )
@@ -1011,13 +1175,16 @@ class ObligationLedger:
                               if binding.finding_id in self.findings)
                 return bool(bound) and slot.grounded_binding(bound, conclusion.statement)
 
-            answered = not (slot.company and not slot.dependency_of) and any(
+            answered = not slot.requires_relationship and not (
+                slot.company and not slot.dependency_of and slot.requirement.effective_scope != "source_local"
+            ) and any(
                 change_established(conclusion)
                 and slot.covered(tuple(self.findings[binding.finding_id] for binding in conclusion.bindings),
                                  conclusion.statement, conclusion.requirement_assessments)
                 for conclusion in conclusions if conclusion.disposition != "insufficient_evidence"
             )
-            gap = (None if answered else "unavailable_source" if not slot.locations
+            gap = (None if answered or slot.identity_version >= 6 and slot.dependency_of and validated
+                   else "unavailable_source" if not slot.locations
                    else "scope_not_admitted" if self.admitted_locations is not None and not in_scope
                    and not self.admitted_locations.intersection(slot.locations)
                    else "no_responsive_evidence" if not in_scope
@@ -1025,11 +1192,12 @@ class ObligationLedger:
                    else "not_delivered_to_synthesis" if not offered
                    else "not_addressed_in_answer")
             rows.append(InformationProgress(slot, validated, offered, selected, gap))
-        resolved = {ident for ident, outcome in self.relationships.items() if outcome.status in RESOLVED_RELATIONSHIPS}
+        resolved = self.resolved_relationships()
         answered = resolved | {slot_id(row.slot) for row in rows if row.gap is None}
         return tuple(
             replace(row, gap=None) if slot_id(row.slot) in resolved or row.slot.dependency_of in answered or (
-                row.slot.requirement.effective_scope == "corpus" and bool(row.slot.dependencies)
+                row.slot.requirement.effective_scope == "corpus" and row.slot.requirement.aggregation != "compare"
+                and bool(row.slot.dependencies)
                 and set(row.slot.dependencies) <= answered
             ) else row for row in rows
         )

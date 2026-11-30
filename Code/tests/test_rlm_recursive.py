@@ -3436,10 +3436,17 @@ def test_reconstructed_forbidden_operands_correction_reaches_comparative_investi
         {"ticker": "NVDA", "filing_year": year, "section_id": RISK} for year in (2023, 2024)
     ]}}
     chunks = [corpus.read_chunks(doc, RISK).items[0] for doc in (old, new)]
+    captures = [
+        {**_span_draft(chunk), "requirement_assessments": [{
+            "requirement_id": f"r{index}", "entailment": "supports",
+            "rationale": "The cited span describes supply interruptions affecting operations.",
+        }]}
+        for index, chunk in enumerate(chunks, start=2)
+    ]
     sessions = stub_bedrock(monkeypatch, [
         [converse_reply(tool("interpret_research_question", **initial), "invalid-intent"),
          converse_reply(tool("interpret_research_question", **corrected), "corrected-intent")],
-        [converse_reply(tool("submit_findings", findings=[_span_draft(chunk) for chunk in chunks],
+        [converse_reply(tool("submit_findings", findings=captures,
                              sufficiency="sufficient"), "capture")],
         [converse_reply(tool("synthesize_research", relationships=[{
              "requirement": "r1", "status": "existing_or_unchanged", "statement": "Both filings report supply interruptions.",

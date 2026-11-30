@@ -189,7 +189,8 @@ def main(argv=None):
     parser.add_argument("--live", action="store_true", help="Authorize paid Bedrock verification requests.")
     parser.add_argument("--checkpoint", type=Path, help="Source research checkpoint.")
     parser.add_argument("--limits-file", type=Path, help="Explicit JSON verification limits.")
-    parser.add_argument("--kind", choices=("all", "findings", "comparisons"), default="all", help="Cases to review.")
+    parser.add_argument("--kind", choices=("all", "findings", "comparisons", "relationships"), default="all",
+                        help="Cases to review.")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--recover", action="store_true", help="Review bounded pairs proposed from retained checkpoint findings.")
     parser.add_argument("--company", action="append", help="Select a ticker for --recover. Repeat for multiple companies.")
@@ -203,7 +204,7 @@ def main(argv=None):
     if args.company and not args.recover:
         parser.error("--company requires --recover.")
     if args.outstanding and args.kind != "all":
-        parser.error("--outstanding uses the current comparison and finding inventory. Omit --kind.")
+        parser.error("--outstanding uses the current verification inventory. Omit --kind.")
     if args.save_checkpoint and not args.checkpoint:
         parser.error("--save-checkpoint requires --checkpoint.")
     corpus = CorpusEnvironment()
@@ -230,8 +231,9 @@ def main(argv=None):
                 updated = review_checkpoint(checkpoint, corpus, verifier, limits=limits)
             else:
                 run = verify_checkpoint(checkpoint, corpus, verifier, limits=limits,
-                                        finding_ids=() if args.kind == "comparisons" else None,
-                                        comparison_ids=() if args.kind == "findings" else None)
+                                        finding_ids=None if args.kind in {"all", "findings"} else (),
+                                        comparison_ids=None if args.kind in {"all", "comparisons"} else (),
+                                        relationship_ids=None if args.kind in {"all", "relationships"} else ())
                 updated = record_verification(checkpoint, corpus, run)
             pass_attempts = updated.verification_usage.provider_attempts - checkpoint.verification_usage.provider_attempts
             attempts += pass_attempts

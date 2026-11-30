@@ -12,7 +12,7 @@ from evidenceroute.research.rlm.coverage import SectionTarget
 from evidenceroute.research.rlm.discovery import Candidate
 from evidenceroute.research.rlm.environment import CorpusEnvironment
 from evidenceroute.research.rlm.findings import Finding
-from evidenceroute.research.rlm.obligations import InformationSlot, text_has_period
+from evidenceroute.research.rlm.obligations import InformationSlot, slot_id, text_has_period
 from evidenceroute.research.rlm.retrieval_runtime import (
     RetrievalConfigurationError, RetrievalDeadline, RetrievalOperationLimit,
     bounded_evidence_window, evidence_window, passage_embedder, requirement_query,
@@ -28,6 +28,7 @@ class RecoveryRead:
     chunk_id: str | None = None
     spans: tuple[str, ...] = ()
     offset: int = 0
+    page_size: int = 1
 
     @property
     def tool(self) -> str:
@@ -37,7 +38,7 @@ class RecoveryRead:
     def arguments(self) -> dict:
         if self.chunk_id is not None:
             return {"chunk_id": self.chunk_id, "span_ids": list(self.spans)}
-        return {"document_id": self.pair.document_id, "section_id": self.pair.section_id, "limit": 1,
+        return {"document_id": self.pair.document_id, "section_id": self.pair.section_id, "limit": self.page_size,
                 "offset": self.offset}
 
 
@@ -88,7 +89,7 @@ def information_read(
     candidates: dict[SectionTarget, tuple[Candidate, ...]], seen: dict[str, set[str]],
     *, delivered_text: set[tuple[str, str, str]] | None = None,
     attempted: set[tuple[str, str]] | None = None, prioritize_requirements: bool = False,
-    page_cursors: dict | None = None,
+    page_cursors: dict | None = None, scan_unread: bool = True,
 ) -> RecoveryRead | None:
     """Rank exact excerpts per requirement, keeping adjacent spans for antecedents and units."""
     best = None
@@ -122,8 +123,9 @@ def information_read(
                     ranks = [slot.rank(text, chunk.fiscal_year) for slot in requirements]
                     direct = [rank for rank in ranks if rank[0]]
                     semantic = [match for match in hit.queries
-                                if match.method == "semantic"
-                                and any(match.query == requirement_query(slot.requirement) for slot in requirements)
+                                if match.method in {"semantic", "ranking"}
+                                and any(match.dependency_id == slot_id(slot) or match.dependency_id is None
+                                        and match.query == requirement_query(slot.requirement) for slot in requirements)
                                 and set(locators) <= set(match.span_ids)]
                     if not (direct or semantic):
                         continue
@@ -143,7 +145,7 @@ def information_read(
                         priority = (*relevance, *priority)
                     if best is None or priority > best[0]:
                         best = priority, RecoveryRead(pair, "missing_information", chunk.chunk_id, locators)
-        if best is None:
+        if best is None and scan_unread:
             unread = _unread_requirement_read(corpus, pair, requirements, seen, attempted, page_cursors)
             if unread is not None:
                 best = (1,), unread

@@ -211,25 +211,38 @@ class ResearchCheckpoint(_CheckpointModel):
         """Render original investigator evidence from the saved ledger, including continuations."""
         coordinated = [self._coordinated_record(run) for run in self.runs if run.synthesis is not None]
         if coordinated:
-            if self.plan.intent.objective == "year_over_year" and any(item.information_version >= 3 for item in coordinated):
+            if (self.plan.intent.objective == "year_over_year" and any(item.information_version >= 3 for item in coordinated)
+                    or any(row.slot.requires_relationship for item in coordinated for row in item.information or ())):
                 from evidenceroute.research.rlm.comparison import RESOLVED_RELATIONSHIPS
+                from evidenceroute.research.rlm.coordination import apply_aggregation_progress
                 from evidenceroute.research.rlm.obligations import slot_id
+                from evidenceroute.research.rlm.verification_records import relationship_review_id
 
                 record = coordinated[-1]
                 relationships = {}
                 for item in coordinated:
                     for relationship in item.relationships:
-                        old = relationships.get(relationship.requirement_id)
+                        old = relationships.get(relationship.result_id)
                         if old is None or old.status not in RESOLVED_RELATIONSHIPS or relationship.status in RESOLVED_RELATIONSHIPS:
-                            relationships[relationship.requirement_id] = relationship
+                            relationships[relationship.result_id] = relationship
+                reviews = {item.target_id: item.status for review in self.verification_runs for item in review.items
+                           if item.kind == "relationship" and item.status != "unverified"}
+                relationships = {key: item for key, item in relationships.items()
+                                 if reviews.get(relationship_review_id(item), "supported") == "supported"}
                 slots = tuple(row.slot for row in record.information or ())
                 ledger = ObligationLedger((), findings={item.finding_id: item for item in self.findings},
                                           information=slots, relationships=relationships,
                                           admitted_locations={pair for run in self.runs for batch in run.batches
                                                               for pair in batch.partitions or ()}
                                           if record.information_version >= 4 else None)
-                record = replace(record, relationships=tuple(relationships.values()),
-                                 information=ledger.information_progress(record.conclusions))
+                eligible = ledger.resolved_relationships()
+                aggregates = tuple(item for item in record.aggregates if set(item.members) <= eligible)
+                record = replace(
+                    record, relationships=tuple(relationships.values()),
+                    acknowledged=tuple(sorted({fid for item in coordinated for fid in item.acknowledged})),
+                    aggregates=aggregates,
+                    information=apply_aggregation_progress(ledger.information_progress(record.conclusions), aggregates),
+                )
             elif self.plan.intent.objective == "year_over_year":
                 merged: list[Comparison] = []
                 for run in self.runs:
@@ -464,7 +477,10 @@ def plan_continuation(checkpoint: ResearchCheckpoint, companies: tuple[str, ...]
                 continue
             gaps.update(row.slot.locations)
         selected.update(group.ticker for group in plan.groups if gaps.intersection(group.targets))
-        if plan.intent.objective == "year_over_year" and coordinated.synthesis.information_version >= 3:
+        if coordinated.synthesis.information_version >= 6:
+            selected.update(row.slot.company for row in coordinated.synthesis.information or ()
+                            if row.slot.requires_relationship and row.slot.company and row.gap)
+        elif plan.intent.objective == "year_over_year" and coordinated.synthesis.information_version >= 3:
             from evidenceroute.research.rlm.comparison import RESOLVED_RELATIONSHIPS
 
             settled = {item.requirement_id for run in checkpoint.runs if run.synthesis for item in run.synthesis.relationships

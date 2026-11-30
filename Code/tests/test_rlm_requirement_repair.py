@@ -200,8 +200,9 @@ def test_omitted_window_stays_eligible_and_rejected_claim_is_kept():
         acknowledged_references={}, submitted_findings={},
     )
     packet, included = _packet([Op(first), Op(second)], session, {}, cap=len(json.dumps(first)) + 180)
-    assert ("chunk", "0:10") in included
-    assert ("chunk", "11:20") not in included or ("chunk", "11:20") in included
+    packed = {(chunk, span) for observation in json.loads(packet)["observations"]
+              for chunk, spans in observation["span_ids"].items() for span in spans}
+    assert included == packed == {("chunk", "0:10")}
     # Force the second observation over a tight cap and confirm it is not acknowledged.
     packet, included = _packet(
         [Op(first), Op({"span_ids": {"chunk": ["11:20"]}, "result": {"spans": {"11:20": "x" * 400}}})],

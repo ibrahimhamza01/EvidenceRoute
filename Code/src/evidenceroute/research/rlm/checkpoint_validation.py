@@ -21,7 +21,7 @@ from evidenceroute.research.rlm.research_coverage import InvocationOutcome, _Acc
 from evidenceroute.research.rlm.synthesis import conclusion_base_statement, validate_conclusion
 from evidenceroute.research.rlm.spans import passage_spans
 from evidenceroute.research.rlm.tools import EvidenceRef
-from evidenceroute.research.rlm.verification_records import comparison_id, validate_review_evidence
+from evidenceroute.research.rlm.verification_records import comparison_id, relationship_review_id, validate_review_evidence
 from evidenceroute.schemas import Chunk
 
 if TYPE_CHECKING:
@@ -209,11 +209,15 @@ def _validate_coverage(
             admitted.update(scope)
         else:
             parent = nodes.get(inv.parent_id)
+            if inv.recovery_slot_id is not None:
+                _require(run.synthesis is not None and run.synthesis.information_version >= 6
+                         and run.synthesis.information is not None,
+                         "Checkpoint recovery is missing its compiled requirement graph.")
             _require(parent is not None and match.group(2) != "root"
                      and inv.parent_id.startswith(f"{run.run_id}.batch-{batch.number}.")
                      and inv.run_id == parent.invocation.run_id and inv.depth == parent.invocation.depth + 1
                      and scope.issubset(parent.invocation.partitions or ())
-                     and (inv.depth == 1 or scope != set(parent.invocation.partitions or ())),
+                     and (inv.depth == 1 or inv.recovery_slot_id or scope != set(parent.invocation.partitions or ())),
                      "Checkpoint child authorization is inconsistent with its parent.")
             if inv.depth == 1:
                 _require(any(scope == set(groups[ticker]).intersection(batch_scope) for ticker in batch.companies),
@@ -348,6 +352,7 @@ def _validate_results(run: CheckpointRun, plan: ResearchPlan, canonical: _Canoni
 
 
 def _validate_coordinated(run, plan, canonical, known: dict[str, Finding]) -> None:
+    from evidenceroute.research.rlm.coordination import _AGGREGATION_LEAVES, aggregation_jobs, apply_aggregation_progress
     from evidenceroute.research.rlm.obligations import ObligationLedger, compile_information, compile_obligations, required_for_answer, slot_id
 
     record = run.synthesis
@@ -370,6 +375,8 @@ def _validate_coordinated(run, plan, canonical, known: dict[str, Finding]) -> No
         canonical.finding(known[fid], scope)
     expected = {binding.finding_id for item in record.conclusions for binding in item.bindings}
     expected.update(fid for item in record.comparisons for fid in item.finding_ids)
+    if record.information_version >= 6:
+        expected.update(fid for item in record.relationships for fid in item.finding_ids)
     _require(selected == expected, "Synthesis selected findings differ from its answer records.")
     packet_sets = [set(packet.finding_ids) for packet in record.packets if packet.acknowledged]
     _require(all((bool(packet.finding_ids) or record.information_version >= 3 and not packet.acknowledged)
@@ -384,8 +391,11 @@ def _validate_coordinated(run, plan, canonical, known: dict[str, Finding]) -> No
     for conclusion in record.conclusions:
         _require(plan.intent.objective == "review" or record.information_version >= 3,
                  "Generic synthesis requires a review or scoped comparison plan.")
-        _require(any({binding.finding_id for binding in conclusion.bindings}.issubset(packet)
-                     for packet in packet_sets), "Conclusion cites evidence outside its synthesis packet.")
+        bound = {binding.finding_id for binding in conclusion.bindings}
+        abstains = (not bound and conclusion.disposition == "insufficient_evidence"
+                    and conclusion.difference is None and not conclusion.requirement_assessments)
+        _require(abstains or bool(bound) and any(bound <= packet for packet in packet_sets),
+                 "Conclusion cites evidence outside its synthesis packet.")
         try:
             validate_conclusion(conclusion, {fid: known[fid] for fid in acknowledged},
                                 required if conclusion.disposition == "answered" else (), tuple(scope))
@@ -396,33 +406,77 @@ def _validate_coordinated(run, plan, canonical, known: dict[str, Finding]) -> No
     if record.information is not None:
         obligations = tuple(row.obligation for row in run.obligations)
         information = compile_information(plan, obligations, legacy=record.information_version == 1, version=record.information_version)
-        relationships = {item.requirement_id: item for item in record.relationships}
+        by_slot_id = {slot_id(slot): slot for slot in information}
+        for node in run.coverage.invocations:
+            inv = node.invocation
+            if inv.recovery_slot_id is not None:
+                slot = by_slot_id.get(inv.recovery_slot_id)
+                _require(record.information_version >= 6 and inv.depth == 2 and len(inv.partitions or ()) == 1
+                         and slot is not None and set(inv.partitions) <= set(slot.locations),
+                         "Checkpoint focused recovery exceeds its compiled requirement scope.")
+        relationships = {item.result_id: item for item in record.relationships}
         _require(len(relationships) == len(record.relationships), "Duplicate company relationship.")
         if relationships:
             from evidenceroute.research.rlm.comparison import validate_company_relationship
 
-            slots_by_id = {slot_id(slot): slot for slot in information if slot.company}
+            slots_by_id = {slot_id(slot): slot for slot in information if slot.company or slot.requires_relationship}
             for item in relationships.values():
                 slot = slots_by_id.get(item.requirement_id)
-                _require(slot is not None and item.company in run.target_companies,
+                _require(slot is not None and (item.company in run.target_companies or
+                                              slot.requires_relationship and item.company is None),
                          "Company relationship lies outside its authorized scope.")
                 nodes = [node for node in run.coverage.invocations if node.invocation.parent_id is not None
                          and set(slot.locations).intersection(node.invocation.partitions or ())]
-                _require(any(set(item.finding_ids) <= (
+                if slot.requires_relationship:
+                    available = {finding.finding_id for node in nodes for finding in node.findings}
+                    available.update(fid for node in nodes for fid in node.acknowledged_prior_finding_ids)
+                    reviewed = {entry for node in nodes for entry in node.reviewed_nonresponsive_spans}
+                    _require(set(item.finding_ids) <= available
+                             and (not item.finding_ids or any(set(item.finding_ids) <= packet for packet in packet_sets))
+                             and {(item.requirement_id, row.chunk_id, row.span_id) for row in item.reviewed} <= reviewed,
+                             "Relationship proof lacks acknowledged investigator evidence.")
+                else:
+                    _require(any(set(item.finding_ids) <= (
                                  {finding.finding_id for finding in node.findings} | set(node.acknowledged_prior_finding_ids)
                              )
                              and {(item.requirement_id, row.chunk_id, row.span_id)
                                   for row in item.reviewed} <= set(node.reviewed_nonresponsive_spans)
                              for node in nodes), "Company relationship lacks investigator evidence.")
                 try:
-                    validate_company_relationship(item, slot, known, canonical.corpus)
+                    validate_company_relationship(item, slot, known, canonical.corpus,
+                        dependencies=tuple(dep for dep in information if slot_id(dep) in slot.dependencies))
                 except ValueError as exc:
                     raise CheckpointError(f"Invalid company relationship: {exc}") from exc
         ledger = ObligationLedger(obligations, findings=known, synthesis_acknowledged=acknowledged,
                                   selected=selected, information=information, relationships=relationships,
                                   admitted_locations={pair for batch in run.batches for pair in batch.partitions or ()}
                                   if record.information_version >= 4 else None)
-        expected = ledger.information_progress(record.conclusions)
+        jobs = {result_id: (slot_id(slot), inputs, members)
+                for slot, result_id, inputs, members in aggregation_jobs(information)}
+        reductions = {}
+        provider_reductions = 0
+        outcomes = defaultdict(list)
+        for item in relationships.values():
+            outcomes[item.requirement_id].append(item)
+        settled = ledger.resolved_relationships()
+        for result in record.aggregates:
+            _require(record.information_version >= 6 and result.result_id not in reductions
+                     and jobs.get(result.result_id) == (result.criterion_id, result.inputs, result.members)
+                     and all(key in reductions and reductions[key].outcome != "unresolved"
+                             or key in settled and len(outcomes.get(key, ())) == 1
+                             and outcomes[key][0].status in _AGGREGATION_LEAVES
+                             for key in result.inputs),
+                     "Checkpoint aggregation lacks its complete, validated inputs.")
+            inherited = any(key in reductions and reductions[key].outcome == "different_mechanisms"
+                            for key in result.inputs)
+            _require(not inherited or result.outcome == "different_mechanisms",
+                     "Checkpoint aggregation contradicts a prior outcome.")
+            provider_reductions += not inherited
+            reductions[result.result_id] = result
+        _require(not provider_reductions or run.synthesis_usage is not None
+                 and len(attempted_packets) + provider_reductions <= run.synthesis_usage.model_decisions,
+                 "Checkpoint aggregation lacks recorded provider decisions.")
+        expected = apply_aggregation_progress(ledger.information_progress(record.conclusions), record.aggregates)
         _require(tuple(row.slot for row in record.information) == information,
                  "Checkpoint information requirements differ from its canonical plan.")
         if record.assessed_information and record.information_version >= 2:
@@ -612,6 +666,9 @@ def validate_checkpoint(checkpoint: ResearchCheckpoint, corpus: CorpusEnvironmen
                  "Historical comparative discovery requires a two-year plan.")
     scan = checkpoint.discovery_cache
     if scan is not None:
+        from evidenceroute.research.rlm.obligations import compile_information, compile_obligations, slot_id
+
+        compiled = {slot_id(slot): slot for slot in compile_information(plan, compile_obligations(plan, corpus))}
         planned = plan.resolved_targets
         visited = tuple(row.pair for row in scan.sections)
         _require(checkpoint.discovery is not None and scan.discovery == checkpoint.discovery
@@ -648,10 +705,17 @@ def validate_checkpoint(checkpoint: ResearchCheckpoint, corpus: CorpusEnvironmen
                     raise CheckpointError("Checkpoint candidate chunk does not exist.") from None
                 _require((chunk.document_id, chunk.section_id) == (pair.document_id, pair.section_id)
                          and set(hit.matching_span_ids).issubset(passage_spans(chunk.text))
-                         and all((match.method == "lexical" and match.requirement_index is not None
-                                  or match.method == "semantic" and match.query in row.searched_queries)
+                         and all((match.method == "lexical" and (match.requirement_index is not None or match.dependency_id)
+                                  or match.method == "semantic" and match.query in row.searched_queries
+                                  or match.method == "ranking" and match.dependency_id is not None
+                                  and match.passage_rank is not None and match.passage_rank >= 1
+                                  and match.passage_score is not None and math.isfinite(match.passage_score))
                                  and match.rank >= 1
                                  and set(match.span_ids).issubset(passage_spans(chunk.text))
+                                 and (match.dependency_id is None or (
+                                     match.dependency_id in compiled
+                                     and pair in compiled[match.dependency_id].locations
+                                     and compiled[match.dependency_id].requirement.effective_scope == "source_local"))
                                  and (match.requirement_index is None
                                       or 1 <= match.requirement_index <= len(plan.intent.information_requirements))
                                  for match in hit.queries),
@@ -718,10 +782,14 @@ def _validate_verification_history(checkpoint: ResearchCheckpoint) -> None:
                     for node in run.coverage.invocations for finding in node.findings}
         comparisons = {comparison_id(item): item for run in source_runs
                        for item in (*run.root_comparisons, *run.acknowledged_child_comparisons)}
+        relationships = {relationship_review_id(item): item for run in source_runs
+                         if run.synthesis and run.synthesis.information_version >= 6
+                         for item in run.synthesis.relationships if item.finding_ids}
         proposals = {item.target_id: item for item in verification.proposals}
         validate_recovery_proposals(checkpoint, verification.proposals, findings)
+        inventory = {"comparison": comparisons, "relationship": relationships, "recovery": proposals, "finding": {}}
         for item in verification.items:
-            comparison = comparisons.get(item.target_id) if item.kind == "comparison" else proposals.get(item.target_id)
+            comparison = inventory[item.kind].get(item.target_id)
             _require(set(item.finding_ids).issubset(findings)
                      and (item.kind == "finding" or comparison is not None and item.finding_ids == comparison.finding_ids),
                      "Verification references a finding or comparison outside its source runs.")

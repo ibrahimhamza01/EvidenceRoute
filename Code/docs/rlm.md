@@ -1,5 +1,436 @@
 # Recursive language model research
 
+## Live response contract repair
+
+The four development runs in `.rlm-runs/consolidated-live-20261130-105826` used the version-6 consolidation below. The work continued on `feat/recursive-corpus-research` at `3f8fa6c2fc1ebe653a6668601de2c958e64b8e5a`. The archive preserved the upstream provider's structured finding and synthesis responses. Three runs saved reports and checkpoints. The fourth produced an insufficient-evidence answer in the trace and failed during checkpoint validation, leaving standard output empty.
+
+### Recorded responses and host corrections
+
+| Case | Recorded response and diagnosis | Result through the repaired host |
+| --- | --- | --- |
+| Amazon FY2024 extraction | Both root replies bundled several topics, with inline `(1)` through `(4)` markers and `Form 10-K`. The old count parser extracted the markers and the form number. The suffix on `Item 1A` already kept its numeral out of the old bare-number pattern. The recorded conclusions had no accepted requirement assessments. | The parser recognizes the list and filing identifiers as metadata. The whole multi-reference bundle still needs individual observation bindings. The recorded replay preserves the assessed semiconductor sourcing excerpt and leaves the unsupported remainder open. A separate correction with the responsive observation produced `answered`. |
+| Alphabet period comparison | The shared reliance on contract manufacturers was valid. A separate draft called third-party reliance a different mechanism because of FY2024 language about financial difficulties and pricing. The earlier analyzed span `570:762` of `234b965e04d9f25a813973dc` ends mid-sentence. The continuation `801:964` is in the **same chunk**, after a page marker and header, and already contains the same financial difficulties and pricing language. FY2024 `486:842` of `da7f9155144134c6852dc5e8` contains the full sentence. | The recorded comparison that relied on incomplete earlier context is rejected. The accepted relationship names contract manufacturer reliance and renders attributed original excerpts. The evidence scheduler now delivers the actual earlier continuation in the same bounded span read when it fits. A continuation in the next canonical chunk uses a separate charged read. |
+| Amazon–Alphabet synthesis | Both companies contributed under eight operations. The first reply's one-sided relationships did not prove what the other filing disclosed. The second targeted source-local criteria with relationship records and attached additional observations lacking validated support for the comparative dependency. Some of those observations did support a separate local criterion. | The schema exposes only relationship aliases for relationship records. An identical local observation can serve multiple compiled consumers without a second assessment. Inapplicable refs are reported at their exact record and reference index. The uncorrected replay stays `partial`. In the corrective control, a responsive subset supports the contrast between semiconductor sourcing and contract manufacturing. Separate cited observations retain limited-source components and data-center upgrade consequences. The whole run uses eight operations. |
+| Amazon novelty and checkpoint | Both independent filings carried identical supplier language. The first reply accurately described it in its rationales, labeled both windows nonresponsive, and returned no findings with `sufficient` and `repeated_evidence`. No original claim could be recovered from a rationale alone. Synthesis then legitimately abstained with empty refs. | The extraction assignment concerns source-local observations. An open local criterion plus a repeated-evidence abstention triggers one reanalysis of the acknowledged window with no additional read. The replay with the original uncorrected replies abstains and reloads successfully. A separate corrective control cites both canonical observations and publishes prior disclosure for the supported mechanism. |
+
+`findings.quantities` separates labels from amounts when checking counts as well as currency and rates. The old parser returned the count set `{1, 2, 3, 4, 10}` for both recorded extraction statements. The repaired parser finds no factual counts in either. `coordination._generic` identifies invalid assessment aliases, repeated assessments, mismatched text or scope, unsupported quantities and mixed observation bindings. A recoverable reply can amend just the rejected record. Accepted peer records stay in the ledger. When a qualitative bundle cannot be validated, publication may retain original assessed excerpts as a partial result. A producer's topical `supports` label still requires judgment about responsiveness. The scoped prompts ask the model to connect each fact to the requested criterion and omit neighboring topics. [Exact quantity replay](../../.rlm-runs/live-response-replay.TUjJUo/quantity-replay.log)
+
+`comparison.validate_company_relationship` checks positive evidence for every required dependency. Dates are derived from the compiled filing scope. Same-year cross-company comparisons can use shared or different mechanisms without a second fiscal year. The schema distinguishes expanded description, different qualifications, different underlying mechanisms and unresolved differences. The renderer uses the accepted outcome, a bounded mechanism label and attributed canonical evidence. Labels that assert novelty or absence fall back to the criterion heading. Unfinished fragments do not appear as standalone observations. Independent relationship review continues to bind the exact outcome and sources. A run without independent verification retains `not_checked`.
+
+`investigator._packet` separates extraction criteria from semantic review aliases. `run_investigator` sends a local extraction task and reserves the next available capture opportunity for contradictory empty output before reading more material. The retry uses the original acknowledged spans, charges the new analysis and submission against the saved limits, and never promotes a rationale to a finding. Equivalent criteria retain stable checkpoint identities. The host reuses a valid assessment only when the source, eligible locations, criterion, period, and measurement contract agree.
+
+An empty-reference abstention stores a canonical insufficient-evidence record. `checkpoint_validation._validate_coordinated` permits it only without a calculation or requirement binding. Every substantive conclusion and relationship still needs packet provenance. The CLI prints the research report and a checkpoint failure field and returns a nonzero status when the checkpoint cannot be saved.
+
+### Replay and generalization
+
+The replay CLI reconstructs the recorded filing windows and sends the original structured responses through native Converse decoding, the production research path and checkpoint validation. It translates short aliases only when their evidence or criterion identity agrees. The replay reports preserve both the recorded and submitted responses. For a new same-evidence retry with no recorded model answer, the uncorrected control resubmits the original answer. The separate corrective control identifies its injected reply explicitly and uses only evidence present in that request.
+
+```bash
+source /home/ubuntu/dl-venv/bin/activate
+export PYTHONPATH=Code/src:Code/examples
+export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 AWS_EC2_METADATA_DISABLED=true
+archive=.rlm-runs/consolidated-live-20261130-105826
+output=$(mktemp -d .rlm-runs/recorded-converse.XXXXXX)
+python Code/examples/rlm_history/live_response_replay.py "$archive" "$output/cases" > "$output/results.jsonl"
+```
+
+The baseline reproduced two failed assessments for extraction, the retained and misclassified mechanisms for the period comparison, the cross-company schema and binding failures, and the abstention checkpoint error. The repaired replays reload all four results, including the incomplete novelty result. The three original saved checkpoints also reload. A separate delivery replay confirms that both earlier Alphabet spans reach the same serialized analysis packet. The corrective controls are separate offline demonstrations of how valid model replies reach publication. They used eight corpus operations for extraction, eight for the cross-company comparison, and seven for novelty. Each saved an answered checkpoint and reloaded it with the same answer. [Baseline replay](../../.rlm-runs/live-response-replay.TUjJUo/before.jsonl) · [Recorded replies on repaired host](../../.rlm-runs/live-response-replay.TUjJUo/release.jsonl) · [Continuation delivery](../../.rlm-runs/live-response-replay.TUjJUo/continuation-delivery.log) · [Corrective controls](../../.rlm-runs/live-response-replay.TUjJUo/release-corrective.jsonl)
+
+Portable native-Converse fixtures cover laboratory sample storage with valid and fabricated counts, referral routing with a paragraph split by a page header, three companies with different backup-water dependencies, identical cold-storage repair rules in separate filings, an empty-evidence checkpoint and a failed checkpoint write. Existing quantitative output-truncation, 25-company aggregation and independent-verification fixtures remain in the offline suite. The canonical AMD control also returned the reported 58% change and both filings' stated explanations after the first analysis reply truncated. Its checkpoint reloaded with the same answer. Evaluation holdouts were left untouched. [AMD control](../../.rlm-runs/live-response-replay.TUjJUo/amd-control.log)
+
+### Final offline validation
+
+The final suites ran after the publication changes. Only `Code/docs/rlm.md` was saved while the repository suite was already running, and the tests do not import it. No production module changed after those processes started. A separate repository suite that had started at 10:00, before the publication changes, was still running and was stopped so it would not share the local Qdrant index with the final suite. Its buffered log never became a result for this code.
+
+| Suite | Passed | Failed | Skipped | Warnings |
+| --- | ---: | ---: | ---: | ---: |
+| Focused response, compilation and verification | 61 | 0 | 0 | 1 |
+| Complete RLM suite | 611 | 0 | 0 | 3 |
+| Complete repository suite | 791 | 0 | 0 | 7 |
+
+`git diff --check` produced no findings. The warnings are the pytest `CallSpec2` rename notice and Qdrant local-mode notices for the existing full-v1 collection. No paid provider request was made. [Focused test log](../../.rlm-runs/live-response-replay.TUjJUo/pytest-final-focused.log) · [RLM test log](../../.rlm-runs/live-response-replay.TUjJUo/pytest-rlm-final.log) · [Repository test log](../../.rlm-runs/live-response-replay.TUjJUo/pytest-repository-final.log)
+
+### Recorded replies and corrective controls
+
+`release.jsonl` replays the archived provider responses without changing them. An invalid archived reply can remain partial or insufficient. `release-corrective.jsonl` is a separate control. Its script injects a later valid reply built only from evidence already in the request, and it intentionally skips the Alphabet case because the recorded reply already retained the contract-manufacturer relationship. That file has three completed lines, one report and one checkpoint for each of cases 01, 03 and 04. It was not interrupted mid-record.
+
+| Case | Unchanged archived reply | Corrective control |
+| --- | --- | --- |
+| Amazon extraction | `partial`. Reloaded. Eight corpus operations. The numbered qualitative excerpt is preserved. The bundled assessment still needs one observation binding per fact. The repaired count parser finds no factual quantity in either archived statement; the old parser had returned `{1, 2, 3, 4, 10}`. | `answered`. Reloaded. Eight corpus operations. The first bundled assessment is rejected and the later single observation is accepted. |
+| Alphabet period comparison | `answered`. Reloaded. Eight corpus operations. Contract-manufacturer reliance is retained and attributed to both filings. Drafts that depended on the unfinished earlier sentence, or that attached nonresponsive observations, stay rejected. | Not run. The continuation delivery already placed spans `570:762` and `801:964` of `234b965e04d9f25a813973dc` in the same analysis packet. |
+| Amazon–Alphabet synthesis | `partial`. Reloaded. Eight corpus operations. Source-local observations submitted as relationship records are rejected. The archived replies do not establish the cross-company contrast. | `answered`. Reloaded. Eight corpus operations. Semiconductor sourcing and contract manufacturing bind through the equivalent source-local dependencies. The issue list still records the rejected first submission. |
+| Amazon novelty | `insufficient_evidence`. Reloaded. Eight corpus operations. The contradictory empty submission does not become findings. The empty-reference abstention saves and reloads. | `answered`. Reloaded. Seven corpus operations and no remaining synthesis issues. Both filings remain distinct sources, and the published mechanism is prior disclosure rather than novelty. |
+
+The AMD truncation control, using the same host and a fake transport, answered with the reported 58% change and both Item 7 explanations, then reloaded the same answer. It used five research attempts, 7,602 reported fake tokens and seven corpus operations. [Quantity replay](../../.rlm-runs/live-response-replay.TUjJUo/quantity-replay.log) · [Unchanged replies](../../.rlm-runs/live-response-replay.TUjJUo/release.jsonl) · [Corrective controls](../../.rlm-runs/live-response-replay.TUjJUo/release-corrective.jsonl) · [AMD control](../../.rlm-runs/live-response-replay.TUjJUo/amd-control.log)
+
+These controls show that the host can reject the recorded failure and accept a valid later reply. They do not show that the live model will produce that reply.
+
+### Takeover
+
+No production code, test, or limit changed after the interrupted session. The portable fixtures in `Code/tests/test_rlm_live_response_contract.py` use laboratory storage counts, referral routing split by a page header, backup-water dependencies, and identical refrigeration rules. They do not assert a company-specific SEC answer. The takeover added this completion record, the acceptance assessment below, and the unused live questions. `git diff --check` was run again after that documentation edit.
+
+### Owner-operated validation for the recorded cases
+
+The [owner-operated commands](#owner-operated-validation-commands) below define `run_case` and retain the retrieval settings and output caps. These four staged invocations use the exact saved questions and limits for the latest live response archive. Compare raw replies, validation issues, accepted mechanisms and checkpoint status before invoking the next line. Live selection of the corrected response remains unverified. General semantic classification still depends on the producer or optional independent review.
+
+```bash
+archive=.rlm-runs/consolidated-live-20261130-105826
+run_case 01-amazon-extraction "$(cat "$archive/01-amazon-extraction/question.txt")" "$archive/01-amazon-extraction/limits.json"
+run_case 02-alphabet-qualitative "$(cat "$archive/02-alphabet-qualitative/question.txt")" "$archive/02-alphabet-qualitative/limits.json"
+run_case 03-amazon-alphabet-synthesis "$(cat "$archive/03-amazon-alphabet-synthesis/question.txt")" "$archive/03-amazon-alphabet-synthesis/limits.json"
+run_case 04-amazon-novelty "$(cat "$archive/04-amazon-novelty/question.txt")" "$archive/04-amazon-novelty/limits.json"
+```
+
+### Issue #16 acceptance
+
+This assessment covers the RLM strategy in issue 16. It does not add Agentic RAG, frontend, or router work. The older review further down in this file describes an earlier checkpoint and is not the current status.
+
+| Criterion | Status | Evidence |
+| --- | --- | --- |
+| Document the architecture and operational definition | Implemented and verified offline | This file describes the compiled plan, external corpus, recursive analysis, aggregation, provenance, termination and limits, and names the strategy as RLM-inspired. |
+| Read-only access to the 75-filing corpus | Implemented and verified offline | `CorpusEnvironment` reads `data/processed/full-v1`. The repository suite reopened the saved full-v1 index. Metadata confirms 25 companies, 75 filings, 416 sections and 24,766 chunks. |
+| Recursive analysis of selected subsets | Implemented and verified offline | The host partitions and delivers evidence. Claude is used for interpretation, extraction and synthesis. Fresh analyst sessions and bounded depth are covered by the offline suite. Live behavior is awaiting owner validation. |
+| Structured findings with original SEC provenance | Implemented and verified offline | Findings retain company, year, document, section, chunk, span and source URL. Checkpoints reload the cited text. Summaries do not replace filing citations. |
+| Aggregate evidence across companies and years | Implemented and verified offline | Hierarchical reduction is tested, including the 25-company fixture. A live corpus-wide result is awaiting owner validation. |
+| Inspectable coverage | Implemented and verified offline | Scan cursors, section delivery and research coverage are stored. Lexical or retrieval coverage is not semantic coverage. |
+| Reinvestigate uncertainty and conflict | Implemented and verified offline | Rejected claims, contradictory empty submissions and unresolved dependencies can queue a bounded retry over acknowledged evidence. The live model still has to use that opportunity. |
+| Track depth, calls, tokens and latency | Implemented and verified offline | Usage records attempts, reported tokens, estimated tokens, missing-usage counts, corpus operations, partitions and elapsed seconds. |
+| Approximate monetary cost | Explicit documented limitation | No price table or invoice is available from the provider response, so the report does not compute dollars. Token and latency totals are the recorded resource measure. Adding a pricing subsystem was not necessary. |
+| Configurable limits prevent uncontrolled execution | Implemented and verified offline | Batch, attempt, token, delegation, partition, corpus-operation, scan and deadline ceilings stop execution. The owner commands below do not raise them. |
+| Final claims trace to original passages | Implemented and verified offline | Publication cites canonical chunk and span identity. Unsupported novelty is dropped from public mechanism labels. Semantic entailment remains a model judgment. |
+| Incomplete coverage is not presented as exhaustive | Implemented and verified offline | Unresolved requirements and incomplete review stay visible. Unread spans do not prove historical absence. |
+| Automated tests without paid calls | Implemented and verified offline | The final focused, RLM and repository suites passed with offline transports and cached weights: 61, 611 and 791. |
+| Reproducible Claude Sonnet 4.5 demonstration | Implemented, awaiting live validation | The commands below and the earlier recorded-case commands are the demonstration. No live request was made in this completion pass. |
+| Existing ingestion, retrieval and RAG tests | Implemented and verified offline | The 791-test repository suite includes those suites. |
+
+### Remaining limitations
+
+- A scripted or corrective reply does not establish live reliability. The producer can still treat topical text as responsive. Independent verification is a separate invocation and is not included in the commands below, so those runs leave producer judgments unchecked.
+- Exhaustive historical absence is not available. A novelty claim needs direct history or a complete semantic review of the eligible earlier spans. The full Item 1A inventory is larger than the saved read allowance.
+- Research coverage is bounded by the configured scans, queries, partitions and corpus operations. A finished assignment can still leave relevant passages unread.
+- Dollar cost is not estimated. Use the recorded token and latency totals, and the provider invoice, for cost.
+- Automatic routing and an Agentic RAG executor remain outside this issue.
+
+### Diverse owner-operated live validation
+
+Do not run these commands in an offline or unattended session. They call Amazon Bedrock. Amazon, Alphabet and AMD remain offline regressions and are not part of this set. Run one case, inspect the report, and continue only if the ceilings and citations hold. The shell `timeout` values add startup room around the unchanged research deadlines. They are not changes to the JSON ceilings.
+
+Metadata checks against `sections.parquet`, `chunks.parquet` and `filings_manifest.csv` confirmed every requested filing and section. They also confirmed that FY2024 Item 1A exists for all 25 companies and that each of those sections contains cybersecurity, cyber-attack, data-breach, or unauthorized-access wording. That scan is not a gold answer.
+
+The retrieval settings stay BM25, `BAAI/bge-small-en-v1.5`, the Qdrant full-v1 cosine index, reciprocal rank fusion, the existing BGE cross-encoder, CUDA reranking and Claude Sonnet 4.5. Investigator output stays at 1,024 tokens. No ceiling below is higher than an existing saved profile.
+
+```bash
+cd /home/ubuntu/EvidenceRoute
+source /home/ubuntu/dl-venv/bin/activate
+export PYTHONPATH=Code/src:Code/examples
+export AWS_REGION=us-east-1
+export BEDROCK_REGION=us-east-1
+export BEDROCK_MODEL_ID=us.anthropic.claude-sonnet-4-5-20250929-v1:0
+export CLAUDE_MAX_OUTPUT_TOKENS=1024 CLAUDE_MAX_RETRIES=0 CLAUDE_TIMEOUT_SECONDS=20
+export EVIDENCEROUTE_RETRIEVAL_MODE=hybrid EVIDENCEROUTE_RERANK=1 EVIDENCEROUTE_CANDIDATE_K=50
+export EVIDENCEROUTE_RERANKER_DEVICE=cuda
+export EVIDENCEROUTE_INDEX_PATH="$PWD/data/indexes/full-v1"
+export EVIDENCEROUTE_RLM_TRACE=1
+output=$(mktemp -d .rlm-runs/diverse-live.XXXXXX)
+
+# Same ceilings as the saved one-company extraction and period-comparison limits.
+cat > "$output/one-company-limits.json" <<'EOF'
+{
+  "max_batches": 1,
+  "max_provider_attempts": 10,
+  "max_reported_tokens": 50000,
+  "max_corpus_attempts": 8,
+  "max_delegations": 1,
+  "max_partitions": 2,
+  "deadline_seconds": 120,
+  "max_scan_chunks": 240,
+  "max_scan_pages": 30,
+  "max_semantic_queries": 8,
+  "scan_deadline_seconds": 30
+}
+EOF
+
+# Same ceilings as the saved two-company synthesis limits.
+cat > "$output/two-company-limits.json" <<'EOF'
+{
+  "max_batches": 1,
+  "max_provider_attempts": 14,
+  "max_reported_tokens": 50000,
+  "max_corpus_attempts": 8,
+  "max_delegations": 2,
+  "max_partitions": 4,
+  "deadline_seconds": 180,
+  "max_scan_chunks": 240,
+  "max_scan_pages": 30,
+  "max_semantic_queries": 8,
+  "scan_deadline_seconds": 30
+}
+EOF
+
+run_case() {
+  local case_id=$1 question=$2 allowance=$3 guard=$4
+  mkdir -p "$output/$case_id/diagnostics"
+  cp "$allowance" "$output/$case_id/limits.json"
+  printf '%s\n' "$question" > "$output/$case_id/question.txt"
+  EVIDENCEROUTE_RLM_TRACE_DIR="$output/$case_id/diagnostics" \
+    timeout "$guard" python Code/examples/demo_rlm_question.py --live --trace \
+    --profile full-corpus-quality --limits-file "$allowance" \
+    --save-checkpoint "$output/$case_id/checkpoint.json" "$question" \
+    > "$output/$case_id/report.json" 2> "$output/$case_id/terminal.log"
+  printf '%s exit %s\n' "$case_id" "$?" | tee -a "$output/status.log"
+}
+```
+
+Maximum configured consumption for each one-company case is 10 provider attempts, 50,000 reported tokens, 8 corpus operations, 1 delegation, 2 partitions and 120 seconds. The two-company case allows 14 attempts, the same 50,000 tokens and 8 operations, 2 delegations, 4 partitions and 180 seconds. The corpus case uses the saved file unchanged: 13 batches, 286 attempts, 2,080,000 tokens, 234 corpus operations, 25 delegations, 50 partitions, 3,038 scan chunks, 328 scan pages and 2,340 seconds. With no explicit semantic-query field, discovery derives 109 queries from those pages. A checkpoint failure still leaves `report.json` in place when the CLI can print the result. Exit 1 can mean an unfinished run or a checkpoint error, so read the report either way.
+
+1. Compound quantity and stated cause. Expected sources: Caterpillar FY2023 Item 7 and FY2024 Item 7. Accept an answered result only when the citations support the sales each report states for its own year, the FY2024 report's stated change from FY2023, and the FY2024 report's stated reason. The FY2024 Item 7 text states $64.809 billion, a decrease of $2.251 billion, or 3 percent, from $67.060 billion, reflecting lower sales volume partly offset by favorable price realization. The FY2023 Item 7 text states $67.060 billion and attributes that year's increase to price realization and sales volume. Reject a change or reason that the cited sentences do not state.
+
+```bash
+run_case 01-caterpillar-quantity \
+  "Using Caterpillar's FY2023 and FY2024 Form 10-K Item 7, what consolidated sales and revenues does each report state for its own fiscal year, what change does the FY2024 report state relative to FY2023, and what reason does the FY2024 report give for that change?" \
+  "$output/one-company-limits.json" 200
+```
+
+2. Qualitative comparison across periods. Expected sources: Home Depot FY2023 Item 1A and FY2024 Item 1A. Both sections discuss supply-chain and interconnected-retail investment in the customer shopping experience. Accept citations from both filings and a relationship that matches the cited wording, or an explicit unresolved comparison. A small wording difference is not a new mechanism unless the quoted text says so. Reject a novelty or absence claim.
+
+```bash
+run_case 02-homedepot-periods \
+  "How did Home Depot describe its supply-chain and interconnected retail investments in FY2024 Item 1A compared with FY2023 Item 1A?" \
+  "$output/one-company-limits.json" 200
+```
+
+3. Same-year cross-company synthesis. Expected sources: Exxon Mobil FY2024 Item 1A and Chevron FY2024 Item 1A. Accept a source-local observation or an explicit gap for each company, then a comparison only when both observations support it. Same-year evidence does not need a second fiscal year. Reject an unsupported historical claim.
+
+```bash
+run_case 03-exxon-chevron-climate \
+  "Compare how Exxon Mobil and Chevron describe climate change and the energy transition in their FY2024 Form 10-K Item 1A disclosures." \
+  "$output/two-company-limits.json" 260
+```
+
+4. Multi-section integration. Expected sources: Johnson & Johnson FY2024 Item 1 and FY2024 Item 7. Item 1 names Innovative Medicine and MedTech. Item 7 reports Innovative Medicine sales of $57.0 billion, an increase of 4.0%, and MedTech sales of $31.9 billion, an increase of 4.8%. Accept an answer only when both sections are cited for the roles those sections actually perform. Reject an answer that uses one section for both the segment description and the sales figures.
+
+```bash
+run_case 04-jnj-sections \
+  "Using Johnson & Johnson's FY2024 Form 10-K, what two business segments does Item 1 describe, and what sales results does Item 7 report for those segments?" \
+  "$output/one-company-limits.json" 200
+```
+
+5. Historical change and counterevidence. Expected sources: UnitedHealth FY2023 Item 1A and FY2024 Item 1A. Both sections state that failure to estimate, price and manage medical costs can reduce the profitability of risk-based products. Accept prior disclosure or an unresolved comparison with both filings cited. Reject a novelty claim, including one that cites only FY2024. Incomplete earlier review must remain unresolved rather than become absence.
+
+```bash
+run_case 05-unitedhealth-counterevidence \
+  "Did UnitedHealth's FY2024 Item 1A introduce a new disclosure that failure to estimate, price, and manage medical costs could reduce the profitability of its risk-based products, or does the FY2023 Item 1A already state that mechanism?" \
+  "$output/one-company-limits.json" 200
+```
+
+6. Corpus-wide positive evidence. Expected scope: all 25 companies, each FY2024 Item 1A, inside the saved 50-partition allowance. This question asks for cited positive disclosures. It does not ask the model to prove that any company lacks the disclosure. Accept a cited FY2024 Item 1A passage for each company the run actually resolves. Every company without a citation must appear as unresolved. Do not accept a statement that an unreviewed company has no such disclosure. Usage must remain inside `.rlm-runs/complete-validation-20261130-091215/06-full-corpus/limits.json`.
+
+```bash
+run_case 06-corpus-cyber \
+  "For every company in the corpus, review FY2024 Form 10-K Item 1A. Cite an original passage describing how a cybersecurity incident, cyber-attack, data breach, or unauthorized access could affect the business. Group the cited descriptions by company. Report every company without a cited passage as unresolved, and do not describe an unreviewed filing as evidence that the disclosure is absent." \
+  ".rlm-runs/complete-validation-20261130-091215/06-full-corpus/limits.json" 2520
+```
+
+After the last case, archive the reports, checkpoints, limits and traces:
+
+```bash
+tar -C .rlm-runs -czf ".rlm-runs/diverse-live-$(date -u +%Y%m%d-%H%M%S).tar.gz" "$(basename "$output")"
+printf '%s\n' "$output"
+```
+
+## Multi-corpus execution repair
+
+This section records the earlier consolidation started at `3f8fa6c2fc1ebe653a6668601de2c958e64b8e5a` on `feat/recursive-corpus-research`. The two untracked proposal texts were present before the repair and were used as requirements. The sections below this record describe earlier revisions and experiments.
+
+EvidenceRoute implements **RLM-inspired recursive long-context processing**. The host resolves and partitions a read-only corpus, sends bounded evidence to fresh analyst sessions, validates their records and reduces the results. Standard RAG serves focused retrieval. Targeted multi-step research belongs with Agentic RAG when an implementation is available. Broad scope, exhaustive coverage or a substantial proof burden can justify RLM. Issuer count alone is a poor routing feature.
+
+### Execution and invariants
+
+1. `natural_language.research_question` admits the request, shares its allowance with `BedrockIntentInterpreter` and resolves the accepted scope. Missing criteria trigger bounded correction when a narrow topic or a supported quantitative fallback cannot identify the requested work. An unrecovered interpretation yields an explicit unresolved response.
+2. `planning.resolve_research_plan` resolves issuers, filing years, sections, alternatives and unavailable sources. `compile_obligations` and `compile_information` instantiate the ledger used by discovery, collection, synthesis and checkpoint validation. A compact criterion can produce independent source-local observations, company-local relationships, derived quantities and an aggregate parent. Slot IDs bind criterion semantics, instantiation, source and parent identity. Authorized alternative locations can change without renaming the requirement. Provider packet schema limits apply to packets.
+3. `discovery._attach_semantic_candidates` assigns queries to eligible source-local slots. Identical query text can serve independent eligible slots at the same location. The first round covers filings before repeated searches. BM25 and dense Qdrant search use the existing cosine index and reciprocal rank fusion. Discovery spends the ranking stage on short canonical windows using its BGE cross-encoder and the shared sentence embedder. It records the attempted queries, unsearched locations and incomplete ranking. Lexical scanning, first-stage search and passage ranking have time boundaries inside the existing discovery deadline.
+4. `collect` assigns sequential company investigations a share weighted by required locations plus a submission. Unused capacity moves to later companies. Corpus operations include reads and finding submissions. Packet capacity and the next provider attempt are checked before initiating reads. The configured 1,024-token investigator limit determines the initial window batch width. A truncated response reduces the window count or schema. An overfull packet defers reusable reads if they can fit a subsequent request.
+5. `RecursiveSession` validates source-local findings against the actual source and spans supplied. Acknowledged transport, decoded output, requirement assessment and accepted finding are distinct events. The analysis model may assess a local observation. Root conclusions own relationships across multiple sources.
+6. `validate_company_relationship` requires responsive local dependency references for a positive qualitative comparison. A complete nonresponsive review is checked against the canonical span inventory. A new qualitative historical claim can reach publication only through the relationship contract. The renderer uses the accepted outcome and attributed original filing text, including when the generic root draft contains a different historical claim.
+7. Company-level results feed deterministic enumeration or `aggregate_relationships` over at most four results at a time. A reduction carries immutable references to its members. The host checks all inputs before accepting a reduction. The root status is derived from all required members, with access to original filing citations through the leaves. A missing company outcome leaves the corresponding aggregate open.
+8. Targeted recovery chooses unresolved requirements using the current conclusions, prioritizes already acknowledged context and logs recovery-local usage. A stored recovery criterion authorizes a focused continuation within the original assignment, including a one-section assignment. Checkpoint validation replays scope, evidence, relationship, aggregation and accounting constraints.
+
+### Archived outcomes and reproduction
+
+The six-run suite used 39 attempts, 150,587 reported tokens and 57 research corpus operations in 309.84 seconds. The replay inspected the structured reports and the packets recorded in `complete-validation-20261130-091215`. The older truncation, comprehensive, breadth and full-corpus directories provide the progression of AMD and corpus-wide measurements. The committed interpretation code reproduces the full-corpus capacity rejection. The archived packets confirm the missing FY2024 Alphabet and Amazon windows, and the archived query inventory confirms the unsearched NVIDIA filing. [Starting-revision replay](../../.rlm-runs/offline-contract-replay.jIX6Ub/baseline-archive.log)
+
+| Case | Archived result and evidence | Offline repair evidence |
+| --- | --- | --- |
+| Amazon extraction | Answered with FY2024 Item 1A evidence despite an empty interpreted criteria list. | Narrow fallback compiles the descriptive criterion. The CPU reranker scheduled the semiconductor dependence and the adjacent availability consequence from `4d1474550060251037c5f981`. |
+| Alphabet qualitative | The interpreter supplied no criteria. The compiler later created three slots. A **possible change** relationship was accepted, while generic prose compared FY2023 contract manufacturing with FY2024 smartphone competition. The FY2024 candidate `62bad042e2e9d8334c2e6267` did not enter any saved analysis packet. | Answered. The actual analysis packets contain the AI deployment dependency from FY2023 and the original FY2024 candidate. The final answer cites both periods and preserves the FY2024 details about network capacity, energy and equipment costs. |
+| Amazon and Alphabet | Amazon spent six of eight operations. Alphabet spent two and retained no observations. | Answered under eight operations. The initial shares were four and four. Actual collection used three for Amazon and five for Alphabet after unused capacity moved to the second company. The final answer contrasts limited semiconductor sourcing with reliance on contract manufacturers for servers and networking equipment. |
+| Amazon novelty | The intent was `review` with relation `novelty`. The FY2023 chunk `b79aa2561327a953e141e2aa` entered a packet. The FY2024 counterpart `4d1474550060251037c5f981` was retrieved and omitted. | Answered for the supplied mechanism. Both passages reached actual analysis packets with the identical limited-semiconductor-supplier sentence and the adjacent availability consequence. The final answer cites both years and says the earlier filing already reported the dependency. |
+| Three companies | Five filings received four queries each. NVIDIA FY2024 received zero. Zero relationship records authorized the published AMD novelty claim. | Partial. All six filings had an initial semantic query and appeared in the Converse packets. Final query allocation in report order was 4, 3, 3, 4, 3 and 3. An injected generic novelty claim and qualification did not appear in the answer. The fixture established an AMD relationship for selected evidence and left remaining comparisons open. |
+| All companies | The latest natural-language run stopped at the eight-operand check. An older separately planned run reached all 50 sections but returned partial with four accepted findings, 171 attempts, 798,827 reported tokens and 220 corpus operations. | Partial on the actual 25-company/50-section corpus, where all 50 sections received semantic searches and the sampled evidence authorized one historical relationship. The unrelated synthetic corpus produces 25 accepted company outcomes and 50 citations through the same entrypoint. Its enumeration and semantic-reduction runs reload with the same answers. |
+
+The exact Amazon spans in both years are `16:200` and `201:369` in `b79aa2561327a953e141e2aa` and `4d1474550060251037c5f981`. Both were present in analysis requests and linked to the final relationship. For Alphabet, the controlling span in FY2023 was `608:820` of `15787429383b3e9839f69716`. Its FY2024 counterpart was `634:926` of `62bad042e2e9d8334c2e6267`. Each analysis window included adjacent context. The FY2024 passage enumerates network capacity, energy and equipment costs within the same dependency. Amazon–Alphabet synthesis cites the Amazon spans and the Alphabet contract-manufacturing sentence at `200:397` of `da7f9155144134c6852dc5e8`.
+
+The first six semantic searches in the three-company replay went to AAPL FY2023, AMD FY2024, NVIDIA FY2023, AAPL FY2024, AMD FY2023 and NVIDIA FY2024. Each was scoped to Item 1A, and the next search began only after every filing had received one. All six scopes also appeared in analysis requests. The answer included the scripted, sourced AMD prior-disclosure result and explicitly left Apple and NVIDIA unresolved. In the Alphabet case, the final answer said “The same mechanism appears in the cited sources,” then quoted and cited the two period-specific passages. In the two-company case, it said “The cited filings describe different mechanisms,” followed by the two attributed sourcing disclosures. In the Amazon novelty control, it said “The earlier disclosure establishes that this mechanism was already reported,” with the supplier and availability passages from each filing.
+
+The measurements below use the persisted full-v1 index in a separate local directory so repository tests and replay could run without sharing Qdrant's file lock. Each report holds the complete public answer, ordered scoped queries and passage scoring telemetry. Each `converse.json` contains the exact serialized provider input. All six checkpoints reloaded with identical answers. The full-corpus report shows 76 compiled slots, 13 batches, 50 searched and delivered filing scopes, one accepted relationship and four cited chunks. Its other company comparisons remain unresolved. [Offline replay summary](../../.rlm-runs/offline-contract-replay.jIX6Ub/summary.jsonl)
+
+| Canonical replay | Provider attempts | Reported fake tokens | Corpus operations | Semantic queries | Passage pairs scored | Research seconds |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Amazon extraction | 5 | 5,500 | 8 | 4 | 31 | 27.63 |
+| Alphabet qualitative | 5 | 5,500 | 8 | 8 | 31 | 30.20 |
+| Amazon–Alphabet | 5 | 5,500 | 8 | 8 | 35 | 24.41 |
+| Amazon novelty | 5 | 5,500 | 8 | 8 | 41 | 26.87 |
+| Three-company comparison | 12 | 13,200 | 27 | 20 | 70 | 65.83 |
+| Full-corpus novelty | 102 | 112,200 | 227 | 109 | 104 | 122.28 |
+
+The two period-comparison cases were also run with the same comparative profile switches as the owner CLI. Alphabet retained both exact windows and an answered disposition at eight operations. The three-company run retained the same six-source first search round, 27 operations and partial disposition. Cross-encoder work varies with the deadline and CPU availability. [Comparative profile replay](../../.rlm-runs/offline-contract-replay.jIX6Ub/profile-parity.jsonl)
+
+The replay command uses the natural-language production path, the existing local index, both retrieval modalities and the cross-encoder. Its fake Converse endpoint approves only observations it receives in the serialized packets. It records those packets, structured replies, execution reports, retrieval operations, scoring telemetry and checkpoints. It sends zero Bedrock requests. The original full-corpus provider draft was unavailable, so that case uses a compact interpretation of the original question with the saved limits.
+
+```bash
+source /home/ubuntu/dl-venv/bin/activate
+export PYTHONPATH=Code/src:Code/examples
+export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 AWS_EC2_METADATA_DISABLED=true
+export EVIDENCEROUTE_RETRIEVAL_MODE=hybrid EVIDENCEROUTE_RERANK=1 EVIDENCEROUTE_CANDIDATE_K=50
+export EVIDENCEROUTE_RERANKER_DEVICE=cpu OMP_NUM_THREADS=4 MKL_NUM_THREADS=4
+python Code/examples/rlm_history/multi_corpus_replay.py \
+  .rlm-runs/complete-validation-20261130-091215 \
+  --output-dir /tmp/evidenceroute-canonical-replay > /tmp/evidenceroute-canonical-replay.jsonl
+```
+
+The first CPU replay showed why source-round scheduling alone was insufficient. Scoring up to 50 long chunks per query used most of the original 30-second scan allowance, and multiple cases had no completed semantic query. The repaired discovery uses a full first-stage candidate pool and scores bounded passage windows after the coverage round. The configured model, index, cosine metric and candidate depth remain in use. A slow scorer cannot interrupt an in-flight scoring batch, so the stage may overrun by the time of one batch. For qualitative cross-period comparisons, the host can schedule a pair of responsive canonical sentences with shared wording and meaningful textual differences. The comparison uses that signal for delivery only. A separate semantic assessment authorizes the relationship.
+
+### Module audit inventory
+
+| Module | Responsibility and invariant | Defect, decision and regression coverage |
+| --- | --- | --- |
+| `__init__.py` | Minimal corpus environment export. | Product callers use the natural-language response entrypoint. Imports exercised throughout the suite. |
+| `natural_language.py` | Original question, shared interpretation allowance and `ResearchResponse`. | Criteria failure is explicit and shares the run trace namespace. Native interpretation tests and 50-source fixtures cover admission. |
+| `interpretation.py` | Structured scope, immutable validated selectors and bounded correction. | Removed eight-source rejection. Correction may fill an omitted eligible operand with existing scope preserved. Tests cover malformed input and correction. |
+| `planning.py` | Canonical scope and compact criterion models. | Removed host truncation of normalized criteria. Scope and instantiation carry different meanings. Requirement and planning tests cover sources and sections. |
+| `obligations.py` | Compiles logical dependency graph and tracks progress. | Information revision 6 binds the instantiation and parent in stable IDs and honors modern scope. Earlier revisions retain their compilation rules for checkpoint validation. |
+| `adaptive_scope.py` | Optional bounded probes of plausible inferred sections. | Probes stay within the selected filing scope and are separately accounted. Canonical location changes are compiled before main discovery. Scope tests cover retention of requested sources. |
+| `corpus_research.py` | Batch admission, end-to-end allowance and result projection. | Compiles before discovery and reserves calls for all planned reductions. Milestone and checkpoint tests cover scheduled, unsuccessful and completed work. |
+| `planned_research.py` | Historical delegation path and shared group summaries. | Legacy callers and historical examples remain supported. Natural-language coordinated runs use the host collection path. |
+| `profiles.py` | Shared and local settings, including protected finalization. | Existing profile ceilings and 2,048-token finalization are in use. Profile and corpus tests exercise admission limits. |
+| `budget.py` | Shared attempt, deadline, token and corpus counters. | Weighted company allocations protect substantive collection after the first company. Submission costs count once. Truncation and synthetic tests reconcile totals. |
+| `environment.py` | Read-only canonical inventory, scoped retrieval and rank telemetry. | Discovery can request the fused first stage separately from passage reranking. Regular tools still support full-chunk reranking. Hybrid tests use the existing index. |
+| `coverage.py` | Canonical section and pagination delivery. | Access coverage has no semantic entailment meaning. Tool and controller tests exercise partial deliveries. |
+| `research_coverage.py` | Research-tree inventory, invocation accounting and merged coverage. | Continuation records preserve lineage and section authority. Milestone and complete/incomplete checkpoint tests cover merges. |
+| `discovery.py` | Source-level query schedule and candidate window ranking. | Compiled applicability replaces query-first rotation. The scheduler records unsearched sources. The new replay includes the six-filing allowance. |
+| `retrieval_runtime.py` | Existing index identity, ranks, embedding/reranking reuse and context window construction. | Passage scoring considers semantic centers. Rank comparisons stay within each requirement query in delivery. Hybrid and passage context tests cover caching and paraphrases. |
+| `scoped.py` | Read-only partition adapter across tool calls. | Scope filters intersect authorization. Controller and corpus tests exercise cross-scope requests. |
+| `spans.py` | Canonical character intervals used in evidence references. | The investigator and checkpoint validation reconstruct the same intervals. Evidence-first tests assert exact sentences. |
+| `tools.py` | Typed corpus operation dispatch and bounded observations. | Pending and packed evidence does not enter delivery coverage. Tool tests exercise rejected and oversized observations. |
+| `investigator.py` | Window order, packet lifecycle, source-local analysis and truncation handling. | Uses compiled dependencies, preserves additional spans in overlapping windows and does not prefetch windows beyond initial output capacity. Native truncation and exact-span tests cover recovery. |
+| `evidence_recovery.py` | Rank recovery candidates and find unread context. | Coordinated recovery scores already retrieved candidates by dependency, then uses charged tool reads and advances the cursor when it needs new pages. Requirements tests cover cursor advancement. |
+| `recursive.py` | Scoped invocation, finding acceptance and collection state. | Focused recovery carries a slot ID. The child is judged on source-local requirements. Recursive tests cover claim repair, validation and scope. |
+| `controller.py` | Execution, tool attempts and acknowledgement. | Native response receipt remains separate from semantic review. Controller and Bedrock tests cover failed and acknowledged delivery. |
+| `findings.py` | Canonical finding schema, measurements and defensive assertion checks. | Scope and numeric checks are supporting checks. Qualitative entailment is still model-assessed. Tests cover periods, amounts and causal qualifiers. |
+| `comparison.py` | Legacy comparisons and current typed relationship validation. | Historical findings need a typed relationship, responsive dependencies and evidence matching the proof. Complete semantic review is checked span by span. |
+| `coordination.py` | Company collection, bounded synthesis, focused recovery and aggregation. | Replaced the final packet that recombined original scopes. Adds validated subset results and propagation of member IDs. Structured errors and unused arithmetic stay in diagnostics. |
+| `synthesis.py` | Source operands, bindings and typed arithmetic. | Unit and period checks apply to derived differences. A filing's reported change can be retained directly. Quantitative acceptance tests assert public answer and citations. |
+| `publication.py` | Grounded result rendering and disposition. | Historical rendering reads typed relationship outcomes. Ordinary quantitative publication still uses validated bindings and assessments. Adversarial prose fixture checks the final response. |
+| `diagnostics.py` | Bounded opt-in local artifact. | Provider decoding, per-record validation and publication are separate events. File-size truncation writes an explicit marker. |
+| `checkpoint.py` | Serialization and continuation with historical read support. | Preserves validated aggregates and explicit focused recovery. Canonical AMD revision 4/5 and synthetic current checkpoint round trips are covered. |
+| `checkpoint_validation.py` | Cross-check original scope, exact evidence, usage, proof and pending work. | Rejects incomplete aggregation membership and impossible accounting. Old files still require their recorded evidence to reconcile. |
+| `verification.py` | Separately budgeted semantic review of supported verification case types. | Independent review includes coordinated relationships with evidence references and binds each review to the exact outcome and original spans. A checkpoint can retain a model-reported outcome while withholding it in publication when a completed review fails to support it. |
+| `verification_records.py` | Independent review records and evidence pointers. | Existing scope and subject digest checks remain in force. Semantic-verification suite runs offline. |
+| `claude.py` | Provider protocol, payload estimates, retries and stop reasons. | Output truncation is classified and never validated as a structured finding. Native provider tests cover budgets. |
+| `bedrock.py` | Converse transport and configured client. | No provider configuration is required by the result contract. Tests use fake transports or SDK stubs. |
+
+The underlying corpus uses ingestion processor metadata and canonical Parquet chunks. `retrieval.factory`, `bm25`, `dense`, `hybrid` and `rerank` retain their existing responsibilities. No indexing rebuild or model training was part of this repair.
+
+Two diagnoses needed qualification. Alphabet's interpretation had no explicit requirements, but the starting code did create three slots later. The failure was a combination of late compilation, delivery and publication of an unrelated comparison. The eight-operand check blocked the latest natural-language request, while an earlier manually decomposed execution already covered all 50 sections. Reaching 50 scopes and proving a relationship in each scope are separate milestones. The older failed full-corpus checkpoint also reproduced on the starting revision, so accepting it would have weakened an existing integrity check.
+
+### Verification and current limits
+
+The exact worked qualitative fixture says “Vessel entry requires a licensed pilot” in one filing and “Port access is constrained by the need to hire a licensed pilot” in the other. The answer states that the earlier disclosure establishes that the mechanism was already reported and attributes and cites both observations. The 25-company version retains that outcome for every issuer. The semantic version reports a shared mechanism across 25 companies only after completing reductions over compact validated results. The adversarial fixture submits an unsupported novelty relationship, conclusion and qualification simultaneously. The public answer retains the observations and says the comparison is unresolved.
+
+The canonical AMD control caught a case the portable fixture missed. First-stage retrieval delivered the FY2024 value and the reported 58% decline without the adjacent explanation when passage reranking ran out of time. The first-stage window selector now uses the compiled value, change and explanation criteria to preserve adjacent original sentences. The repaired run delivered `1062:1170` and `1171:1254` from FY2023 chunk `b1264f20bfdf71052fa53895` and `882:967` and `968:1051` from FY2024 chunk `57aa606c8bd45c12183c644d`. It answered with `$6.2 billion` in FY2023, `$2.6 billion` in FY2024, the filing's reported 58% decline and the stated reasons about lower semi-custom product revenue, with citations from both years. The native fake transport truncates its first analysis reply at 1,024 tokens. Smaller packets complete the open requirements. Five research attempts used 7,602 reported fake tokens and seven corpus operations, plus one separate interpretation attempt. The answer and usage survive checkpoint reload. [AMD packet and answer log](../../.rlm-runs/offline-contract-replay.jIX6Ub/amd.log)
+
+The portable 25-company test exercised two full production executions through the natural-language entrypoint. Enumeration required 13 batches, 51 provider attempts, 25 finalization calls and 75 corpus operations. Semantic aggregation required 13 batches, 60 attempts, 34 finalization calls and the same 75 corpus operations. The difference is nine reduction calls across the four-member groups. Both returned `answered` with 25 company outcomes and original citations from each of the 50 filings. A fixture that removes required members from the proposed aggregation returns `partial`.
+
+The AMD evidence-breadth checkpoint at information revision 4 and the successful truncation checkpoint at revision 5 load under the current code. The earlier full-corpus checkpoint from `full-corpus-repaired-20261130-051844` fails with “Checkpoint information progress disagrees with accepted evidence” on both the original checkout and current code. Its report is readable. The canonical validator still rejects that inconsistent checkpoint.
+
+Independent review is separately budgeted. `demo_rlm_verification.py --kind relationships` selects the coordinated relationship cases. `--kind findings` and `--kind comparisons` retain their original case inventories. Recovery uses a separate explicit case selection, so unrelated relationship reviews cannot consume its allowance. Native transport tests cover supported and contradicted relationship reviews, missing source references, checkpoint persistence and the resulting public disposition.
+
+### Offline test results
+
+The offline runs use the project virtual environment, cached transformer weights and fake or stubbed provider transports. The real dense provenance test reopens and checks the persisted full-v1 index. The suite executed its search and canonical-chunk assertions here. The test skips in a workspace without the saved index.
+
+| Test run | Passed | Failed | Skipped | Warnings |
+| --- | ---: | ---: | ---: | ---: |
+| Focused verification, checkpoint and recovery | 108 | 0 | 0 | 1 |
+| Complete RLM suite | 600 | 0 | 0 | 3 |
+| Complete repository suite | 780 | 0 | 0 | 7 |
+
+`git diff --check` passed. No paid provider calls were made. [Focused verification log](../../.rlm-runs/offline-contract-replay.jIX6Ub/pytest-verification.log) · [Complete RLM log](../../.rlm-runs/offline-contract-replay.jIX6Ub/pytest-rlm.log) · [Repository test log](../../.rlm-runs/offline-contract-replay.jIX6Ub/pytest-repository.log)
+
+### Remaining limits
+
+- Distinct named mechanisms retain separate outcomes under a criterion. An existing mechanism does not resolve a different mechanism with only later evidence. The current cross-company reduction requires a single resolved mechanism per participating company criterion. Exhaustive negative novelty remains bounded by eligible review coverage.
+- Direct-history novelty confirmation is conservatively withheld for current criteria until an independent semantic proof can be attached. Positive earlier evidence with the same mechanism is enough to support prior disclosure. Complete scoped review uses acknowledged span-level semantic assessments, with explicit gaps when coverage is missing.
+- Independent verification can review a coordinated relationship against references from each required filing. Provenance checks, producer assessments and independent verdicts remain separate. A producer can still mistake topical evidence for responsive evidence. Deterministic scope, period and amount checks do not establish qualitative entailment. The independent verifier does not review corpus reductions as standalone claims. Runs without independent verification expose `not_checked`.
+- Semantic reduction supports a bounded shared-versus-different mechanism question over accepted company outcomes. More open-ended cross-company comparisons can remain unresolved, especially when a model emits one nondecomposable criterion across too many sources.
+- The full Item 1A scope contains 1,497 FY2023 chunks with 14,588 canonical spans, plus 1,541 FY2024 chunks with 15,003 spans. The saved 234-operation allowance must also pay for submissions. With 25 submissions and up to four spans per targeted read, 209 reads provide at most 836 span opportunities across both years on that investigation path. Even spending those reads entirely on FY2023 would leave at least 13,752 earlier spans without a review opportunity. Whole-chunk reads have a different payload cost and do not turn lexical coverage into semantic review.
+- These offline controls validate host contracts and demonstrate that grounded model output can reach publication. Live-model reliability and automatic routing still require end-to-end validation.
+
+### Owner-operated validation commands
+
+These commands are recorded for a future authorized validation. Use the saved per-case ceilings, inspect each result, and wait to run a more expensive case until the preceding substantive gates pass. Use Amazon extraction first, then Alphabet and Amazon–Alphabet, then the two novelty gates. The full-corpus novelty experiment follows the positive-evidence corpus control. The profile keeps the 1,024-token investigator and 2,048-token finalization settings. Index initialization is reported separately by the CLI.
+
+```bash
+source /home/ubuntu/dl-venv/bin/activate
+export PYTHONPATH=Code/src:Code/examples
+export BEDROCK_REGION=us-east-1 BEDROCK_MODEL_ID=us.anthropic.claude-sonnet-4-5-20250929-v1:0
+export CLAUDE_MAX_OUTPUT_TOKENS=1024 CLAUDE_MAX_RETRIES=0 CLAUDE_TIMEOUT_SECONDS=20
+export EVIDENCEROUTE_RETRIEVAL_MODE=hybrid EVIDENCEROUTE_RERANK=1 EVIDENCEROUTE_CANDIDATE_K=50
+export EVIDENCEROUTE_INDEX_PATH="$PWD/data/indexes/full-v1"
+export EVIDENCEROUTE_RLM_TRACE=1
+archive=.rlm-runs/complete-validation-20261130-091215
+output=$(mktemp -d .rlm-runs/owner-validation.XXXXXX)
+
+run_case() {
+  local case_id=$1
+  local question=$2
+  local allowance=$3
+  mkdir -p "$output/$case_id"
+  cp "$allowance" "$output/$case_id/limits.json"
+  printf '%s\n' "$question" > "$output/$case_id/question.txt"
+  EVIDENCEROUTE_RLM_TRACE_DIR="$output/$case_id/diagnostics" \
+    python Code/examples/demo_rlm_question.py --live --trace --profile full-corpus-quality \
+    --limits-file "$allowance" --save-checkpoint "$output/$case_id/checkpoint.json" "$question" \
+    > "$output/$case_id/report.json" 2> "$output/$case_id/terminal.log"
+}
+```
+
+Run a single line at a time and inspect disposition, source-dependent evidence, relationship IDs, gaps and reconciled usage in the resulting artifacts.
+
+```bash
+run_case 01-amazon-extraction "$(cat "$archive/01-amazon-extraction/question.txt")" "$archive/01-amazon-extraction/limits.json"
+run_case 02-alphabet-qualitative "$(cat "$archive/02-alphabet-qualitative/question.txt")" "$archive/02-alphabet-qualitative/limits.json"
+run_case 03-amazon-alphabet-synthesis "$(cat "$archive/03-amazon-alphabet-synthesis/question.txt")" "$archive/03-amazon-alphabet-synthesis/limits.json"
+run_case 04-amazon-novelty "$(cat "$archive/04-amazon-novelty/question.txt")" "$archive/04-amazon-novelty/limits.json"
+run_case 05-three-company-comparison "$(cat "$archive/05-three-company-comparison/question.txt")" "$archive/05-three-company-comparison/limits.json"
+run_case corpus-positive "For every company in the corpus, review FY2023 and FY2024 Item 1A. List cited descriptions of how disruptions at suppliers or service providers could interrupt operations, grouped by company and filing year. Report unresolved filings separately." "$archive/06-full-corpus/limits.json"
+run_case 06-full-corpus "$(cat "$archive/06-full-corpus/question.txt")" "$archive/06-full-corpus/limits.json"
+```
+
+| Saved allocation | Batches | Attempts | Tokens | Research operations | Delegations / partitions | Scan queries / deadline | Overall deadline |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Amazon extraction and Alphabet | 1 | 10 | 50,000 | 8 | 1 / 2 | 8 / 30 s | 120 s |
+| Amazon–Alphabet and Amazon novelty | 1 | 14 | 50,000 | 8 | 2 / 4 | 8 / 30 s | 180 s |
+| Three-company | 2 | 24 | 170,000 | 27 | 3 / 6 | 20 / 65 s | 210 s |
+| Corpus-positive and full-corpus novelty | 13 | 286 | 2,080,000 | 234 | 25 / 50 | 109 default / 120 s | 2,340 s |
+
+The staged commands use the existing full-v1 BM25, BGE embeddings, Qdrant cosine, RRF and cross-encoder configuration. Before the first live gate, confirm that the smaller offline acceptance cases have the exact disclosures in model input and substantive comparisons in the public response.
+
+### Adaptive integration
+
+`research/rlm/natural_language.py::generate_rlm_answer` and `research/standard_rag.py::generate_rag_answer` return the common `ResearchResponse`. They accept dependencies outside user-facing request handling. `routing/baselines.py::BaselineRouter` predicts scope from a trained classifier. The repository currently lacks a production Agentic RAG executor that accepts the question and returns the common response, and lacks an artifact-backed automatic routing service wiring all three. The next isolated integration needs a targeted-query workflow under `research/agentic_rag.py`, then a dependency-injected service mapping the router's `simple`, `multi_source` and `corpus_wide` results to the three execute functions. An end-to-end routed demo depends on those entrypoints plus reviewed routed fixtures.
+
+
 ## Architecture and control flow
 
 1. `RootController` sends the question, tool schemas, previous observation, and remaining time to a model client. The scripted client plays back predetermined decisions for offline tests.

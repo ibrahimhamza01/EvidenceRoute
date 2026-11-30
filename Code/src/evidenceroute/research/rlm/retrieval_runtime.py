@@ -455,11 +455,15 @@ def bound_section_candidates(lexical: list, semantic: list, *, limit: int, stron
     all_hits = (*lexical, *semantic)
     ranked = sorted(all_hits, key=candidate_order)
     chosen = {}
-    for ident in sorted({match.requirement_index for hit in all_hits for match in hit.queries
-                         if match.requirement_index is not None}):
+    def identity(match):
+        return match.dependency_id or match.requirement_index
+
+    for ident in dict.fromkeys(identity(match) for hit in all_hits for match in hit.queries
+                               if identity(match) is not None):
         best = min(
-            (hit for hit in all_hits if any(match.requirement_index == ident for match in hit.queries)),
-            key=lambda hit: (min(match.rank for match in hit.queries if match.requirement_index == ident),
+            (hit for hit in all_hits if any(identity(match) == ident for match in hit.queries)),
+            key=lambda hit: (min((match.passage_rank is None, match.passage_rank or match.rank, match.method != "semantic")
+                                 for match in hit.queries if identity(match) == ident),
                              candidate_order(hit)),
         )
         chosen.setdefault(best.chunk_id, best)
@@ -616,7 +620,7 @@ def _rank_windows(text: str, spans: dict, centers: list[str],
     ordered = list(spans)
     positions = {span: index for index, span in enumerate(ordered)}
     windows: list[tuple[str, ...]] = []
-    for center in centers[:4]:
+    for center in centers[:8]:
         index = positions[center]
         start, end = spans[center]
         window = [center]
@@ -646,7 +650,7 @@ def bounded_evidence_window(
 ) -> tuple[str, ...]:
     """A short canonical window. Exact spans are returned unchanged.
 
-    The cross-encoder ranks up to four adjacent windows. Without it, use token overlap
+    The cross-encoder ranks up to eight adjacent windows. Without it, use token overlap
     or sentence vectors from the execution embedder. Relevance is a retrieval signal.
     """
     from evidenceroute.research.rlm.spans import passage_spans
@@ -676,7 +680,11 @@ def bounded_evidence_window(
         lexical.sort(reverse=True)
         if scorer is not None and query.strip():
             check_retrieval_deadline(expired)
-            centers = [span for _, _, span in lexical if span not in (seen or ())]
+            semantic = _semantic_order(text, spans, query, embedder)
+            lexical_centers = [span for _, _, span in lexical if span not in (seen or ())]
+            semantic_centers = [span for _, span in semantic or () if span not in (seen or ())]
+            centers = (list(dict.fromkeys((*lexical_centers[:3], *semantic_centers[:5], *lexical_centers)))
+                       if semantic_centers else lexical_centers[:4])
             if len(spans) > 1 and centers:
                 window = _rank_windows(text, spans, centers,
                                        lambda q, passages: scorer.score(q, passages, expired=expired), query,

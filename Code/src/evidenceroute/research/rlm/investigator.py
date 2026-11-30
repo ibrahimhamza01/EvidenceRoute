@@ -7,59 +7,27 @@ from dataclasses import asdict, replace
 from itertools import zip_longest
 from typing import Literal
 
-from pydantic import Field, ValidationError
+from pydantic import Field
 
 from evidenceroute.research.rlm.budget import BudgetExceeded
-from evidenceroute.research.rlm.comparison import (
-    CompanyRelationship, RelationshipDraft, ReviewedSpan, RESOLVED_RELATIONSHIPS, validate_company_relationship,
-)
+from evidenceroute.research.rlm.comparison import ReviewedSpan
 from evidenceroute.research.rlm.controller import (
-    ExecutionTrace, StepTrace, ToolTrace, _ACTION, _ToolAction, _ToolBatch,
+    ExecutionTrace, StepTrace, ToolTrace, _ACTION, _ToolAction,
 )
 from evidenceroute.research.rlm.coverage import CoverageTracker, SectionTarget
+from evidenceroute.research.rlm.findings import FindingValidationIssue
 from evidenceroute.research.rlm.obligations import InformationSlot, slot_id
-from evidenceroute.research.rlm.spans import passage_spans
-from evidenceroute.research.rlm.tools import SUBMIT_FINDINGS, EvidenceRef, StrictInput, observation_json, tool_schemas
-
-
-ASSESS = "assess_evidence"
-RELATIONSHIPS = "report_relationships"
-
-
-class _Relationships(StrictInput):
-    relationships: list[RelationshipDraft] = Field(min_length=1, max_length=8)
-
-
-_RELATIONSHIP_TOOL = {
-    "name": RELATIONSHIPS,
-    "description": "Report evidenced relationships, uncertainty, or the result of a complete scoped semantic review.",
-    "input_schema": _Relationships.model_json_schema(),
-}
+from evidenceroute.research.rlm.spans import continuation_spans, ends_sentence, passage_spans
+from evidenceroute.research.rlm.tools import SUBMIT_FINDINGS, EvidenceRef, StrictInput, observation_json
 
 
 class _WindowAssessment(StrictInput):
     window: str = Field(description="Use the evidence window alias in the packet.")
     status: Literal["nonresponsive", "missing_context", "unresolved"]
     requirement_id: str | None = Field(
-        default=None, description="Use the exact criterion alias when ruling out a relationship in this window.",
+        default=None, description="Use a criterion alias for the underlying observation in this window.",
     )
     rationale: str = Field(min_length=1, max_length=250)
-
-
-class _AssessEvidence(StrictInput):
-    assessments: list[_WindowAssessment] = Field(min_length=1, max_length=8)
-
-
-_ASSESS_TOOL = {
-    "name": ASSESS,
-    "description": "Assess multiple delivered evidence windows. Use missing_context when another span could resolve a gap.",
-    "input_schema": _AssessEvidence.model_json_schema(),
-}
-
-
-YIELD = "yield_research"
-_YIELD_TOOL = {"name": YIELD, "description": "Return validated findings and unresolved parts to the host.",
-               "input_schema": {"type": "object", "properties": {}, "additionalProperties": False}}
 
 
 def configure(model, name: str, value) -> None:
@@ -85,7 +53,8 @@ def observe_attempt(step: StepTrace, model, elapsed: float) -> None:
     step.provider_tool_request_count = getattr(model, "last_tool_request_count", 0)
 
 
-def _packet(pending: list[ToolTrace], session, candidates, missing=(), repair_draft=None, *, cap=None) -> tuple[str, set[tuple[str, str]]]:
+def _packet(pending: list[ToolTrace], session, candidates, missing=(), repair_draft=None, *, cap=None,
+            capture_feedback: str | None = None) -> tuple[str, set[tuple[str, str]]]:
     cap = session.runner.local_limits.max_response_bytes if cap is None else cap
     packet = {
         "scope": [{"document_id": pair.document_id, "section_id": pair.section_id,
@@ -97,8 +66,22 @@ def _packet(pending: list[ToolTrace], session, candidates, missing=(), repair_dr
         "retained": [],
         "acknowledged_spans": [],
     }
+    ledger = getattr(session.runner, "_ledger", None)
+    parent_ids = {slot.dependency_of for slot in missing}
+    review = tuple(slot for slot in ledger.information if slot.requires_relationship and slot.company
+                   and slot_id(slot) in parent_ids) if ledger else ()
     session.requirement_aliases = {}
-    for index, slot in enumerate(missing, 1):
+    # Keep review aliases separate from the source-local extraction assignment.
+    if review:
+        packet["semantic_review"] = [{"id": f"r{index}", "subject": slot.requirement.subject}
+                                     for index, slot in enumerate(review, 1)]
+        session.requirement_aliases.update((item["id"], slot_id(slot))
+                                           for item, slot in zip(packet["semantic_review"], review))
+    visible = []
+    for index, slot in enumerate(missing, len(review) + 1):
+        if any(slot.same_local_observation(other) for other in visible):
+            continue
+        visible.append(slot)
         alias = f"r{index}"
         row = {"id": alias, **slot.packet_requirement()}
         if slot.dependency_of:
@@ -107,6 +90,8 @@ def _packet(pending: list[ToolTrace], session, candidates, missing=(), repair_dr
         session.requirement_aliases[alias] = slot_id(slot)
     if len(observation_json(packet).encode("utf-8")) > cap:
         return "", set()
+    if capture_feedback:
+        packet["capture_feedback"] = capture_feedback
     if repair_draft:
         # Keep the rejected wording even when later excerpts do not fit.
         packet["rejected_claim_for_repair"] = repair_draft.claim
@@ -167,25 +152,46 @@ def _packet(pending: list[ToolTrace], session, candidates, missing=(), repair_dr
                 (alias for alias, ident in session.requirement_aliases.items() if ident == row["dependency_of"]),
                 row["dependency_of"],
             )
-    relationship_slots = {alias: slot for alias, slot in zip(session.requirement_aliases, missing)
-                          if slot.company and not slot.dependency_of}
-    session.relationship_refs = {}
     retained = {**session.acknowledged_references, **session.submitted_findings}
     for alias, item in retained.items():
-        row = {"ref": alias, "claim": item.claim}
-        if relationship_slots:
-            row.update(status=item.analysis_status, uncertainty=item.uncertainty, conflict=item.conflict,
-                       evidence=[{"source": [part.source.ticker, part.source.fiscal_year, part.source.section_id],
-                                  "quote": part.quote} for part in item.evidence])
+        source = item.evidence[0].source
+        row = {"ref": alias, "claim": item.claim, "source": [source.ticker, source.fiscal_year, source.section_id]}
         packet["retained"].append(row)
         if len(observation_json(packet).encode("utf-8")) > cap:
             packet["retained"].pop()
-        else:
-            session.relationship_refs[alias] = item
     return observation_json(packet), included
 
 
 _WINDOW = 4
+
+
+def _complete_window(chunk, selected):
+    """Prioritize the canonical continuation over other context in the packet."""
+    required = tuple(dict.fromkeys(span for item in selected for span in continuation_spans(chunk.text, item)
+                                   if span not in selected))
+    if not required:
+        return list(selected)
+    paired = [span for span in selected if continuation_spans(chunk.text, span)]
+    order = dict.fromkeys((*paired, *required, *selected))
+    return sorted(list(order)[:_WINDOW], key=_span_bounds)
+
+
+def _boundary_window(corpus, chunk, spans):
+    boundaries = passage_spans(chunk.text)
+    if not spans or spans[-1] != next(reversed(boundaries)):
+        return None
+    start, end = boundaries[spans[-1]]
+    if ends_sentence(chunk.text[start:end]):
+        return None
+    adjacent = corpus.next_chunk(chunk)
+    if adjacent is None:
+        return None
+    absolute = chunk.char_start + end
+    tail = next((span for span, (left, right) in passage_spans(adjacent.text).items()
+                 if adjacent.char_start + left <= absolute < adjacent.char_start + right), None)
+    if tail is None:
+        return None
+    return ("get_spans", {"chunk_id": adjacent.chunk_id, "span_ids": _complete_window(adjacent, [tail])}, None)
 
 
 def _matching_window(spans: list[str], selected: set[str], limit: int = _WINDOW) -> list[str]:
@@ -236,38 +242,30 @@ def _span_bounds(span: str) -> tuple[int, int]:
     return int(start), int(end)
 
 
-def _windows_overlap(left, right) -> bool:
-    for first in left:
-        start, end = _span_bounds(first)
-        for second in right:
-            other_start, other_end = _span_bounds(second)
-            if start < other_end and other_start < end:
-                return True
-    return False
-
-
 def _breadth_candidates(candidates, score=None):
     """Rotate requirement windows. A broad-topic window cannot consume a chunk's only delivery.
 
     Distinct non-overlapping windows in one chunk stay scheduled when they answer
     different requirements. Overlapping or identical windows collapse.
     """
-    requirements = sorted({query.requirement_index for candidate in candidates for query in candidate.queries
-                           if query.requirement_index is not None})
+    def identity(query):
+        return query.dependency_id or query.requirement_index
+
+    requirements = dict.fromkeys(identity(query) for candidate in candidates for query in candidate.queries
+                                 if identity(query) is not None)
     lanes = []
     for requirement in requirements:
         ranked = []
         for candidate in candidates:
-            matches = [query for query in candidate.queries if query.requirement_index == requirement]
-            if not matches:
-                continue
-            query = min(matches, key=lambda item: (item.rank, item.query))
-            relevance = score(candidate.chunk_id, query.span_ids, requirement) if score else ()
-            ranked.append((tuple(-value for value in relevance), query.rank, candidate.chunk_id, candidate, query.span_ids))
-        ranked.sort()
+            for query in (query for query in candidate.queries if identity(query) == requirement):
+                relevance = score(candidate.chunk_id, query.span_ids, requirement) if score else ()
+                ranked.append((tuple(-value for value in relevance), query.passage_rank is None,
+                               query.passage_rank or query.rank, query.method != "semantic",
+                               candidate.chunk_id, candidate, query.span_ids))
+        ranked.sort(key=lambda row: row[:5])
         lane = []
         seen = set()
-        for _, _, _, candidate, span_ids in ranked:
+        for _, _, _, _, _, candidate, span_ids in ranked:
             key = (candidate.chunk_id, tuple(span_ids))
             if key in seen:
                 continue
@@ -279,7 +277,7 @@ def _breadth_candidates(candidates, score=None):
     seen = set()
     ranked = []
     for candidate in candidates:
-        matches = [query for query in candidate.queries if query.requirement_index is None]
+        matches = [query for query in candidate.queries if identity(query) is None]
         if matches:
             query = min(matches, key=lambda item: (item.rank, item.query))
             ranked.append((query.rank, candidate.chunk_id, candidate, query.span_ids))
@@ -295,10 +293,10 @@ def _breadth_candidates(candidates, score=None):
         spans = tuple(dict.fromkeys(span_ids))
         if not spans:
             return False
-        existing = scheduled.get(candidate.chunk_id, [])
-        if any(set(spans) <= set(old) or set(old) <= set(spans) or _windows_overlap(spans, old) for old in existing):
+        existing = scheduled.get(candidate.chunk_id, set())
+        if set(spans) <= existing:
             return False
-        scheduled.setdefault(candidate.chunk_id, []).append(spans)
+        scheduled.setdefault(candidate.chunk_id, set()).update(spans)
         return True
 
     scheduled = {}
@@ -352,6 +350,59 @@ def _prefer_responsive_window(text: str, selected, requirements, filing_year: in
     return max(ranked)[-1]
 
 
+def _comparison_counterparts(session, partitions, rows, ledger, deadline):
+    """Preserve comparable wording across two filings as a paired reading opportunity."""
+    from difflib import SequenceMatcher
+
+    from evidenceroute.retrieval.tokenization import tokenize
+
+    if ledger is None or len(partitions) != 2:
+        return {}
+    corpus = session.runner.corpus
+    years = [corpus.get_filing(pair.document_id).fiscal_year for pair in partitions]
+    if years[0] == years[1]:
+        return {}
+    eligible = [slot for slot in ledger.information if slot.requires_relationship
+                and slot.requirement.relation == "comparison" and set(partitions) <= set(slot.locations)]
+    if len(eligible) != 1:
+        return {}
+    slot = eligible[0]
+    choices = []
+    for pair, year in zip(partitions, years):
+        local = {}
+        for candidate in rows.get(pair, ()):
+            chunk = corpus.get_chunk(candidate.chunk_id)
+            spans = passage_spans(chunk.text)
+            canonical = list(spans)
+            for span in dict.fromkeys(span for match in candidate.queries for span in match.span_ids):
+                body = chunk.text[slice(*spans[span])]
+                terms = tokenize(body, remove_stopwords=False)
+                cue = slot.rank(body, year)[-1]
+                if not cue or not 10 <= len(terms) <= 100:
+                    continue
+                # Include adjacent context without losing the aligned sentence.
+                index = canonical.index(span)
+                selected = tuple(canonical[max(0, index - 1):index + 1])
+                local.setdefault(tuple(terms), (candidate, selected, cue))
+        choices.append(local)
+    best = None
+    for left, (old, old_spans, old_cues) in choices[0].items():
+        for right, (new, new_spans, new_cues) in choices[1].items():
+            if deadline is not None and session.runner.clock() >= deadline:
+                return {}
+            # Shared text is a retrieval cue. Semantic assessment still determines the relationship.
+            similarity = SequenceMatcher(None, left, right, autojunk=False)
+            if similarity.quick_ratio() < 0.65:
+                continue
+            aligned = similarity.ratio()
+            if not 0.65 <= aligned < 1.0:
+                continue
+            rank = (min(old_cues, new_cues), aligned)
+            if best is None or rank > best[0]:
+                best = rank, (old, old_spans), (new, new_spans)
+    return dict(zip(partitions, best[1:])) if best else {}
+
+
 def evidence_actions(session, deadline):
     """Round-robin requirement-ranked windows across filings before any chunk's leftover spans.
 
@@ -366,6 +417,9 @@ def evidence_actions(session, deadline):
     scan = session.runner.discovery_scan or session.runner.comparison_scan
     rows = {row.pair: row.candidates for row in scan.sections} if scan else {}
     queues = []
+    ledger = getattr(session.runner, "_ledger", None)
+    compiled = {slot_id(slot): slot for slot in ledger.information} if ledger else {}
+    counterparts = _comparison_counterparts(session, partitions, rows, ledger, deadline)
     for pair in partitions:
         candidates = _merge_candidates((*session.runner._scope_seeds.get(pair, ()), *rows.get(pair, ())))
         windows = deque()
@@ -376,24 +430,64 @@ def evidence_actions(session, deadline):
         filing_year = filing(pair.document_id).fiscal_year if filing is not None else None
 
         def score(chunk_id, span_ids, requirement_index, _requirements=requirements, _year=filing_year):
-            if requirement_index is None or not 1 <= requirement_index <= len(_requirements):
-                return (0, 0, 0, 0)
+            slot = compiled.get(requirement_index)
+            if slot is not None:
+                chunk = session.runner.corpus.get_chunk(chunk_id)
+                bounds = passage_spans(chunk.text)
+                text = " ".join(chunk.text[slice(*bounds[span])] for span in span_ids if span in bounds)
+                rank = slot.rank(text, _year)
+                if slot.requirement.kind == "explanation" and rank[0]:
+                    return (*rank, -len(text.split()))
+                if slot.requirement.kind in {"value", "change", "explanation"}:
+                    return rank
+                # An isolated heading cannot be a complete observation. Context and
+                # multi-concept matches are soft ordering signals for this dependency.
+                return (int(len(text.split()) >= 8), int(rank[-1] >= 2))
+            if not isinstance(requirement_index, int) or not 1 <= requirement_index <= len(_requirements):
+                return ()
             chunk = session.runner.corpus.get_chunk(chunk_id)
             bounds = passage_spans(chunk.text)
             text = " ".join(chunk.text[slice(*bounds[span])] for span in span_ids if span in bounds)
             return InformationSlot(_requirements[requirement_index - 1], ()).rank(text, _year)
 
-        for candidate, selected in _breadth_candidates(candidates, score=score if requirements else None):
+        ranked = _breadth_candidates(candidates, score=score if requirements or compiled else None)
+        paired = counterparts.get(pair)
+        if paired:
+            ranked = (paired, *ranked)
+        for candidate, selected in ranked:
             chunk = session.runner.corpus.get_chunk(candidate.chunk_id)
-            selected = _prefer_responsive_window(chunk.text, selected, requirements, filing_year)
+            assigned = (paired == (candidate, selected) or any(
+                query.dependency_id and tuple(query.span_ids) == tuple(selected)
+                and query.method in {"semantic", "ranking"} for query in candidate.queries))
+            if not assigned and not any(query.dependency_id for query in candidate.queries):
+                selected = _prefer_responsive_window(chunk.text, selected, requirements, filing_year)
             spans = list(passage_spans(chunk.text))
-            window = [span for span in _matching_window(spans, set(selected) or set(candidate.matching_span_ids))
+            canonical = tuple(selected) if assigned and len(selected) <= _WINDOW else _matching_window(
+                spans, set(selected) or set(candidate.matching_span_ids))
+            window = [span for span in _complete_window(chunk, canonical)
                       if (chunk.chunk_id, span) not in seen]
-            if not window and spans:
+            if not window and not selected and spans:
                 window = [span for span in spans[:_WINDOW] if (chunk.chunk_id, span) not in seen]
             if window:
                 seen.update((chunk.chunk_id, span) for span in window)
                 windows.append(("get_spans", {"chunk_id": chunk.chunk_id, "span_ids": window}, None))
+                continuation = _boundary_window(session.runner.corpus, chunk, window)
+                if continuation:
+                    _, arguments, _ = continuation
+                    additional = {(arguments["chunk_id"], span) for span in arguments["span_ids"]} - seen
+                    if additional:
+                        seen.update(additional)
+                        windows.append(continuation)
+                from evidenceroute.research.rlm.diagnostics import trace_event
+
+                trace_event("candidate_window", {
+                    "invocation_id": getattr(session.invocation, "invocation_id", None),
+                    "location": [pair.document_id, pair.section_id], "chunk_id": chunk.chunk_id, "span_ids": window,
+                    "provenance": [{"query": match.query, "dependency_id": match.dependency_id,
+                                    "retrieval_rank": match.rank, "method": match.method,
+                                    "passage_rank": match.passage_rank, "passage_score": match.passage_score}
+                                   for match in candidate.queries if set(match.span_ids).intersection(window)],
+                })
         if not windows:
             # An empty discovery result is unresolved, never proof of absence.
             windows.append(("read_chunks", {"document_id": pair.document_id,
@@ -411,17 +505,25 @@ def evidence_actions(session, deadline):
 
 
 _ANALYSIS_NOTICE = (
-    "Extract all responsive atomic findings from the original passages supplied. Each finding is source-local; "
-    "it need not independently establish the cross-source relationship. Include counterevidence. "
-    "Copy canonical span identifiers and assess each required information component. "
-    "Report nonresponsive evidence or missing context with assessments and empty_reason. "
-    "Never infer absence or novelty from a search miss. Filing metadata identifies the source period; "
-    "distinguish any different period explicitly stated inside the passage."
+    "Extract one finding per responsive observation and source. Counterevidence is responsive evidence. "
+    "Identical text in different filings provides independent source observations; cite both filings separately. "
+    "Copy original span IDs and use the matching local criterion alias. Leave novelty and historical comparisons to synthesis. "
+    "Use nonresponsive only when the underlying topic is absent from that window. A semantic_review alias is only for "
+    "window assessments about the underlying observation. Use missing_context for a sentence cut off before its point."
 )
 _COMPACT_NOTICE = (
-    "Submit at most two findings for the supplied window. Copy canonical span identifiers. "
-    "Assess only the requirements this window can answer. Keep each rationale to one sentence. "
-    "Do not repeat the passage and do not add window assessments."
+    "Submit at most two source-local findings. Include counterevidence and retain separate filing provenance for identical text. "
+    "Copy canonical span IDs and the applicable local criterion alias. Keep rationales short."
+)
+
+_CAPTURE_TASK = (
+    "Extract source-local observations for the supplied criteria and filing windows. "
+    "State what each source says. The synthesis stage handles relationships between sources."
+)
+_EMPTY_CAPTURE_FEEDBACK = (
+    "The last response marked capture sufficient or repeated but retained no finding for an open local criterion. "
+    "Review the same excerpts for the underlying observation. Cite matching text in each source separately. "
+    "If the excerpts are irrelevant, return needs_evidence and a short reason."
 )
 
 
@@ -456,7 +558,7 @@ def _analysis_tool(session, *, compact: bool) -> dict:
         tool["description"] += " Submit at most two findings and one-sentence rationales."
         return tool
     tool["input_schema"]["properties"]["assessments"] = {
-        "type": "array", "items": _WindowAssessment.model_json_schema(), "maxItems": 32,
+        "type": "array", "items": _WindowAssessment.model_json_schema(), "maxItems": 8,
         "description": "Explain nonresponsive windows or missing information alongside findings.",
     }
     return tool
@@ -492,19 +594,24 @@ def _cached_reads(session, iteration: int) -> list[StepTrace]:
         if not windows:
             continue
         year = session.runner.corpus.get_filing(pair.document_id).fiscal_year
+        focus = getattr(session.invocation, "recovery_slot_id", None)
         slots = [slot for slot in (ledger.information if ledger else ())
-                 if pair in slot.locations and not slot.dependency_of]
+                 if pair in slot.locations and (slot_id(slot) == focus if focus else not slot.dependency_of)]
+        by_chunk = {}
+        for chunk, span, text in windows:
+            by_chunk.setdefault(chunk, []).append((span, text))
         scored = []
-        for chunk_id, span, text in windows:
-            rank = max((slot.rank(text, year) for slot in slots), default=(1, 0, 0, 0))
-            if slots and rank[0] <= 0:
-                continue
-            scored.append((rank, chunk_id, span, text))
+        for chunk_id, passages in by_chunk.items():
+            passages.sort(key=lambda item: _span_bounds(item[0]))
+            for index in range(len(passages)):
+                rows = passages[index:index + _WINDOW]
+                body = " ".join(text for _span, text in rows)
+                rank = max((slot.rank(body, year) for slot in slots), default=(1, 0, 0, 0))
+                if not slots or rank[0] > 0:
+                    scored.append((rank, len(rows), chunk_id, rows))
         if not scored:
             continue
-        scored.sort(reverse=True)
-        best = scored[0][1]
-        rows = [(span, text) for _rank, chunk_id, span, text in scored if chunk_id == best][:4]
+        _, _, best, rows = max(scored, key=lambda item: item[:3])
         chunk = session.runner.corpus.get_chunk(best)
         ref = EvidenceRef.from_chunk(chunk)
         span_ids = [span for span, _text in rows]
@@ -566,6 +673,9 @@ def run_investigator(controller, question, scope, session) -> ExecutionTrace:
     compact_output = False
     scheduled = False
     forced_limit = None
+    capture_feedback = None
+    correction_used = False
+    replay_candidates = None
     if session.invocation.depth == 1:
         known = getattr(runner, "_depth_one_invocations", None)
         if known is None:
@@ -616,14 +726,22 @@ def run_investigator(controller, question, scope, session) -> ExecutionTrace:
         cap = limits.max_response_bytes
         capacity = getattr(model, "host_packet_capacity", None)
         if callable(capacity):
-            cap = min(cap, capacity(question, [finding_tool], cap))
+            cap = min(cap, capacity(_CAPTURE_TASK, [finding_tool], cap))
         header, _ = _packet([], session, {}, session.information_gaps(), cap=cap)
         if not header:
             stop = "requirement_packet_limit"
             break
         # Leave room for citation/window metadata. Never acknowledge omitted text.
         remaining = cap - len(header.encode("utf-8")) - 512
-        while not prefilled and actions and calls + 1 < limits.max_tool_calls and budget.corpus_slots > 1:
+        window_limit = forced_limit if forced_limit is not None else _window_batch_limit(model)
+        forced_limit = None
+        try:
+            budget.check_provider_attempt()
+        except BudgetExceeded as exc:
+            budget_stop = str(exc)
+            break
+        while (not prefilled and actions and calls + 1 < limits.max_tool_calls and budget.corpus_slots > 1
+               and (window_limit is None or len(pending) < window_limit)):
             name, args, recovery = actions[0]
             if name == "get_spans":
                 chunk = runner.corpus.get_chunk(args["chunk_id"])
@@ -649,16 +767,24 @@ def run_investigator(controller, question, scope, session) -> ExecutionTrace:
             remaining -= step.observation_bytes + 128
             if remaining < 512:
                 break
-        window_limit = forced_limit if forced_limit is not None else _window_batch_limit(model)
-        forced_limit = None
         if window_limit is not None and len(pending) > window_limit:
             batch, held = pending[:window_limit], pending[window_limit:]
         else:
             batch, held = pending, []
-        candidates = session.capture_candidates(batch)
-        packet, included = _packet(batch, session, candidates, session.information_gaps(), repair_draft, cap=cap)
+        candidates = replay_candidates if replay_candidates is not None else session.capture_candidates(batch)
+        replay_candidates = None
+        packet, included = _packet(batch, session, candidates, session.information_gaps(), repair_draft, cap=cap,
+                                   capture_feedback=capture_feedback)
+        deferred = [op for op in batch if op.delivery_error == "evidence_packet_limit" and len(batch) > 1]
+        batch = [op for op in batch if op not in deferred]
+        for op in deferred:
+            op.delivery_error = None
+        held = [*deferred, *held]
         new_observations = any(not op.delivery_error and op.observation is not None for op in batch)
         schema_tag = ("schema", "compact" if compact_output else "full")
+        if capture_feedback:
+            schema_tag = ("schema", "correct_empty_capture")
+        capture_feedback = None
         fingerprint = frozenset((*included, schema_tag, ("repair", repair_draft.claim))) if repair_draft else frozenset((*included, schema_tag))
         packet_unusable = ((not included and repair_draft is None)
                            or (not new_observations and repair_draft is None)
@@ -676,7 +802,6 @@ def run_investigator(controller, question, scope, session) -> ExecutionTrace:
             budget_stop = "corpus_attempt_limit"
             break
         seen_packets.add(fingerprint)
-        _remember_windows(runner, batch, included)
         trace_event("evidence_packet", {
             "invocation_id": session.invocation.invocation_id,
             "iteration": iteration,
@@ -697,7 +822,7 @@ def run_investigator(controller, question, scope, session) -> ExecutionTrace:
         raw = None
         try:
             budget.start_decision()
-            raw = request(model, question, [finding_tool], packet, deadline - began)
+            raw = request(model, _CAPTURE_TASK, [finding_tool], packet, deadline - began)
             delivered = getattr(model, "last_observation_delivered", True)
             analysis_completed = True
         except BudgetExceeded as exc:
@@ -721,19 +846,21 @@ def run_investigator(controller, question, scope, session) -> ExecutionTrace:
             observe_attempt(step, model, clock() - began)
             _trace_provider(
                 step, session, iteration,
-                status="accepted" if analysis_completed else (
+                status="decoded" if analysis_completed else (
                     "truncated" if failure == "truncated_response" else "rejected"
                 ),
             )
             for op in batch:
-                if step.model_attempts:
+                if step.model_attempts and not op.delivery_error:
                     op.observation_attempted = True
                 # Provider acknowledgement is not completed semantic review.
                 if delivered and not op.delivery_error:
                     controller._deliver(op, coverage)
+                    ledger.observe(op.evidence, acknowledged=True)
                     if analysis_completed:
                         session.record_delivery(op)
-                        ledger.observe(op.evidence, acknowledged=True)
+            if delivered:
+                _remember_windows(runner, batch, included)
         if failure == "truncated_response":
             room = budget.limits.max_provider_attempts - budget.provider_attempts
             if room < 1 or clock() >= deadline:
@@ -772,17 +899,23 @@ def run_investigator(controller, question, scope, session) -> ExecutionTrace:
         if not delivered:
             stop = "unacknowledged_packet"
             break
+        trace_event("finding_response", {"invocation_id": session.invocation.invocation_id,
+                                         "iteration": iteration, "response": raw})
         try:
             action = _ACTION.validate_python(raw)
             if not isinstance(action, _ToolAction) or action.name != SUBMIT_FINDINGS:
                 raise ValueError("expected_evidence_analysis")
+            reason = action.arguments.get("empty_reason")
+            contradictory = (action.arguments.get("findings") == [] and bool(session.information_gaps())
+                             and (reason == "repeated_evidence" or action.arguments.get("sufficiency") == "sufficient"
+                                  and reason in {None, "unresolved"}))
             assessments = action.arguments.pop("assessments", [])
             assessed = [_WindowAssessment.model_validate(item) for item in assessments]
             if any(item.window not in session.assessment_windows for item in assessed):
                 raise ValueError("unknown_window")
             step.evidence_assessments = tuple(item.model_dump() for item in assessed)
             for item in assessed:
-                if item.status != "nonresponsive" or not item.requirement_id:
+                if contradictory or item.status != "nonresponsive" or not item.requirement_id:
                     continue
                 ident = session.requirement_aliases.get(item.requirement_id)
                 window = session.assessment_windows.get(item.window)
@@ -833,6 +966,9 @@ def run_investigator(controller, question, scope, session) -> ExecutionTrace:
         capture_used = True
         session.complete_capture(delivered_candidates, step)
         ledger.retain(tuple(session.retained_findings.values()))
+        if contradictory:
+            issue = FindingValidationIssue("findings", "grounding", "empty_capture_with_open_local_criteria")
+            step.finding_validation = (*step.finding_validation, issue)
         trace_event("validation_result", {
             "invocation_id": session.invocation.invocation_id,
             "iteration": iteration,
@@ -840,6 +976,14 @@ def run_investigator(controller, question, scope, session) -> ExecutionTrace:
             "rejections": [issue.code for issue in step.finding_validation],
             "error": None if step.error is None else step.error.get("code"),
         })
+        if contradictory and not correction_used and batch and calls < limits.max_tool_calls and budget.corpus_slots:
+            correction_used = True
+            capture_feedback = _EMPTY_CAPTURE_FEEDBACK
+            replay_candidates = delivered_candidates
+            carried = [*batch, *held]
+            trace_event("recovery_decision", {"invocation_id": session.invocation.invocation_id,
+                "iteration": iteration, "decision": "reanalyze_delivered_evidence", "additional_reads": 0})
+            continue
         # New evidence only. Targeted recovery uses unsatisfied information slots
         # and the existing scoped retrieval implementation, never an identical retry.
         if held:

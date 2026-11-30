@@ -8,7 +8,7 @@ from typing import Annotated, Literal
 
 from pydantic import ConfigDict, Field, model_validator
 
-from evidenceroute.research.rlm.comparison import Comparison, ResolvedReferenceAssessment
+from evidenceroute.research.rlm.comparison import CompanyRelationship, Comparison, ResolvedReferenceAssessment
 from evidenceroute.research.rlm.findings import Finding
 from evidenceroute.research.rlm.tools import Identifier, StrictInput, observation_json
 
@@ -21,7 +21,7 @@ UnverifiedReason = Literal[
     "invalid_assessment", "missing_assessment", "invalid_response", "transport_error", "truncated_response",
     "not_requested",
 ]
-CaseKind = Literal["finding", "comparison", "recovery"]
+CaseKind = Literal["finding", "comparison", "relationship", "recovery"]
 
 
 class _Record(StrictInput):
@@ -151,7 +151,7 @@ class VerificationItem(_Record):
     def validate_status(self) -> VerificationItem:
         if (self.status != component_status(self.components)
                 or (self.unverified_reason is not None) != (self.status == "unverified")
-                or (self.comparison is not None) != (self.kind != "finding" and self.status != "unverified")
+                or (self.comparison is not None) != (self.kind in {"comparison", "recovery"} and self.status != "unverified")
                 or (self.kind == "finding" and self.finding_ids != (self.target_id,))
                 or len(set(self.finding_ids)) != len(self.finding_ids)):
             raise ValueError("Inconsistent verification result.")
@@ -193,15 +193,21 @@ def comparison_id(comparison: Comparison) -> str:
     return sha256(observation_json(content).encode("utf-8")).hexdigest()
 
 
-def subject_digest(findings: tuple[Finding, ...], comparison: Comparison | RecoveryCandidate | None) -> str:
+def relationship_review_id(relationship: CompanyRelationship) -> str:
+    return sha256(observation_json(relationship).encode("utf-8")).hexdigest()
+
+
+def subject_digest(findings: tuple[Finding, ...], comparison: Comparison | CompanyRelationship | RecoveryCandidate | None) -> str:
     """Bind a review to its original claim and exact evidence selection."""
     content = {"findings": [{"claim": item.claim, "evidence": item.evidence} for item in findings],
                "comparison_id": (comparison.target_id if isinstance(comparison, RecoveryCandidate)
+                                 else relationship_review_id(comparison) if isinstance(comparison, CompanyRelationship)
                                  else comparison_id(comparison) if comparison is not None else None)}
     return sha256(observation_json(content).encode("utf-8")).hexdigest()
 
 
-def validate_review_evidence(item: VerificationItem, findings: dict[str, Finding], comparison: Comparison | RecoveryCandidate | None) -> None:
+def validate_review_evidence(item: VerificationItem, findings: dict[str, Finding],
+                             comparison: Comparison | CompanyRelationship | RecoveryCandidate | None) -> None:
     """Check evidence links and the structural limits of a comparative assessment."""
     if item.subject_digest != subject_digest(tuple(findings[fid] for fid in item.finding_ids), comparison):
         raise ValueError("Verification subject differs from its original claim or selected evidence.")
@@ -212,6 +218,16 @@ def validate_review_evidence(item: VerificationItem, findings: dict[str, Finding
         return findings[pointer.finding_id].evidence[pointer.evidence_index].source.fiscal_year
 
     component_years = [set(map(year, component.evidence)) for component in item.components]
+    if isinstance(comparison, CompanyRelationship) and item.status == "supported":
+        required = {(part.source.document_id, part.source.section_id)
+                    for fid in item.finding_ids for part in findings[fid].evidence}
+        used = set()
+        for component in item.components:
+            for pointer in component.evidence:
+                source = findings[pointer.finding_id].evidence[pointer.evidence_index].source
+                used.add((source.document_id, source.section_id))
+        if used != required:
+            raise ReviewEvidenceError("components.evidence", "required_relationship_sources")
     review = item.comparison
     if review is None:
         return

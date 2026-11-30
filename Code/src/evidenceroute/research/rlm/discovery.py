@@ -135,7 +135,11 @@ class CandidateQuery:
     rank: int
     span_ids: tuple[str, ...]
     rerank_score: float | None = None
-    method: Literal["lexical", "semantic"] = "semantic"
+    method: Literal["lexical", "semantic", "ranking"] = "semantic"
+    dependency_id: str | None = None
+    retrieval_ranks: tuple[tuple[str, int], ...] = ()
+    passage_rank: int | None = None
+    passage_score: float | None = None
 
 
 @dataclass(frozen=True)
@@ -250,11 +254,12 @@ def discover_research_plan(corpus: CorpusEnvironment, plan: ResearchPlan, spec: 
                            max_chunks: int = 30_000, deadline_seconds: float = 30.0,
                            max_pages: int | None = None, max_semantic_queries: int | None = None,
                            previous: CorpusScan | None = None,
+                           information=None,
                            clock: Callable[[], float] = monotonic) -> CorpusScan:
     """Find normalized phrase matches within the resolved plan, without widening evidence access."""
     terms = tuple(sorted({_normalize(phrase) for phrase in spec.phrases}))
     return _scan(corpus, plan, terms, max_chunks, deadline_seconds, max_pages, clock, spec=spec,
-                 max_semantic_queries=max_semantic_queries, previous=previous)
+                 max_semantic_queries=max_semantic_queries, previous=previous, information=information)
 
 
 @dataclass
@@ -315,15 +320,40 @@ def _fair_sections(sections: list[_SectionScan]) -> list[_SectionScan]:
     return [section for group in zip_longest(*rotations) for section in group if section is not None]
 
 
-def _lexical_requirement_windows(section: _SectionScan, plan: ResearchPlan) -> None:
+def _structured_window(text: str, slot, fiscal_year: int) -> tuple[str, ...]:
+    """Keep the metric, amount or reason with the original sentence that gives it context."""
+    if slot is None or slot.requirement.kind not in {"value", "change", "explanation"}:
+        return ()
+    spans = list(passage_spans(text).items())
+    best = None
+    for first, (_, (start, _)) in enumerate(spans):
+        for last in range(first, min(first + 3, len(spans))):
+            end = spans[last][1][1]
+            if last > first and (end - start > 700 or spans[last][1][0] - spans[last - 1][1][1] > 8):
+                break
+            rank = slot.rank(text[start:end], fiscal_year)
+            if not rank[0]:
+                continue
+            priority = (rank, start - end, -first)
+            if best is None or priority > best[0]:
+                best = priority, tuple(span for span, _ in spans[first:last + 1])
+    return best[1] if best else ()
+
+
+def _lexical_requirement_windows(section: _SectionScan, plan: ResearchPlan, information=None) -> None:
     """Keep the lexical candidate's requirement and passage ranking in the candidate record."""
     from evidenceroute.research.rlm.retrieval_runtime import requirement_query
-    requirements = [(index, item) for index, item in enumerate(plan.intent.information_requirements, 1)
-                    if item.section_id in (None, section.pair.section_id)]
+    from evidenceroute.research.rlm.obligations import slot_id
+
+    requirements = [(None, slot_id(slot), slot.requirement) for slot in information or ()
+                    if slot.requirement.effective_scope == "source_local" and section.pair in slot.locations]
+    if information is None:
+        requirements = [(index, None, item) for index, item in enumerate(plan.intent.information_requirements, 1)
+                        if item.section_id in (None, section.pair.section_id)]
     if not requirements:
         return
     by_chunk = {}
-    for index, requirement in requirements:
+    for index, dependency, requirement in requirements:
         query = requirement_query(requirement)
         terms = set(_singularize(_normalize(requirement.subject)).split()) - _QUERY_BOILERPLATE
         if not terms:
@@ -337,7 +367,7 @@ def _lexical_requirement_windows(section: _SectionScan, plan: ResearchPlan) -> N
                      reverse=True)
         for rank, hit in enumerate(matches, 1):
             by_chunk.setdefault(hit.chunk_id, []).append(
-                CandidateQuery(query, index, rank, hit.matching_span_ids, method="lexical")
+                CandidateQuery(query, index, rank, hit.matching_span_ids, method="lexical", dependency_id=dependency)
             )
     section.candidates = [replace(hit, queries=tuple(dict.fromkeys(
         (*tuple(match for match in hit.queries if match.method != "lexical"), *by_chunk.get(hit.chunk_id, ()))
@@ -348,7 +378,7 @@ def _lexical_requirement_windows(section: _SectionScan, plan: ResearchPlan) -> N
 def _scan(
     corpus: CorpusEnvironment, plan: ResearchPlan, terms: tuple[str, ...], max_chunks: int,
     deadline_seconds: float, max_pages: int | None, clock: Callable[[], float], *, spec: DiscoverySpec | None,
-    max_semantic_queries: int | None = None, previous: CorpusScan | None = None,
+    max_semantic_queries: int | None = None, previous: CorpusScan | None = None, information=None,
 ) -> CorpusScan:
     if (type(max_chunks) is not int or max_chunks < 1 or not 0 < deadline_seconds < float("inf")
             or (max_pages is not None and (type(max_pages) is not int or max_pages < 0))):
@@ -361,6 +391,8 @@ def _scan(
         raise ValueError("Discovery continuation must preserve its original policy.")
     started = clock()
     deadline = started + deadline_seconds
+    hybrid = getattr(corpus, "retrieval_mode", "lexical") == "hybrid" and bool(max_semantic_queries)
+    lexical_deadline = started + deadline_seconds * 0.30 if hybrid else deadline
     targets = plan.resolved_targets
     metadata = getattr(corpus, "section_metadata", None)
     sections = []
@@ -408,7 +440,7 @@ def _scan(
     active.sort(key=lambda section: section.scanned)
     while active and stop is None:
         for index, section in enumerate(active):
-            if clock() >= deadline:
+            if clock() >= lexical_deadline:
                 stop = "deadline"
             elif scanned >= max_chunks:
                 stop = "chunk_limit"
@@ -448,12 +480,13 @@ def _scan(
     if spec is not None:
         _rank_question_passages(sections, plan.intent.question, plan.intent.companies)
         for section in sections:
-            _lexical_requirement_windows(section, plan)
+            _lexical_requirement_windows(section, plan, information)
     semantic_queries = 0
     semantic_stop = None
     if getattr(corpus, "retrieval_mode", "lexical") == "hybrid":
         semantic_queries, semantic_stop = _attach_semantic_candidates(
             corpus, plan, spec, sections, terms, max_queries=max_semantic_queries, deadline=deadline, clock=clock,
+            search_deadline=started + deadline_seconds * 0.78 if hybrid else deadline, information=information,
         )
 
     rows = []
@@ -496,18 +529,16 @@ def _scan(
 
 def _attach_semantic_candidates(
     corpus, plan, spec, sections, terms, *, max_queries: int, deadline: float, clock: Callable[[], float],
+    search_deadline: float | None = None, information=None,
 ) -> tuple[int, str | None]:
     """Search each authorized section independently of its lexical hits."""
     from evidenceroute.research.rlm.retrieval_runtime import (
-        RetrievalDeadline, RetrievalOperationLimit, best_ranks, bound_section_candidates, bounded_evidence_window, candidate_order,
-        evidence_window, passage_embedder, requirement_query, retrieval_queries,
+        RetrievalDeadline, RetrievalOperationLimit, best_ranks, bounded_evidence_window, candidate_order,
+        passage_embedder, requirement_query, retrieval_queries,
     )
     from evidenceroute.retrieval import ChunkFilter
 
     queries = retrieval_queries(plan, spec, terms)
-    requirements = {}
-    for index, item in enumerate(plan.intent.information_requirements, 1):
-        requirements.setdefault(" ".join(requirement_query(item).split())[:MAX_QUERY_CHARS], []).append(index)
     active = _fair_sections([section for section in sections if section.metadata.chunk_count])
     queries_used = 0
     rerank = bool(getattr(getattr(corpus, "retrieval", None), "rerank", False))
@@ -515,45 +546,52 @@ def _attach_semantic_candidates(
     embedder = passage_embedder(corpus)
     stop = None
     from evidenceroute.research.rlm.diagnostics import trace_event
-    from evidenceroute.research.rlm.obligations import _filing_reports
+    from evidenceroute.research.rlm.obligations import _filing_reports, slot_id
 
-    def applies(query: str, section: _SectionScan) -> bool:
-        indexes = [index for index in requirements.get(query, ()) if index is not None]
-        if not indexes:
-            return True
-        year = section.metadata.fiscal_year
-        for index in indexes:
-            item = plan.intent.information_requirements[index - 1]
-            if item.section_id not in (None, section.pair.section_id):
-                return False
-            if item.effective_scope == "source_local" and item.periods and not any(
-                _filing_reports(period, year) for period in item.periods
-            ):
-                return False
-        return True
-
-    buckets = []
-    for query in queries:
-        eligible = [section for section in active if query not in section.searched_queries and applies(query, section)]
-        if eligible:
-            buckets.append([query, eligible])
-    schedule = []
-    while any(eligible for _, eligible in buckets):
-        for bucket in buckets:
-            query, eligible = bucket
-            if eligible:
-                schedule.append((query, eligible.pop(0)))
+    compiled = {slot_id(slot): slot for slot in information or ()}
+    contextual = {}
+    mandatory = {}
+    exploratory = {}
+    for section in active:
+        applicable = {}
+        if information is None:
+            for index, item in enumerate(plan.intent.information_requirements, 1):
+                if (item.section_id in (None, section.pair.section_id)
+                        and (item.effective_scope != "source_local" or not item.periods or any(
+                            _filing_reports(period, section.metadata.fiscal_year) for period in item.periods))):
+                    query = " ".join(requirement_query(item).split())[:MAX_QUERY_CHARS]
+                    applicable.setdefault(query, []).append((index, None))
+        else:
+            for slot in information:
+                if slot.requirement.effective_scope != "source_local" or section.pair not in slot.locations:
+                    continue
+                query = " ".join(requirement_query(slot.requirement).split())[:MAX_QUERY_CHARS]
+                applicable.setdefault(query, []).append((None, slot_id(slot)))
+        options = [(query, section, tuple(ids)) for query, ids in applicable.items()
+                   if query not in section.searched_queries]
+        variants = [(query, section, ((None, None),)) for query in queries
+                    if query not in applicable and query not in section.searched_queries]
+        if information is not None:
+            raw_requirements = {requirement_query(item) for item in plan.intent.information_requirements}
+            variants = [job for job in variants if job[0] not in raw_requirements]
+        if not options and not section.searched_queries and variants:
+            options.append(variants.pop(0))
+        mandatory[section.pair] = options
+        exploratory[section.pair] = variants
+    ordered = sorted(active, key=lambda section: len(section.searched_queries))
+    schedule = [job for group in (mandatory, exploratory)
+                for row in zip_longest(*(group[section.pair] for section in ordered))
+                for job in row if job is not None]
     trace_event("retrieval_schedule", {
-        "queries": [
-            {"query": query, "requirements": list(requirements.get(query, ())),
-             "sections": [section.pair.document_id for _, section in schedule if _ == query][:12]}
-            for query in queries
-        ],
+        "query_limit": max_queries,
+        "jobs": [{"query": query, "location": [section.pair.document_id, section.pair.section_id],
+                  "dependencies": [dependency or index for index, dependency in ids if dependency or index]}
+                 for query, section, ids in schedule],
     })
-    schedule = iter(schedule)
-    for query, section in schedule:
-        if clock() >= deadline:
-            return queries_used, "deadline"
+    for query, section, ids in schedule:
+        if clock() >= (search_deadline or deadline):
+            stop = "deadline"
+            break
         if queries_used >= max_queries:
             stop = "semantic_query_limit"
             break
@@ -562,10 +600,13 @@ def _attach_semantic_candidates(
             page = corpus.search_chunks(
                 query, filters=ChunkFilter(
                     document_ids=(section.pair.document_id,), section_ids=(section.pair.section_id,),
-                ), limit=limit, **({"_expired": lambda: clock() >= deadline} if rerank else {}),
+                ), limit=limit, **({"_expired": lambda: clock() >= (search_deadline or deadline),
+                                   "_first_stage_only": True} if rerank and information is not None else
+                                  {"_expired": lambda: clock() >= (search_deadline or deadline)} if rerank else {}),
             )
         except (RetrievalDeadline, RetrievalOperationLimit) as exc:
-            return queries_used, "deadline" if isinstance(exc, RetrievalDeadline) else "retrieval_operation_limit"
+            stop = "deadline" if isinstance(exc, RetrievalDeadline) else "retrieval_operation_limit"
+            break
         saved = section.candidates.copy()
         by_id = {hit.chunk_id: index for index, hit in enumerate(saved)}
         try:
@@ -580,8 +621,13 @@ def _attach_semantic_candidates(
                 position = by_id.get(chunk.chunk_id)
                 old = section.candidates[position] if position is not None else Candidate(chunk.chunk_id, (), (), True)
                 window = bounded_evidence_window(chunk.text, query=query, embedder=embedder if not rerank else None)
-                provenance = tuple(CandidateQuery(query, ident, rank, window, score)
-                                   for ident in requirements.get(query, (None,)))
+                provenance = []
+                for index, dependency in ids:
+                    key = (chunk.chunk_id, dependency)
+                    if key not in contextual:
+                        contextual[key] = _structured_window(chunk.text, compiled.get(dependency), chunk.fiscal_year)
+                    provenance.append(CandidateQuery(query, index, rank, contextual[key] or window, score,
+                                                     dependency_id=dependency, retrieval_ranks=ranks))
                 hit = replace(old, ranks=best_ranks(old.ranks, ranks), queries=tuple(dict.fromkeys((*old.queries, *provenance))))
                 if not old.matching_span_ids or (old.semantic and candidate_order(
                     replace(old, ranks=ranks, rerank_score=score)
@@ -597,28 +643,116 @@ def _attach_semantic_candidates(
             section.candidates = saved
             return queries_used, "deadline"
         section.searched_queries.append(query)
+        trace_event("retrieval_query", {"location": [section.pair.document_id, section.pair.section_id],
+            "query": query, "dependencies": [dep for _, dep in ids if dep],
+            "chunks": [item.chunk.chunk_id for item in page.items]})
+    trace_event("retrieval_coverage", {
+        "attempted": queries_used, "stop": stop,
+        "unsearched": [[section.pair.document_id, section.pair.section_id] for section in active
+                       if not section.searched_queries],
+    })
     if rerank:
+        if information is not None:
+            ranking_stop = _rank_dependency_passages(corpus, active, information, deadline=deadline, clock=clock)
+            return queries_used, stop or ranking_stop
         # Score one representative window per need on candidates likely to survive allocation.
+        from evidenceroute.research.rlm.retrieval_runtime import bound_section_candidates, evidence_window
         for section in active:
             lexical = [hit for hit in section.candidates if not hit.semantic]
             semantic = [hit for hit in section.candidates if hit.semantic]
             for hit in bound_section_candidates(lexical, semantic, limit=limit, strong=lambda item: bool(item.terms)):
                 windows = []
                 for match in hit.queries:
-                    if match.method == "lexical" or match.requirement_index is None and windows:
+                    if match.method == "lexical" or (match.dependency_id is None and match.requirement_index is None and windows):
                         windows.append(match)
                         continue
                     try:
                         window = evidence_window(corpus, corpus.get_chunk(hit.chunk_id), query=match.query,
                                                  expired=lambda: clock() >= deadline)
                     except (RetrievalDeadline, RetrievalOperationLimit) as exc:
-                        return queries_used, "deadline" if isinstance(exc, RetrievalDeadline) else "retrieval_operation_limit"
+                        reason = "deadline" if isinstance(exc, RetrievalDeadline) else "retrieval_operation_limit"
+                        trace_event("passage_ranking", {"status": "incomplete", "reason": reason,
+                            "location": [section.pair.document_id, section.pair.section_id]})
+                        return queries_used, stop or reason
                     windows.append(replace(match, span_ids=window or match.span_ids))
                 if windows:
-                    lead = min(windows, key=lambda match: (match.requirement_index is None, match.rank))
+                    lead = min(windows, key=lambda match: (match.dependency_id is None and match.requirement_index is None, match.rank))
                     index = section.candidates.index(hit)
                     section.candidates[index] = replace(
                         hit, queries=tuple(windows),
                         matching_span_ids=lead.span_ids if hit.semantic else hit.matching_span_ids,
                     )
+    trace_event("passage_ranking", {"status": "completed" if rerank else "disabled"})
     return queries_used, stop
+
+
+def _rank_dependency_passages(corpus, sections, information, *, deadline, clock):
+    """Rerank short canonical windows in source rounds after first-stage retrieval."""
+    from evidenceroute.research.rlm.diagnostics import trace_event
+    from evidenceroute.research.rlm.obligations import slot_id
+    from evidenceroute.research.rlm.retrieval_runtime import (
+        RetrievalDeadline, _semantic_order, bounded_evidence_window, passage_embedder, requirement_query,
+    )
+
+    scorer = corpus.passage_scorer
+    if scorer is None:
+        trace_event("passage_ranking", {"status": "unavailable"})
+        return "passage_ranking_unavailable"
+    jobs = [[(section, slot) for slot in information
+             if slot.requirement.effective_scope == "source_local" and section.pair in slot.locations]
+            for section in sections]
+    completed = 0
+    for lane in zip_longest(*jobs):
+        for job in filter(None, lane):
+            section, slot = job
+            ident = slot_id(slot)
+            query = requirement_query(slot.requirement)[:MAX_QUERY_CHARS]
+            # Include query variants in the pool. Score all windows against this dependency's query.
+            ordered = sorted(section.candidates, key=lambda hit: min(
+                ((match.rank, match.dependency_id != ident) for match in hit.queries), default=(1000, True)))
+            pool = ordered[:12]
+            excerpts = []
+            records = []
+            try:
+                for hit in pool:
+                    if clock() >= deadline:
+                        raise RetrievalDeadline()
+                    chunk = corpus.get_chunk(hit.chunk_id)
+                    spans = passage_spans(chunk.text)
+                    embedder = passage_embedder(corpus)
+                    lexical = bounded_evidence_window(chunk.text, query=query)
+                    semantic = _semantic_order(chunk.text, spans, query, embedder) or ()
+                    variants = [lexical, *((span,) for _score, span in semantic[:2])]
+                    # The next sentence can state a consequence or the constraint itself.
+                    ordered_spans = list(spans)
+                    for candidate in dict.fromkeys(variants):
+                        chosen = sorted(set(candidate).intersection(spans), key=lambda span: spans[span][0])
+                        if not chosen:
+                            continue
+                        center = ordered_spans.index(chosen[0])
+                        end = max(ordered_spans.index(chosen[-1]) + 1, center + 2)
+                        adjacent = ordered_spans[center:min(center + 3, end)]
+                        if adjacent and spans[adjacent[-1]][1] - spans[adjacent[0]][0] <= 900:
+                            chosen = adjacent
+                        records.append((hit, tuple(chosen)))
+                        excerpts.append(" ".join(chunk.text[slice(*spans[span])] for span in chosen))
+                scores = scorer.score(query, excerpts, expired=lambda: clock() >= deadline)
+            except RetrievalDeadline:
+                trace_event("passage_ranking", {"status": "incomplete", "completed": completed, "reason": "deadline"})
+                return "passage_ranking_deadline"
+            seen = set()
+            for rank, index in enumerate(sorted(range(len(records)), key=lambda index: -scores[index]), 1):
+                hit, span_ids = records[index]
+                if hit.chunk_id in seen:
+                    continue
+                seen.add(hit.chunk_id)
+                original = next((match for match in hit.queries if match.dependency_id == ident
+                                 and match.method == "semantic"), None)
+                window = CandidateQuery(query, None, original.rank if original else rank, span_ids,
+                    method="ranking", dependency_id=ident, retrieval_ranks=original.retrieval_ranks if original else (),
+                    passage_rank=rank, passage_score=float(scores[index]))
+                position = section.candidates.index(hit)
+                section.candidates[position] = replace(hit, queries=(*hit.queries, window))
+            completed += 1
+    trace_event("passage_ranking", {"status": "completed", "completed": completed})
+    return None

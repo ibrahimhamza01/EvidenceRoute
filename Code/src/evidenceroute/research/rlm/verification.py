@@ -17,7 +17,7 @@ from evidenceroute.research.rlm.budget import BudgetExceeded, EstimatedTokenBudg
 from evidenceroute.research.rlm.checkpoint import MAX_VERIFICATION_RUNS, CheckpointError, ResearchCheckpoint, plan_continuation
 from evidenceroute.research.rlm.checkpoint_validation import checkpoint_version, validate_checkpoint, validate_recovery_proposals
 from evidenceroute.research.rlm.claude import ClaudeModelError
-from evidenceroute.research.rlm.comparison import Comparison, ranked_cross_year_pairs
+from evidenceroute.research.rlm.comparison import CompanyRelationship, Comparison, ranked_cross_year_pairs
 from evidenceroute.research.rlm.coverage import SectionTarget
 from evidenceroute.research.rlm.environment import CorpusEnvironment
 from evidenceroute.research.rlm.findings import Finding
@@ -25,7 +25,7 @@ from evidenceroute.research.rlm.tools import EvidenceRef, StrictInput, observati
 from evidenceroute.research.rlm.verification_records import (
     CaseKind, ComparisonReview, ComponentReview, ComponentStatus, EarlierYearEvidence, EvidencePointer,
     RecoveryCandidate, ReviewDiagnostic, ReviewEvidenceError, RiskRelationship, UnverifiedReason, VerificationItem, VerificationLimits, VerificationRun, VerificationUsage,
-    comparison_id, component_status, subject_digest, validate_review_evidence,
+    comparison_id, component_status, relationship_review_id, subject_digest, validate_review_evidence,
 )
 
 _TOOL = "submit_verification"
@@ -46,6 +46,8 @@ _SYSTEM = (
     "For a recovery case, assess the two original year-specific claims and judge their relationship independently. "
     "For a missing earlier year use insufficient and an empty earlier_evidence list. Nonmention requires an earlier excerpt. "
     "For an unclear relationship an empty relationship_evidence list is valid. Supply a gap for uncertainty. "
+    "For kind relationship, independently check the typed outcome and mechanism against original evidence. "
+    "Cite all required sources across the component assessments and omit the legacy comparison block. "
     "Return one review per case using the native tool."
 )
 
@@ -108,7 +110,7 @@ class _Case:
     finding_ids: tuple[str, ...]
     claim: str
     digest: str
-    comparison: Comparison | RecoveryCandidate | None = None
+    comparison: Comparison | CompanyRelationship | RecoveryCandidate | None = None
 
     @property
     def key(self) -> tuple[CaseKind, str]:
@@ -148,6 +150,12 @@ def _cases(checkpoint: ResearchCheckpoint, proposals: tuple[RecoveryCandidate, .
             claim += " Contextual AI connection in " + ", ".join(map(str, comparison.ai_contextual_years)) + "."
         digest = subject_digest(tuple(findings[fid] for fid in comparison.finding_ids), comparison)
         results.append(_Case("comparison", comparison_id(comparison), comparison.finding_ids, claim, digest, comparison))
+    relationships = {relationship_review_id(item): item for run in checkpoint.runs
+                     if run.synthesis and run.synthesis.information_version >= 6
+                     for item in run.synthesis.relationships if item.finding_ids}
+    for ident, item in relationships.items():
+        digest = subject_digest(tuple(findings[fid] for fid in item.finding_ids), item)
+        results.append(_Case("relationship", ident, item.finding_ids, item.statement, digest, item))
     recovery = {item.target_id: item for run in checkpoint.verification_runs for item in run.proposals}
     recovery.update((item.target_id, item) for item in proposals)
     for item in recovery.values():
@@ -174,11 +182,15 @@ def _packet_case(case: _Case, findings: dict[str, Finding], index: int) -> _Pack
                 continue
             seen.add(item)
             ref = f"e{len(evidence) + 1}"
-            evidence.append({"ref": ref, "year": item.source.fiscal_year, "text": item.quote})
+            evidence.append({"ref": ref, "year": item.source.fiscal_year, "text": item.quote,
+                             **({"company": item.source.ticker, "section": item.source.section_id}
+                                if case.kind == "relationship" else {})})
             pointers[ref] = EvidencePointer(finding_id=fid, evidence_index=position)
     body = {"ref": f"v{index}", "kind": case.kind, "claim": case.claim,
             "company": findings[case.finding_ids[0]].evidence[0].source.ticker, "selected_evidence": evidence}
-    if case.comparison is not None:
+    if isinstance(case.comparison, CompanyRelationship):
+        body.update(outcome=case.comparison.status, mechanism=case.comparison.mechanism)
+    elif case.comparison is not None:
         body.update(years=case.comparison.years)
     return _PacketCase(case, body, pointers)
 
@@ -318,6 +330,7 @@ def verify_checkpoint(
     checkpoint: ResearchCheckpoint, corpus: CorpusEnvironment, verifier: BedrockSemanticVerifier, *,
     limits: VerificationLimits, finding_ids: tuple[str, ...] | None = None,
     comparison_ids: tuple[str, ...] | None = None, clock: Callable[[], float] = monotonic,
+    relationship_ids: tuple[str, ...] | None = None,
     comparisons_first: bool = False, recovery_ids: tuple[str, ...] = (),
     proposals: tuple[RecoveryCandidate, ...] = (),
 ) -> VerificationRun:
@@ -327,7 +340,8 @@ def verify_checkpoint(
     findings = {item.finding_id: item for item in checkpoint.findings}
     validate_recovery_proposals(checkpoint, proposals, findings)
     available = _cases(checkpoint, proposals)
-    requested = {"finding": finding_ids, "comparison": comparison_ids, "recovery": recovery_ids}
+    requested = {"finding": finding_ids, "comparison": comparison_ids,
+                 "relationship": relationship_ids, "recovery": recovery_ids}
     for kind, selection in requested.items():
         if selection is not None and (len(set(selection)) != len(selection)
                                       or not set(selection).issubset(case.target_id for case in available if case.kind == kind)):
@@ -404,12 +418,16 @@ def review_checkpoint(
     """Run one authorized verification pass, prioritizing unreviewed current comparisons."""
     finding_ids, comparison_ids = _outstanding_reviews(checkpoint, _latest_reviews(checkpoint), _current_comparisons(checkpoint))
     latest = _latest_reviews(checkpoint)
+    relationship_ids = tuple(case.target_id for case in _cases(checkpoint)
+                             if case.kind == "relationship"
+                             and (case.key not in latest or latest[case.key].status == "unverified"))
     recovery_ids = tuple(dict.fromkeys(item.target_id for run in checkpoint.verification_runs for item in run.proposals
                                      if latest["recovery", item.target_id].status == "unverified"))[:128]
-    if not comparison_ids and not finding_ids and not recovery_ids:
+    if not comparison_ids and not finding_ids and not recovery_ids and not relationship_ids:
         return checkpoint
     run = verify_checkpoint(checkpoint, corpus, verifier, limits=limits, comparison_ids=comparison_ids,
-                            finding_ids=finding_ids, recovery_ids=recovery_ids, comparisons_first=True, clock=clock)
+                            finding_ids=finding_ids, relationship_ids=relationship_ids,
+                            recovery_ids=recovery_ids, comparisons_first=True, clock=clock)
     return record_verification(checkpoint, corpus, run)
 
 
@@ -446,7 +464,8 @@ def recover_checkpoint(
     if not proposals:
         return checkpoint
     run = verify_checkpoint(checkpoint, corpus, verifier, limits=limits, finding_ids=(), comparison_ids=(),
-                            recovery_ids=tuple(item.target_id for item in proposals), proposals=tuple(proposals))
+                            relationship_ids=(), recovery_ids=tuple(item.target_id for item in proposals),
+                            proposals=tuple(proposals))
     return record_verification(checkpoint, corpus, run)
 
 
@@ -583,7 +602,7 @@ def verification_report(checkpoint: ResearchCheckpoint) -> dict:
         })
     comparative = checkpoint.plan.intent.objective == "year_over_year"
     scoped_relationships = tuple(
-        {item.requirement_id: item for run in checkpoint.runs if run.synthesis is not None
+        {item.result_id: item for run in checkpoint.runs if run.synthesis is not None
          for item in run.synthesis.relationships}.values()
     )
     answer = ["Selected-evidence review." if scoped_relationships or not comparative
@@ -694,6 +713,8 @@ def verification_report(checkpoint: ResearchCheckpoint) -> dict:
         "finding_conclusions": finding_conclusions, "original_findings": checkpoint.findings,
         "original_comparisons": checkpoint.comparisons,
         **({"model_reported_relationships": scoped_relationships} if scoped_relationships else {}),
+        **({"relationship_reviews": tuple(item for item in items if item.kind == "relationship")}
+           if scoped_relationships else {}),
         "items": items, "comparative_novelty": novelty, "evidence_gaps": tuple(recommendations),
         "execution_status": checkpoint.execution_status, "research_status": checkpoint.research_status,
         "required_targets": checkpoint.plan.required_target_count,

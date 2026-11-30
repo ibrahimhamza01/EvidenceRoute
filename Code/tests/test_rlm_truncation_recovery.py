@@ -378,6 +378,9 @@ def test_truncated_output_recovers_both_filing_windows(tmp_path, monkeypatch):
     assert all(node.stop_reason != "model_error" for node in result.coverage.invocations)
     assert any(item["error"] is None and item["stop_reason"] == "tool_use" for item in attempts)
     assert "2.6 billion" in result.answer and "semi-custom" in result.answer
+    assert result.answer_disposition == "answered", result.answer
+    assert "Calculation rejected" not in result.answer
+    assert all(row.gap is None for row in result.synthesis.information)
     assert {item.fiscal_year for item in result.answer_citations} >= {2023, 2024}
     assert result.usage.provider_attempts == len(transport.requests)
     assert result.usage.provider_attempts <= 14
@@ -389,7 +392,8 @@ def test_truncated_output_recovers_both_filing_windows(tmp_path, monkeypatch):
     events = [json.loads(line) for line in (tmp_path / "traces" / "research-trace.jsonl").read_text().splitlines()]
     statuses = [item for item in events if item["stage"] == "provider_result"]
     assert any(item["structured_output"] == "truncated" and item["output_tokens"] == 1024 for item in statuses)
-    assert any(item["structured_output"] == "accepted" for item in statuses)
+    assert any(item["structured_output"] == "decoded" for item in statuses)
+    assert any(item["stage"] == "validation_result" and item.get("accepted_findings", 0) > 0 for item in events)
     assert all("authorization" not in json.dumps(item).casefold() for item in events)
     checkpoint = create_checkpoint(corpus, result)
     path = tmp_path / "checkpoint.json"

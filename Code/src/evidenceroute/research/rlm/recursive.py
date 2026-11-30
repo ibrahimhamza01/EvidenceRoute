@@ -82,6 +82,7 @@ class Invocation:
     goal: str | None
     partitions: tuple[SectionTarget, ...] | None
     required_operands: tuple[SourceOperand, ...] = ()
+    recovery_slot_id: str | None = None
 
 
 @dataclass
@@ -398,7 +399,9 @@ class RecursiveSession:
     def information_gaps(self):
         ledger = self.runner._ledger
         retained = (*ledger.findings.values(), *self.submitted_findings.values(), *self.delivered_findings.values())
-        return ledger.unresolved(self.invocation.partitions or (), retained)
+        gaps = ledger.unresolved(self.invocation.partitions or (), retained)
+        focus = self.invocation.recovery_slot_id
+        return tuple(slot for slot in gaps if slot_id(slot) == focus or slot.dependency_of == focus) if focus else gaps
 
     def complete_assignment_scope(self) -> bool:
         ledger = self.runner._ledger
@@ -705,7 +708,7 @@ class RecursiveSession:
                 prioritized.update(locations)
                 read = information_read(self.runner.corpus, missing, locations, candidates, seen,
                                         delivered_text=set(self.delivered_span_text), attempted=self.attempted_spans,
-                                        prioritize_requirements=True, page_cursors=self.recovery_page_cursors)
+                                        prioritize_requirements=True, scan_unread=False)
                 if read is None and locations == alternatives:
                     alternative_sources = tuple(
                         (operand, eligible) for operand, pairs in sources
@@ -716,7 +719,7 @@ class RecursiveSession:
                         (), seen, set(), urgent=True, phrases=phrases, attempted_chunks=self.direct_ids,
                         question=self.runner._evidence_plan.intent.question, attempted_spans=self.attempted_spans,
                     )
-                if read is not None:
+                if read is not None and read.chunk_id is not None:
                     return read
             sources = tuple((item.operand, tuple(pair for pair in item.locations if pair in partitions and pair not in blocked))
                             for item in self.runner._ledger.for_scope(partitions))
@@ -729,12 +732,34 @@ class RecursiveSession:
             question=self.runner._evidence_plan.intent.question if self.runner._evidence_plan else self.invocation.question,
             attempted_spans=self.attempted_spans,
         )
+        if managed and (read is None or read.chunk_id is None) and self.budget.corpus_slots > 1:
+            # Use a normal charged tool read for unseen content. A failed or
+            # nonresponsive read advances independently of semantic completion.
+            for pair in sorted(prioritized, key=lambda p: (
+                self.recovery_page_cursors.get(p, 0), partitions.index(p),
+            )):
+                if not any(pair in slot.locations for slot in missing):
+                    continue
+                first_unread = self.runner.corpus.first_unread_chunk_offset(
+                    pair.document_id, pair.section_id, self.direct_ids | seen.keys(),
+                )
+                if first_unread is None:
+                    continue
+                offset = max(first_unread, self.recovery_page_cursors.get(pair, 0))
+                metadata = self.runner.corpus.section_metadata(pair.document_id, pair.section_id)
+                if offset < metadata.chunk_count:
+                    size = 2 if self.runner.local_limits.max_response_bytes >= 5500 else 1
+                    return RecoveryRead(pair, "missing_information", offset=offset, page_size=size)
         return read
 
     def _remember_attempt(self, read: RecoveryRead) -> None:
         self.investigated_locations.add(read.pair)
         if read.chunk_id:
             self.attempted_spans.update((read.chunk_id, span) for span in read.spans)
+        else:
+            self.recovery_page_cursors[read.pair] = max(
+                self.recovery_page_cursors.get(read.pair, 0), read.offset + read.page_size,
+            )
 
     def claim_repair_read(self) -> tuple[RecoveryRead, SpanFindingDraft] | None:
         """Locate candidate support for one rejected record. Submission must validate again."""
@@ -958,13 +983,23 @@ class RecursiveSession:
         if ledger is None:
             return ()
         slots = {slot_id(slot): slot for slot in ledger.information}
-        return tuple(
-            item for item in draft.requirement_assessments
+        accepted = {
+            item.requirement_id: item
+            for item in draft.requirement_assessments
             if (slot := slots.get(item.requirement_id)) is not None
             and sum(row.requirement_id == item.requirement_id for row in draft.requirement_assessments) == 1
             and slot.in_scope(finding) and item.rationale.strip()
             and (item.entailment != "supports" or slot.grounded_binding((finding,), finding.claim))
-        )
+        }
+        # Reuse the assessment only for a local requirement identical in meaning and scope.
+        explicit = {item.requirement_id for item in draft.requirement_assessments}
+        for ident, other in slots.items():
+            if ident in explicit or not other.in_scope(finding):
+                continue
+            equivalent = [item for key, item in accepted.items() if slots[key].same_local_observation(other)]
+            if equivalent and len({item.entailment for item in equivalent}) == 1:
+                accepted[ident] = equivalent[0].model_copy(update={"requirement_id": ident})
+        return tuple(accepted.values())
 
     def _queue_claim_repair(self, source: SectionTarget | None, draft: SpanFindingDraft) -> None:
         if self.runner._ledger is not None and source is not None:

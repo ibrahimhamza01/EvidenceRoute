@@ -96,6 +96,7 @@ def run_case(tmp_path, *, long=False, wrong_year=False, relationship=False, nove
         comprehensive=True, inferred_fields=(), question=question,
         information_requirements=(InformationRequirement(kind='relationship' if relationship else 'description',
             subject='harbor access', scope='cross_source' if relationship else 'source_local',
+            instantiation=None if relationship else "each_source",
             relation='novelty' if novelty else None),))
     plan = resolve_research_plan(intent, corpus)
     packets = []

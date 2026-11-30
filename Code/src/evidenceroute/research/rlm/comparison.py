@@ -406,13 +406,48 @@ def ranked_cross_year_pairs(
 # The models above retain the historical comparison wire format. Coordinated
 # research uses the question's criteria and the following evidence-linked record.
 RelationshipStatus = Literal[
-    "relationship_established", "existing_or_unchanged", "supported_change",
-    "confirmed_novelty", "possible_change", "no_qualifying_evidence", "conflicting", "unresolved",
+    "relationship_established", "existing_or_unchanged", "supported_change", "different_mechanisms",
+    "expanded_description", "changed_qualifier", "confirmed_novelty", "possible_change",
+    "no_qualifying_evidence", "conflicting", "unresolved",
 ]
 RESOLVED_RELATIONSHIPS = frozenset({
-    "relationship_established", "existing_or_unchanged", "supported_change",
-    "confirmed_novelty", "no_qualifying_evidence", "conflicting",
+    "relationship_established", "existing_or_unchanged", "supported_change", "different_mechanisms",
+    "expanded_description", "changed_qualifier", "confirmed_novelty", "no_qualifying_evidence", "conflicting",
 })
+
+
+def relationship_statuses(slot, corpus) -> tuple[str, ...]:
+    filings = tuple(corpus.get_filing(pair.document_id) for pair in slot.locations)
+    historical = len({filing.fiscal_year for filing in filings}) > 1
+    if slot.requirement.relation == "novelty":
+        return ("existing_or_unchanged", "confirmed_novelty", "possible_change", "no_qualifying_evidence",
+                "conflicting", "unresolved")
+    comparative = ("relationship_established", "existing_or_unchanged", "different_mechanisms", "conflicting", "unresolved")
+    return (*comparative, "supported_change", "expanded_description", "changed_qualifier", "possible_change") if historical else comparative
+
+
+def missing_comparison_context(bound, corpus) -> bool:
+    from evidenceroute.research.rlm.spans import continuation_spans, ends_sentence, passage_spans
+
+    citations = {(part.source.chunk_id, part.span_id) for item in bound for part in item.evidence}
+    for chunk_id, span in citations:
+        chunk = corpus.get_chunk(chunk_id)
+        spans = passage_spans(chunk.text)
+        following = continuation_spans(chunk.text, span)
+        if any((chunk_id, tail) not in citations for tail in following):
+            return True
+        last = following[-1] if following else span
+        if last != next(reversed(spans)) or ends_sentence(chunk.text[slice(*spans[last])]):
+            continue
+        adjacent = corpus.next_chunk(chunk)
+        if adjacent is None:
+            continue
+        absolute = chunk.char_start + spans[last][1]
+        if not any(adjacent.char_start + lo <= absolute < adjacent.char_start + hi
+                   and (adjacent.chunk_id, key) in citations
+                   for key, (lo, hi) in passage_spans(adjacent.text).items()):
+            return True
+    return False
 
 
 class RelationshipDraft(StrictInput):
@@ -423,6 +458,10 @@ class RelationshipDraft(StrictInput):
     refs: list[str] = Field(max_length=8, description="Use acknowledged source-local finding aliases.")
     direct_history_ref: str | None = Field(
         default=None, description="Use only for an exact source statement establishing the item's reporting history.",
+    )
+    mechanism: str | None = Field(
+        default=None, max_length=100, min_length=1,
+        description="Short label for the particular mechanism. Use separate records for distinct mechanisms.",
     )
 
 
@@ -435,7 +474,7 @@ class ReviewedSpan:
 
 @dataclass(frozen=True)
 class CompanyRelationship:
-    company: str
+    company: str | None
     requirement_id: str
     status: RelationshipStatus
     statement: str
@@ -443,6 +482,17 @@ class CompanyRelationship:
     finding_ids: tuple[str, ...] = ()
     direct_history_finding_id: str | None = None
     reviewed: tuple[ReviewedSpan, ...] = ()
+    mechanism: str | None = None
+
+    @property
+    def result_id(self) -> str:
+        """A named mechanism has its own outcome within the compiled criterion."""
+        if self.mechanism is None:
+            return self.requirement_id
+        import hashlib
+
+        mechanism = " ".join(self.mechanism.casefold().split())
+        return f"{self.requirement_id}.{hashlib.sha256(mechanism.encode()).hexdigest()[:12]}"
 
 
 def complete_review(corpus, locations, reviewed: tuple[ReviewedSpan, ...]) -> bool:
@@ -475,7 +525,7 @@ def complete_review(corpus, locations, reviewed: tuple[ReviewedSpan, ...]) -> bo
 
 
 def validate_company_relationship(record: CompanyRelationship, slot, findings: Mapping[str, Finding], corpus,
-                                  *, eligible_ids: set[str] | None = None) -> None:
+                                  *, eligible_ids: set[str] | None = None, dependencies=(), check_context=False) -> None:
     """Validate proof shape and provenance. The recorded semantic judgment is model-reported."""
     from evidenceroute.research.rlm.findings import (
         evidence_passages, grounded_finding, unsupported_amount, unsupported_assertion,
@@ -492,6 +542,27 @@ def validate_company_relationship(record: CompanyRelationship, slot, findings: M
     if any(not slot.in_scope(item) or not grounded_finding(item) or any(not e.span_id for e in item.evidence)
            for item in bound):
         raise ValueError("wrong_relationship_source")
+    if slot.requires_relationship:
+        if not record.rationale.strip() or not record.statement.strip():
+            raise ValueError("missing_relationship_assessment")
+        if record.mechanism is not None and (not record.mechanism.strip() or not bound):
+            raise ValueError("unbound_relationship_mechanism")
+        if check_context and record.status not in relationship_statuses(slot, corpus):
+            raise ValueError("status_not_allowed_for_criterion")
+        matches = {slot_id(dep) for dep in dependencies if any(dep.support(item) for item in bound)}
+        if bound and any(not any(dep.support(item) for dep in dependencies) for item in bound):
+            raise ValueError("nonresponsive_relationship_observation")
+        if record.status in {"relationship_established", "existing_or_unchanged", "supported_change",
+                             "different_mechanisms", "expanded_description", "changed_qualifier", "conflicting"}:
+            if len(slot.dependencies) < 2 or set(slot.dependencies) != matches:
+                raise ValueError("missing_relationship_dependency")
+        if (record.status in {"expanded_description", "changed_qualifier"}
+                or check_context and record.status in {"different_mechanisms", "supported_change", "confirmed_novelty"}) \
+                and missing_comparison_context(bound, corpus):
+            raise ValueError("incomplete_comparison_context")
+        if record.status == "confirmed_novelty" and record.direct_history_finding_id:
+            # A period mention and a provider label cannot certify explicit reporting history.
+            raise ValueError("direct_history_requires_semantic_verification")
     scope_years = {corpus.get_filing(pair.document_id).fiscal_year for pair in slot.locations}
     years = {item.evidence[0].source.fiscal_year for item in bound}
     known = set(record.finding_ids)
@@ -501,12 +572,17 @@ def validate_company_relationship(record: CompanyRelationship, slot, findings: M
     quotes = evidence_passages(part for item in bound for part in item.evidence)
     if bound and (unsupported_amount(record.statement, quotes) or unsupported_assertion(record.statement, quotes, years)):
         raise ValueError("unsupported_relationship_statement")
-    if slot.requirement.relation == "novelty" and record.status in {"relationship_established", "supported_change"}:
+    if slot.requirement.relation == "novelty" and record.status in {
+        "relationship_established", "supported_change", "different_mechanisms",
+    }:
         raise ValueError("novelty_requires_separate_assessment")
-    if record.status in {"relationship_established", "existing_or_unchanged", "supported_change", "conflicting"}:
+    if record.status in {"relationship_established", "existing_or_unchanged", "supported_change",
+                         "expanded_description", "changed_qualifier", "conflicting"}:
         required_years = {item.evidence[0].source.fiscal_year for item in bound
                           if item.analysis_status == "analyzed" or record.status == "conflicting"}
-        if len(scope_years) < 2 or not scope_years <= required_years:
+        if (not slot.requires_relationship or len(scope_years) > 1) and (
+            len(scope_years) < 2 or not scope_years <= required_years
+        ):
             raise ValueError("missing_relationship_period")
     if record.status == "possible_change" and (not scope_years or max(scope_years) not in years):
         raise ValueError("missing_later_evidence")
@@ -541,6 +617,12 @@ def validate_company_relationship(record: CompanyRelationship, slot, findings: M
                 raise ValueError("earlier_criterion_already_observed")
         elif not complete_review(corpus, earlier, record.reviewed):
             raise ValueError("incomplete_earlier_semantic_review")
+        elif slot.requires_relationship and any(
+            dep.source and dep.source.filing_year < max(scope_years) and dep.support(item)
+            for dep in dependencies for item in findings.values()
+        ):
+            # Until the earlier observations have mechanism-specific adjudication, absence is unresolved.
+            raise ValueError("earlier_counterevidence_unresolved")
     elif record.status == "no_qualifying_evidence":
         if len(scope_years) < 2 or not complete_review(corpus, slot.locations, record.reviewed):
             raise ValueError("incomplete_semantic_review")

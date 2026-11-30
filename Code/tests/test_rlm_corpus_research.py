@@ -248,7 +248,7 @@ def test_scheduling_without_a_scan_keeps_noncomparative_multi_section_scope(corp
 
 @pytest.mark.parametrize("root_decision", ["selected", "unfinished", "declined", "unacknowledged"])
 def test_descriptive_publication_uses_recorded_evidence_with_or_without_discovery(corpus, monkeypatch, root_decision):
-    for module in ("corpus_research", "recursive"):
+    for module in ("diagnostics", "recursive"):
         monkeypatch.setattr(f"evidenceroute.research.rlm.{module}.uuid4", lambda: UUID(int=1))
     plan = resolve_research_plan(interpret_intent("Review the stated supply risks.", lambda *_: {
         "company_selection": "explicit", "companies": ["AMZN"], "fiscal_years": [2024],

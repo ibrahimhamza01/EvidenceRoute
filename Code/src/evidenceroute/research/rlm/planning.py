@@ -49,6 +49,9 @@ class InformationRequirement(BaseModel):
         default=None,
         description="How many independent answers are requested. Periods restrict the reporting period and do not by themselves select filings.",
     )
+    aggregation: Literal["enumerate", "compare"] | None = Field(
+        default=None, description="For corpus scope, enumerate outcomes or compare mechanisms across the outcomes.",
+    )
     per_source: StrictBool = Field(default=False, description="Legacy input. Prefer instantiation.")
 
     @property
@@ -63,6 +66,8 @@ class InformationRequirement(BaseModel):
 
     @model_validator(mode="after")
     def check_structure(self) -> InformationRequirement:
+        if self.aggregation and self.scope != "corpus":
+            raise ValueError("Aggregation requires corpus scope.")
         if len({period.casefold() for period in self.periods}) != len(self.periods):
             raise ValueError("Use distinct requirement periods.")
         each_filing = self.instantiation == "each_source" or self.per_source
@@ -191,17 +196,7 @@ def normalize_information_requirements(
             else:
                 expanded.append(item)
         items = expanded
-    # Keep every restored part that fits. A duplicate model requirement yields before a recovered one.
-    distinct = list(dict.fromkeys(items))
-    if len(distinct) > 8:
-        recovered = [item for item in distinct if item not in _requirement_models(requirements)]
-        kept = [item for item in distinct if item not in recovered]
-        for item in recovered:
-            if len(kept) >= 8:
-                break
-            kept.append(item)
-        distinct = kept
-    return tuple(distinct[:8])
+    return tuple(dict.fromkeys(items))
 
 
 def normalize_plan(plan: ResearchPlan) -> ResearchPlan:
@@ -237,7 +232,7 @@ class IntentRequirements(BaseModel):
     comprehensive: StrictBool = Field(description="Whether answering requires all requested targets to be reviewed.")
     inferred_fields: tuple[_IntentField, ...] = Field(description="Mark inferred requirements. Use [] when all are explicit.")
     scope_notes: _Text | None = Field(default=None, description="Explain scope assumptions or uncertainty, if any.")
-    information_requirements: tuple[InformationRequirement, ...] = Field(default=(), max_length=8)
+    information_requirements: tuple[InformationRequirement, ...] = Field(default=())
 
     @model_validator(mode="after")
     def check_scope(self) -> IntentRequirements:
@@ -251,7 +246,7 @@ class IntentRequirements(BaseModel):
 
 
 class ResearchIntent(IntentRequirements):
-    required_operands: tuple[SourceOperand, ...] = Field(default=(), max_length=8)
+    required_operands: tuple[SourceOperand, ...] = Field(default=())
     question: Annotated[str, StringConstraints(strip_whitespace=False)]
 
     @field_validator("question")

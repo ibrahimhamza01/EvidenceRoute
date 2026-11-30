@@ -319,6 +319,12 @@ class CorpusEnvironment:
             raise KeyError(f"Unknown chunk ID: {chunk_id}")
         return chunk.model_copy()
 
+    def next_chunk(self, chunk: Chunk) -> Chunk | None:
+        """Return the following canonical chunk in the same filing section."""
+        rows = self._section_chunks[chunk.document_id, chunk.section_id]
+        index = next(i for i, row in enumerate(rows) if row.chunk_id == chunk.chunk_id)
+        return rows[index + 1].model_copy() if index + 1 < len(rows) else None
+
     def _section_metadata(self, section: Section) -> SectionMetadata:
         filing = self._filings[section.document_id]
         return SectionMetadata(
@@ -378,6 +384,7 @@ class CorpusEnvironment:
         offset: int = 0, limit: int = MAX_CHUNK_ROWS,
         _allowed_sections: frozenset[tuple[str, str]] | None = None,
         _expired: Callable[[], bool] | None = None,
+        _first_stage_only: bool = False,
     ) -> Page[RetrievalResult]:
         """Page a ranked chunk list. Lexical mode scores BM25. Hybrid mode fuses BM25 and dense search."""
         _validate_page(offset, limit, MAX_CHUNK_ROWS)
@@ -385,7 +392,7 @@ class CorpusEnvironment:
             raise ValueError(f"query must be a string of at most {MAX_QUERY_CHARS} characters")
         if not query.strip():
             return Page((), 0, None)
-        ranked = self._ranked_hits(query, filters, _allowed_sections, _expired)
+        ranked = self._ranked_hits(query, filters, _allowed_sections, _expired, _first_stage_only)
         page = _page(ranked, offset, limit)
         delivered = tuple(hit.chunk.chunk_id for hit in page.items)
         if self.retrieval_log:
@@ -399,6 +406,7 @@ class CorpusEnvironment:
         self, query: str, filters: ChunkFilter | None,
         allowed: frozenset[tuple[str, str]] | None,
         expired: Callable[[], bool] | None,
+        first_stage_only: bool = False,
     ) -> tuple[RetrievedHit, ...]:
         expired = expired if self.retrieval.rerank else None
         check_retrieval_deadline(expired)
@@ -416,7 +424,7 @@ class CorpusEnvironment:
         ordered = fair_order(collected) if multi_source else sorted(collected, key=retrieved_order)
         first_stage_seconds = perf_counter() - started
         before = self.reranking_telemetry
-        if self._reranker is not None:
+        if self._reranker is not None and not first_stage_only:
             check_retrieval_deadline(expired)
             ordered = self._rerank(query, ordered, multi_source, expired)
             check_retrieval_deadline(expired)

@@ -104,6 +104,7 @@ class SharedBudget:
         self.active_allocation: ProviderAllocation | None = None
         self._root_allocation: ProviderAllocation | None = None
         self._active_children = 0
+        self._collection_cap: tuple[int, int, int] | None = None
         if finalization is not None:
             if collection or synthesis:
                 self._root_allocation = ProviderAllocation(0, limits.max_provider_attempts if synthesis else 0)
@@ -172,6 +173,8 @@ class SharedBudget:
         protected = self.initial_delegations_left if self._collection else 0
         if self.provider_attempts >= self.limits.max_provider_attempts - protected:
             raise BudgetExceeded("provider_attempt_limit")
+        if self._collection_cap and self.provider_attempts >= self._collection_cap[1]:
+            raise BudgetExceeded("collection_attempt_share")
         allocation = self.active_allocation
         if allocation is not None:
             if allocation.finalizing and not allocation.finalization_left:
@@ -193,6 +196,26 @@ class SharedBudget:
                     ))
             if self.reported_tokens + estimated_tokens + held > self.limits.max_reported_tokens:
                 raise BudgetExceeded("finalization_token_headroom" if finalizing else "investigation_token_headroom")
+            if self._collection_cap and self.reported_tokens + estimated_tokens > self._collection_cap[2]:
+                raise BudgetExceeded("collection_token_share")
+
+    @contextmanager
+    def collection_share(self, costs: tuple[int, ...]) -> Iterator[tuple[int, int, int]]:
+        """Assign the next company a weighted share of the remaining collection budget."""
+        remaining = (self.limits.max_corpus_attempts - self.corpus_attempts,
+                     self.limits.max_provider_attempts - self.provider_attempts,
+                     max(0, self.limits.max_reported_tokens - self.reported_tokens))
+        total = sum(costs)
+        shares = tuple(amount if len(costs) == 1 else amount * costs[0] // total for amount in remaining)
+        if len(costs) > 1:
+            shares = (max(min(remaining[0], 2), shares[0]),
+                      max(min(remaining[1], 1), shares[1]), shares[2])
+        self._collection_cap = tuple(used + share for used, share in zip(
+            (self.corpus_attempts, self.provider_attempts, self.reported_tokens), shares))
+        try:
+            yield shares
+        finally:
+            self._collection_cap = None
 
     def record_provider_usage(self, attempt: ModelAttempt) -> None:
         if attempt.input_tokens is None or attempt.output_tokens is None:
@@ -214,7 +237,10 @@ class SharedBudget:
         held = self.initial_partitions_left - self.initial_optional_partitions_left if self.protect_initial_reads else 0
         if self.protect_initial_capture:
             held += self.initial_delegations_left
-        return max(0, self.limits.max_corpus_attempts - self.corpus_attempts - held)
+        cap = self.limits.max_corpus_attempts - held
+        if self._collection_cap:
+            cap = min(cap, self._collection_cap[0])
+        return max(0, cap - self.corpus_attempts)
 
     def start_corpus_attempt(self, *, finding_submission: bool = False) -> None:
         self.check_work()

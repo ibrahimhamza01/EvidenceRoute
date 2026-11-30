@@ -43,7 +43,11 @@ The host derives execution settings. For generic_synthesis omit required_operand
 (issuer, filing year, or named section).
 Otherwise specify which sources must be bound, including unavailable sources. Inferred section alternatives are
 locations for the same filing. Keep a reporting-period anchor only if it is a literal non-year period in the question.
-A synthesis requiring more than eight sources is unsupported. Advice, forecasts, rankings, external data and
+Use compact criteria for repeated work over large scopes. For every company across multiple years, omit
+required_operands and use each_company for company-local relationships. Use corpus scope when the answer
+aggregates those outcomes. Set aggregation compare only when the user asks to compare mechanisms across
+the company outcomes. Otherwise use enumerate when listing which companies meet a criterion.
+Advice, forecasts, rankings, external data and
 arbitrary calculations are unsupported. Return ambiguous or unsupported with a short public explanation as needed.
 
 For ready modes submit a topic, useful lexical discovery phrases, and any inferred fields. The host records
@@ -75,12 +79,6 @@ and section scope in their dedicated fields.
 For expressly named sections, use "explicit" with every requested ID.
 For unnamed risk factors, use "risk_factors_default" with section_ids [].
 Leave section_ids out of inferred_fields. Return ambiguity or unsupported when warranted by the question."""
-
-_CAPACITY_EXPLANATION = (
-    "Cross-source synthesis supports at most eight required operands. "
-    "The requested comparison exceeds that limit and was not truncated."
-)
-
 
 class InterpretationLimits(BaseModel):
     """Local ceilings within the overall question run allowances."""
@@ -488,19 +486,6 @@ def _operand_identity(operand: _Operand, inventory: dict) -> tuple:
     )
 
 
-def _exceeds_operand_capacity(requirements: _Requirements, inventory: dict) -> bool:
-    if len(requirements.required_operands) > 8:
-        return True
-    if requirements.company_selection == "all" and len(inventory["companies"]) > 8:
-        return True
-    if len(_canonical_selectors(requirements.companies, inventory)) > 8:
-        return True
-    if len(set(requirements.fiscal_years)) > 8:
-        return True
-    return (requirements.section_selection == "explicit"
-            and len({section.lower() for section in requirements.section_ids}) > 8)
-
-
 def _derive_operands(
     requirements: _Requirements, inventory: dict, sections: tuple[str, ...],
 ) -> tuple[_Operand, ...]:
@@ -564,7 +549,7 @@ def _bound_operands(
 
 def _preserve_scope(requirements: _Requirements, previous: dict, inventory: dict, mode: str) -> None:
     for field, original in previous.items():
-        if field in {"interpretation_mode", "required_operands", "reuse_operands"}:
+        if field in {"interpretation_mode", "required_operands", "reuse_operands", "fill_missing_operands"}:
             continue
         corrected = getattr(requirements, field)
         if field == "companies":
@@ -588,7 +573,9 @@ def _preserve_scope(requirements: _Requirements, previous: dict, inventory: dict
     if "required_operands" in previous:
         original_operands = {_operand_identity(item, inventory) for item in previous["required_operands"]}
         corrected_operands = {_operand_identity(item, inventory) for item in requirements.required_operands}
-        if original_operands != corrected_operands:
+        accepted = (original_operands <= corrected_operands if previous.get("fill_missing_operands")
+                    else original_operands == corrected_operands)
+        if not accepted:
             raise _inconsistent("requirements.required_operands", "correction_changed_scope")
 
 
@@ -639,6 +626,8 @@ class BedrockIntentInterpreter(BedrockRootClient):
                     raise
                 _normalize_inference(arguments)
                 previous_scope = _scope_to_preserve(arguments, inventory["latest_fiscal_year"], question, inventory)
+                if any(issue.code == "operand_omits_required_source" for issue in exc.issues):
+                    previous_scope["fill_missing_operands"] = True
                 content["validation_feedback"] = exc.issues
             except ClaudeModelError as exc:
                 self._record_response_error(str(exc))
@@ -683,8 +672,6 @@ class BedrockIntentInterpreter(BedrockRootClient):
         if parsed.explanation is not None:
             raise _inconsistent("explanation", "null_required_for_mode")
         years = set(requirements.fiscal_years)
-        if parsed.mode == "generic_synthesis" and _exceeds_operand_capacity(requirements, inventory):
-            return InterpretationOutcome("unsupported", "unsupported_operand_capacity", _CAPACITY_EXPLANATION)
         comparative = parsed.mode != "review"
         objective = "year_over_year" if parsed.mode in ("period_comparison", "ai_infrastructure_comparison") else "review"
         if objective == "year_over_year" and len(years) < 2:
@@ -720,7 +707,10 @@ class BedrockIntentInterpreter(BedrockRootClient):
             requirements = requirements.model_copy(update={"required_operands": recovered})
         _preserve_scope(requirements, previous_scope, inventory, parsed.mode)
         operands = (_bound_operands(question, requirements, inventory, final_sections)
-                    if parsed.mode == "generic_synthesis" else ())
+                    if parsed.mode == "generic_synthesis" and requirements.required_operands else ())
+        if (parsed.mode == "generic_synthesis" and not operands and requirements.company_selection == "explicit"
+                and not requirements.information_requirements):
+            raise _inconsistent("requirements.required_operands", "operands_required")
         intent_data = requirements.model_dump(exclude={"section_selection", "required_operands"})
         intent_data["required_operands"] = operands
         intent_data["objective"] = objective
@@ -754,5 +744,12 @@ class BedrockIntentInterpreter(BedrockRootClient):
                     ValidationIssue("discovery_phrases", "discovery_phrase", "non_lexical_phrase")
                 ) from None
             raise _InvalidInterpretation(ValidationIssue("discovery_phrases", "discovery_phrase", "invalid_value")) from None
+        if not intent.information_requirements:
+            from evidenceroute.research.rlm.obligations import fallback_interpreted_requirements
+
+            criteria = fallback_interpreted_requirements(intent, parsed.mode)
+            if not criteria:
+                raise _inconsistent("requirements.information_requirements", "criteria_required")
+            intent = intent.model_copy(update={"information_requirements": criteria})
         return InterpretationOutcome("ready", "interpreted", intent=intent, discovery=spec,
                                      section_selection=requirements.section_selection)

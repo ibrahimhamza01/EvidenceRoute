@@ -7,6 +7,7 @@ from pathlib import Path
 
 from evidenceroute.research.rlm import CorpusEnvironment
 from evidenceroute.research.rlm.bedrock import BedrockConfig, BedrockRootClient
+from evidenceroute.research.rlm.checkpoint import create_checkpoint, save_checkpoint
 from evidenceroute.research.rlm.controller import ScriptedModelClient
 from evidenceroute.research.rlm.corpus_research import CorpusLimits
 from evidenceroute.research.rlm.interpretation import BedrockIntentInterpreter, InterpretationLimits
@@ -98,6 +99,7 @@ def main(argv=None) -> int:
     parser.add_argument("--interpretation-limits-file", type=Path, help="Optional interpretation-only limits JSON.")
     parser.add_argument("--profile", choices=tuple(COMPARATIVE_PROFILES), default="diagnostic", help="Per-tree profile.")
     parser.add_argument("--trace", action="store_true", help="Include detailed sanitized research diagnostics.")
+    parser.add_argument("--save-checkpoint", type=Path, help="Save the validated result for continuation.")
     parser.add_argument("--fail-finish", action="store_true", help="Use an invalid child finish in the offline fixture.")
     args = parser.parse_args(argv)
     if args.live and not args.limits_file:
@@ -117,6 +119,7 @@ def main(argv=None) -> int:
         caps = (InterpretationLimits.model_validate_json(args.interpretation_limits_file.read_bytes())
                 if args.interpretation_limits_file else InterpretationLimits())
         corpus = CorpusEnvironment()
+        retrieval = corpus.prepare_retrieval() if args.live else None
         factory = ((lambda _: BedrockRootClient.from_env(disable_retries=True)) if args.live
                    else _scripted_research(corpus, args.question, fail_finish=args.fail_finish))
         runner = RecursiveResearch(
@@ -139,10 +142,20 @@ def main(argv=None) -> int:
         "mode": "live Bedrock" if args.live else "offline scripted verification",
         "live_provider_attempts": result.usage.provider_attempts if args.live else 0,
         "independent_semantic_verification": False,
+        "retrieval": retrieval,
         "result": result,
     }
-    print(json.dumps(trace_data(json.loads(observation_json(report))), indent=2))
-    return 0 if result.research is not None and result.research.execution_status == "finished" else 1
+    checkpoint_failed = False
+    if args.save_checkpoint and result.research is not None:
+        try:
+            save_checkpoint(args.save_checkpoint, create_checkpoint(corpus, result))
+        except (OSError, ValueError) as exc:
+            checkpoint_failed = True
+            report["checkpoint"] = {"status": "failed", "error": str(exc)}
+        else:
+            report["checkpoint"] = {"status": "saved"}
+    print(json.dumps(trace_data(json.loads(observation_json(report))), indent=2), flush=True)
+    return 0 if not checkpoint_failed and result.research is not None and result.research.execution_status == "finished" else 1
 
 
 if __name__ == "__main__":

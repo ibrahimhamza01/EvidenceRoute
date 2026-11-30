@@ -5,6 +5,7 @@ Most tests use the deterministic ``HashingEmbedder`` so they run offline and fas
 skipped when the library or the model weights are unavailable.
 """
 import random
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -168,10 +169,15 @@ def st_dense(full_corpus):
         raise  # adapter bugs must fail the test, not skip it
     except Exception as exc:  # weights not cached and the Hub is unreachable
         pytest.skip(f"SentenceTransformer model {DEFAULT_MODEL} unavailable: {exc!r}")
-    retriever = DenseRetriever(full_corpus, embedder)
-    retriever.build()
-    yield retriever
-    retriever.close()
+    index_path = Path(__file__).resolve().parents[2] / "data" / "indexes" / "full-v1"
+    if not (index_path / "meta.json").is_file():
+        pytest.skip("Canonical full-v1 semantic index unavailable")
+    retriever = DenseRetriever(full_corpus, embedder, index_path=index_path)
+    try:
+        assert retriever.is_current(), "Canonical semantic index does not match the corpus or query embedder"
+        yield retriever
+    finally:
+        retriever.close()
 
 
 def test_sentence_transformer_search_preserves_canonical_provenance(st_dense, full_corpus):

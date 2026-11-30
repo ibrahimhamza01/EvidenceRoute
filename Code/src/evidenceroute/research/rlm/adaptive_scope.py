@@ -90,7 +90,7 @@ def complementary_terms(terms: set[str], covered: set[str]) -> set[str]:
 def adapt_inferred_scope(
     plan: ResearchPlan, corpus: CorpusEnvironment, spec: DiscoverySpec, *,
     max_chunks: int, max_pages: int, deadline: float, clock: Callable[[], float],
-    fits: Callable[[ResearchPlan, ResearchPlan], bool],
+    fits: Callable[[ResearchPlan, ResearchPlan], bool], information=(),
 ) -> tuple[ResearchPlan, ScopeProbe, dict[SectionTarget, tuple[Candidate, ...]]]:
     """Probe proposed and alternative locations, then refine the selected alternative."""
     intent = plan.intent
@@ -128,7 +128,7 @@ def adapt_inferred_scope(
     rerank = bool(getattr(getattr(corpus, "retrieval", None), "rerank", False))
     expired = {"_expired": lambda: clock() >= deadline} if rerank else {}
     if hybrid:
-        from evidenceroute.research.rlm.retrieval_runtime import retrieval_queries
+        from evidenceroute.research.rlm.retrieval_runtime import requirement_query, retrieval_queries
 
         queries = retrieval_queries(plan, spec) or (intent.question[:MAX_QUERY_CHARS],)
         query = queries[0]
@@ -147,6 +147,12 @@ def adapt_inferred_scope(
         if clock() >= deadline:
             stop_reason = "deadline"
             break
+        document_query = query
+        if hybrid:
+            local = next((slot for slot in information if slot.requirement.effective_scope == "source_local"
+                          and any(pair.document_id == document for pair in slot.locations)), None)
+            if local is not None:
+                document_query = requirement_query(local.requirement)[:MAX_QUERY_CHARS]
         available = {row.section_id for row in corpus.list_sections(document, limit=MAX_METADATA_ROWS).items}
         metadata_reads += 1
         suggested = available.intersection(intent.section_ids)
@@ -159,7 +165,7 @@ def adapt_inferred_scope(
                 break
             try:
                 page = corpus.search_chunks(
-                    query, filters=ChunkFilter(document_ids=(document,), section_ids=tuple(sorted(section_ids))),
+                    document_query, filters=ChunkFilter(document_ids=(document,), section_ids=tuple(sorted(section_ids))),
                     limit=per_page, **expired,
                 )
             except RetrievalDeadline:
@@ -174,7 +180,7 @@ def adapt_inferred_scope(
         scores = {section: hits[0].score for section, hits in by_section.items()}
         _, _, proposed_terms = _rank_probe_passages(
             [hit for section in suggested for hit in by_section.get(section, ())], focus, set(focus.phrases),
-            corpus=corpus, query=query,
+            corpus=corpus, query=document_query,
         )
         if rerank:
             best_proposed = max((scores[section] for section in suggested if section in scores), default=float("-inf"))

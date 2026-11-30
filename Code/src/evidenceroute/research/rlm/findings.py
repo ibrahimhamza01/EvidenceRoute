@@ -52,6 +52,32 @@ _MONEY = re.compile(r"(?P<currency>US\$|\$|USD)\s*(?P<number>\d[\d,]*(?:\.\d+)?)
 _MONEY_SCALE = {"thousand": 1_000, "million": 1_000_000, "billion": 10**9, "trillion": 10**12}
 _PERCENT = re.compile(r"(?P<number>\d[\d,]*(?:\.\d+)?)\s*(?P<unit>%|percentage points?\b|percent\b)", re.I)
 _NUMBER = re.compile(r"\b(?P<number>\d[\d,]*(?:\.\d+)?)(?:\s+(?P<scale>trillion|billion|million|thousand))?\b", re.I)
+_NUMBER_LABEL = re.compile(
+    r"\b(?:item|part|section|note|table|figure|exhibit|page)\s+\d+(?:\.\d+)*[A-Z]?\b"
+    r"|\bform\s+(?:[A-Z]+[- ]?)?\d+(?:\s*-\s*[A-Z0-9]+)*\b"
+    r"|\[(?:chunk:[^\]\n]+|\d+(?:\s*[,–-]\s*\d+)*)\]"
+    r"|(?m:^[ \t]*(?:\(\d+\)|\d+[.)])(?=[ \t]+\S))",
+    re.I,
+)
+_INLINE_MARKER = re.compile(r"(?<!\S)\((\d+)\)(?=[ \t]+\S)")
+_COUNT_AFTER_YEAR = re.compile(
+    r"\s+(?:[a-z-]+\s+){0,2}(?:employees|workers|customers|suppliers|patients|residents|facilities|"
+    r"factories|incidents|stores|sites|units|vehicles|accounts|devices|shares|members|locations)\b", re.I,
+)
+
+
+def _without_number_labels(text: str) -> str:
+    """Remove document and list labels without stripping parenthesized counts in prose."""
+    markers = list(_INLINE_MARKER.finditer(text))
+    numbered = []
+    for left, right in zip(markers, markers[1:]):
+        before = text[:left.start()].rstrip()
+        if int(left[1]) + 1 == int(right[1]) and (left in numbered or not before or before[-1] in ":;.!?"):
+            numbered.extend((left, right))
+    for marker in numbered:
+        start, end = marker.span()
+        text = text[:start] + " " * (end - start) + text[end:]
+    return _NUMBER_LABEL.sub(" ", text)
 
 
 def quantities(text: str, *, include_counts: bool = False) -> frozenset[tuple[str, Decimal]]:
@@ -61,16 +87,18 @@ def quantities(text: str, *, include_counts: bool = False) -> frozenset[tuple[st
     amounts.update(("points" if "point" in match["unit"].lower() else "rate",
                     Decimal(match["number"].replace(",", ""))) for match in _PERCENT.finditer(text))
     if include_counts:
-        remainder = _PERCENT.sub(" ", _MONEY.sub(" ", text))
+        remainder = _without_number_labels(_PERCENT.sub(" ", _MONEY.sub(" ", text)))
         amounts.update(("count", Decimal(match["number"].replace(",", ""))
                         * _MONEY_SCALE.get((match["scale"] or "").lower(), 1)) for match in _NUMBER.finditer(remainder)
-                       if match["scale"] or not _YEAR.fullmatch(match["number"]))
+                       if match["scale"] or not _YEAR.fullmatch(match["number"])
+                       or _COUNT_AFTER_YEAR.match(remainder, match.end()))
     return frozenset(amounts)
 
 
-def unsupported_amount(text: str, excerpts: Iterable[str]) -> bool:
-    requested = quantities(text)
-    return bool(requested and requested - set().union(*(quantities(quote) for quote in excerpts)))
+def unsupported_amount(text: str, excerpts: Iterable[str], *, include_counts: bool = False) -> bool:
+    requested = quantities(text, include_counts=include_counts)
+    return bool(requested and requested - set().union(*(quantities(quote, include_counts=include_counts)
+                                                       for quote in excerpts)))
 
 
 def unsupported_assertion(text: str, quotes: Iterable[str], filing_years: Iterable[int] = ()) -> bool:
@@ -114,7 +142,8 @@ def _sentences(text: str) -> list[str]:
     return [part.strip() for part in re.split(r"(?<=[.!?])\s+|\n+", text) if part.strip()]
 
 
-def retain_supported_sentences(text: str, quotes: Iterable[str], filing_years: Iterable[int] = ()) -> str | None:
+def retain_supported_sentences(text: str, quotes: Iterable[str], filing_years: Iterable[int] = (), *,
+                               include_counts: bool = False) -> str | None:
     """Keep sentences whose amounts and scope claims are in the excerpts. Drop the rest.
 
     Returns the original text when it is already grounded, a shorter text when only some
@@ -124,10 +153,11 @@ def retain_supported_sentences(text: str, quotes: Iterable[str], filing_years: I
     years = tuple(filing_years)
     if not text:
         return None
-    if not unsupported_amount(text, excerpts) and not unsupported_assertion(text, excerpts, years):
+    if not unsupported_amount(text, excerpts, include_counts=include_counts) and not unsupported_assertion(text, excerpts, years):
         return text
     kept = [sentence for sentence in _sentences(text)
-            if not unsupported_amount(sentence, excerpts) and not unsupported_assertion(sentence, excerpts, years)]
+            if not unsupported_amount(sentence, excerpts, include_counts=include_counts)
+            and not unsupported_assertion(sentence, excerpts, years)]
     return " ".join(kept) if kept else None
 
 
@@ -240,26 +270,35 @@ class RequirementAssessment(RequirementAssessmentDraft):
     requirement_id: str = Field(pattern=r"^r[0-9a-f]{10}$")
 
 
-def assessment_rows(raw: object, model, aliases: dict[str, str] | None):
+def assessment_rows(raw: object, model, aliases: dict[str, str] | None, *, issues: list | None = None):
     """Validate metadata independently and block duplicate or malformed rows for known slots."""
     if not isinstance(raw, list) or len(raw) > 8:
+        if raw is not None and issues is not None:
+            issues.append(FindingValidationIssue("requirement_assessments", "schema", "invalid_assessment_batch"))
         return (), set((aliases or {}).values()) if raw is not None else set()
     rows = []
     seen = set()
     invalid = set()
-    for row in raw:
+    for index, row in enumerate(raw):
+        path = f"requirement_assessments[{index}]"
         token = row.get("requirement_id") if isinstance(row, dict) else None
         ident = (aliases.get(token) if aliases is not None else token) if isinstance(token, str) else None
         if ident is None:
+            if issues is not None:
+                issues.append(FindingValidationIssue(f"{path}.requirement_id", "schema", "unknown_requirement_alias"))
             continue
         if ident in seen:
             invalid.add(ident)
+            if issues is not None:
+                issues.append(FindingValidationIssue(f"{path}.requirement_id", "schema", "duplicate_assessment"))
             continue
         seen.add(ident)
         try:
             rows.append(model.model_validate({**row, "requirement_id": ident}))
-        except ValidationError:
+        except ValidationError as exc:
             invalid.add(ident)
+            if issues is not None:
+                issues.extend(finding_schema_issues(exc, path))
     return tuple(row for row in rows if row.requirement_id not in invalid), invalid
 
 
