@@ -14,7 +14,9 @@ from evidenceroute.research.rlm.budget import BudgetExceeded, EstimatedTokenBudg
 from evidenceroute.research.rlm.claude import ClaudeModelError
 from evidenceroute.research.rlm.discovery import DiscoveryPhrases, DiscoverySpec
 from evidenceroute.research.rlm.environment import CorpusEnvironment
-from evidenceroute.research.rlm.planning import InformationRequirement, ResearchIntent, _items, _name_key
+from evidenceroute.research.rlm.planning import (
+    InformationRequirement, ResearchIntent, _items, _name_key, normalize_information_requirements,
+)
 from evidenceroute.research.rlm.synthesis import SourceOperand
 from evidenceroute.research.rlm.tools import observation_json
 
@@ -54,9 +56,13 @@ relationship for a connection or qualitative comparison, and description for a s
 An event introduced as context is not a separate question about the event. A change includes the values needed
 to describe it. List them separately only if the question independently asks for them.
 Use periods only for reporting periods explicitly attached to that fact, copying their text from the question.
-Separate a requested change from its explanation. Use scope source_local for facts requested from each source,
-cross_source for relationships, derived for a calculated numeric gap or change, and corpus for a corpus-wide
-aggregation criterion. For novelty, set relation novelty and describe what qualifies. Leave per_source unset.
+Separate a requested change from its explanation. Use scope source_local for a fact from a filing,
+cross_source for a relationship, derived for a calculated numeric gap or change, and corpus for a corpus-wide
+aggregation criterion. Use instantiation once for one answer, each_source when each filing or annual report
+must supply the fact, each_company for each named company, and each_section only for each explicitly named
+section. A period restricts that fact's reporting period. It does not drop another filing the question
+included with each or every report. Do not put several periods on one source_local requirement unless
+instantiation is each_source. For novelty, set relation novelty and describe what qualifies. Leave per_source unset.
 Set section_id only if the question assigns this part to an explicitly named section. Do not guess answer values.
 Leave section_ids out of inferred_fields. Use only the fields defined in the tool schema."""
 
@@ -728,6 +734,13 @@ class BedrockIntentInterpreter(BedrockRootClient):
             intent_data.update(section_ids=(_RISK_SECTION_ID,), inferred_fields=(*inferred, "section_ids"))
         elif requirements.section_selection == "inferred":
             intent_data.update(section_ids=final_sections, inferred_fields=(*inferred, "section_ids"))
+        intent_data["information_requirements"] = normalize_information_requirements(
+            question, tuple(intent_data.get("information_requirements") or ()),
+            fiscal_years=tuple(intent_data["fiscal_years"]),
+            section_ids=tuple(intent_data["section_ids"]),
+            sections_explicit=requirements.section_selection == "explicit",
+            years_explicit="fiscal_years" not in intent_data["inferred_fields"],
+        )
         try:
             intent = ResearchIntent(question=question, **intent_data)
         except ValidationError:

@@ -224,3 +224,4 @@ __marimo__/
 
 # Local RLM experiment output
 /.rlm-runs/
+.rlm-traces/

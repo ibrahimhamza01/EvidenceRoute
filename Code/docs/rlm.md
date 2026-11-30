@@ -2458,3 +2458,82 @@ The replay uses the saved Item 7 candidate inventory and the local corpus. It do
 Reads 2, 3, and 4 are the segment passages from both annual reports, including each year's stated reason. Read 4 names both 2024 and 2023 beside the segment amounts, which is the shape a typed difference can bind. Reads 5 and 6 are the next ranked candidates, not leftover sentences from the first chunks.
 
 The offline suite passed **573 tests** with the same three dependency warnings. `git diff --check` passed. No Bedrock request was made for this correction. The next paid check is the same AMD command in the previous section. Do not run the three-company comparison until that report cites both Item 7 filings for the segment amounts and the stated reasons.
+
+## Production-path repair (requirement semantics and passage delivery)
+
+The breadth run `evidence-breadth-20261130-070938` still returned a partial FY2024-only answer. The earlier replay above queued the right Item 7 sentences when it walked the saved inventory in retrieval order. Live scheduling did not. A broad-topic query for the same chunk stored a different window, and global deduplication by chunk id delivered that window instead of the requirement window. The interpreter also kept the derived 2023-to-2024 change and a source-local explanation for 2024 only, so the FY2023 explanation was never a slot.
+
+The host now normalizes explicit question structure before discovery and again when information slots are compiled at version 5. A fact requested from each filing becomes one source-local requirement per named filing year. A fact restricted to one named report is not copied onto other years. Alternative sections stay one obligation with shared locations. Generated value dependencies remain dependencies of a derived change. They do not replace a source-local explanation.
+
+Retrieval queries are built from that normalized plan. Sections whose filing year cannot satisfy a source-local period are not searched for that query, and queries take turns so the first requirement cannot spend the semantic allowance alone. Cross-encoder scores are still used only to order hits inside one query.
+
+Passage scheduling keeps distinct non-overlapping windows from the same chunk. A broad-topic window does not replace a requirement window. When the recorded spans are only a prefix of a long chunk, the host selects the short passage window inside that already retrieved chunk that the requirement rank marks as responsive. Omitted observations are not marked capture-seen. A submission is refused when the local tool ceiling is already spent or the packet has no new evidence and no rejected claim to repair. Unread recovery scores passage windows from the current page cursor and advances one page at a time.
+
+An explanation slot at version 5 is supported only when the cited text states the requested causal relationship. A supports label, a shared topic, or a gross-margin sentence that mentions the segment is not enough. A directly reported change can answer a derived change slot without a second host-calculated difference. An invalid difference is recorded as `invalid_difference` and does not erase the cited observations. Company-split synthesis adds one cross-company aggregation packet when the question needs a cross-source or corpus conclusion. A root with a missing original dependency can spend at most two leftover corpus operations on one focused recovery, and only when that recovery was reserved from the existing overall allowance. Confirmed novelty requires the cited history to be about the same criterion, and an earlier finding that already states that criterion blocks novelty. Publication at version 5 does not use a supports label on a different requirement to fill another company's gap.
+
+Set `EVIDENCEROUTE_RLM_TRACE=1` to append a local JSONL trace under `.rlm-traces/` (or `EVIDENCEROUTE_RLM_TRACE_DIR`). The trace is off by default, gitignored, and omits credentials, headers, and hidden provider reasoning. It records normalized requirements, the retrieval schedule, evidence packets, provider stop reason, output allowance and usage, accepted or rejected structured output, recovery decisions, validation results, synthesis packets and conclusions, rejected claims, publication, and checkpoint generation. Every event carries the invocation or run it belongs to. Malformed provider output is not stored as structured findings.
+
+These offline checks do not establish that a live model will answer correctly. They establish that the deterministic path can preserve the requested parts, deliver the responsive sentences, reject nonresponsive findings, and publish only claims tied to those parts. Routed end-to-end product demonstration is still open: `RouterResult.scope` does not select `rag`, `agentic_rag`, or `rlm`, and no application entrypoint runs that choice through `ResearchResponse`.
+
+## Live truncation, recovery selection, and checkpoint accounting
+
+The next live run is `.rlm-runs/comprehensive-repair-20261130-081801/`. It used the unchanged `q029-v2` limits. The process exited 2 after 27.92 seconds. Overall usage was 3 provider attempts, 12,135 reported tokens, and 6 corpus operations. The answer disposition was `insufficient_evidence`, with no retained findings and no published citations. The terminal error was `Checkpoint batch usage differs from run usage.` No checkpoint file was written.
+
+The trace has four events: `retrieval_schedule`, two `evidence_packet` events, and `publication`. Interpretation kept both source-local explanations and compiled the five logical slots. The first serialized packet already contained the responsive Item 7 sentences:
+
+- FY2023 `b1264f20bfdf71052fa53895` `1062:1170`: Gaming net revenue of $6.2 billion in 2023 decreased by 9%, compared to net revenue of $6.8 billion in 2022.
+- FY2023 `b1264f20bfdf71052fa53895` `1171:1254`: The decrease in net revenue was primarily due to lower semi-custom product revenue.
+- FY2024 `acc709e2dd2c5c9220c5faad` `927:1036`: Gaming net revenue of $2.6 billion in 2024 decreased by 58%, compared to net revenue of $6.2 billion in 2023.
+- FY2024 `acc709e2dd2c5c9220c5faad` `1037:1120`: The decrease in net revenue was primarily due to lower semi-custom product revenue.
+
+The same packet also contained the FY2024 wording on `57aa606c8bd45c12183c644d` (`882:967` and `968:1051`). That delivery behavior is unchanged.
+
+The first investigator reply stopped at `max_tokens` with `output_cap` 1024, `output_tokens` 1024, and `input_tokens` 3858. The adapter recorded `truncated_response`. The investigator then stored `model_error` and did not retry. Decode rejects the partial tool call before the assistant turn is stored, so the incomplete JSON was not accepted as findings and the evidence was not marked semantically reviewed. The four admitted sections were scanned completely: 51, 27, 43, and 25 chunks, 146 in total. The scan records 20 semantic queries and rerank scores on the retained candidates. It does not store a separate cross-encoder pair total.
+
+Root recovery then ran because the slots still had no findings. `_reinvestigate_slot` started at `slot.locations[0]` and, after the filing-year filter, read FY2023 Item 1 `768c5de83a66f83c2dbbd296`. That packet is customer concentration. It does not contain the revenue figures or the stated reason. The recovery trace was discarded, so `synthesis_diagnostics` is empty.
+
+Research usage was 2 provider attempts, 7,703 reported tokens, 6 corpus operations, and 0 finding submissions. Collection was 1 attempt, 4,882 tokens, 4 corpus operations, and 0 submissions. Synthesis was 1 attempt, 2,821 tokens, 2 corpus operations, and 1 submission. Provider, token, and corpus totals already added up. `finding_submission_attempts` on the research total omitted the synthesis submission, so checkpoint validation rejected the run. The validator was right.
+
+### Corrections
+
+A truncated investigator reply stays `truncated_response`. It is not rewritten as `model_error`. The partial tool call is not validated and is not retained. Provider acknowledgement of the packet is recorded separately from completed analysis and from accepted findings. `prepare_request_replay` is not used for this case: the assistant turn was never stored, and arming a replay would reject the smaller host packet as `invalid_truncation_recovery`. The next request is a fresh user turn. If the failed batch had more than one window, the next request is half that batch, and the reduced limit sticks so the same packet is not sent again. A single window that still truncates is retried once with the window-assessment array removed and at most two findings. A second truncation of that window is recorded and not retried. Already read spans are not read again for that retry. Cached responsive text is replayed on root recovery without another corpus read.
+
+The output cap stays 1024. Two windows are the initial batch under that cap because the live failure was a four-window reply that filled the allowance. A larger capture-phase cap is not applied. Finalization already has its own 2,048-token allowance, and raising the investigator cap would increase every attempt's reserved output against the same 85,000-token ceiling. The q029-v2 limits are unchanged.
+
+Root recovery scores admitted sections by requirement rank of text that was already delivered, then text that was only retrieved. A previously delivered responsive passage outranks an unread alternative such as Item 1. The recovery child is a real descendant of the collection child, so its findings, spans, and usage can be checkpointed. Its steps are included in `synthesis_diagnostics`. Research `finding_submission_attempts` now adds the synthesis count to the batch counts. The same addition was already done for provider attempts, tokens, and corpus operations. Checkpoint validation is unchanged. Group access records are refreshed after the recovery child is added so the checkpoint matches the coverage it stores. An incomplete run is still saved when the recorded state is valid. A successful answer is not required.
+
+### Offline replay
+
+`Code/tests/test_rlm_truncation_recovery.py` drives `BedrockRootClient` with a fake Converse transport. The first analysis response has `stopReason` `max_tokens` and `outputTokens` 1024. A later response is a normal tool call whose claims are copied from the packet. The suite checks both filing windows, the truncated classification, the absence of an immediate `model_error`, a smaller follow-up request, findings from both years, synthesis, citations, one charge per transport request, the local eight-operation ceiling, the provider, token, corpus, and deadline ceilings, and a checkpoint that reloads. A second fixture keeps Item 1 in the plan and truncates every collection reply; recovery then requests the delivered Item 7 passage rather than the customer-concentration passage, and the checkpoint's finding-submission total equals the batch total plus the synthesis total. An exhausted transport produces `insufficient_evidence` or another non-answered disposition, `execution_status` `incomplete`, and a reloadable checkpoint. A separate two-company harbor-fee fixture truncates once and then retains both companies' sentences. The version-5 requirement, evidence-selection, and grounding tests remain in place.
+
+The complete offline RLM suite, including the Claude and Bedrock adapter tests, passed 588 tests, with 0 failed and 0 skipped. Three warnings were reported: the pytest `CallSpec2` rename notice, and two Qdrant local-mode notices while the hybrid index test opened the existing full-v1 collection. `git diff --check` passed. No Bedrock request was made for this repair.
+
+### Budget reconciliation
+
+For a run that reaches synthesis, each of `provider_attempts`, `reported_tokens`, `corpus_attempts`, and `finding_submission_attempts` on the research result equals the sum of the batch counters plus `synthesis_usage`. On the live run that is 1 + 1 = 2 attempts, 4,882 + 2,821 = 7,703 tokens, 4 + 2 = 6 corpus operations, and 0 + 1 = 1 finding submission. The previous research total of 0 submissions is the value that failed validation.
+
+### Owner validation
+
+Do not run this until the offline suite above has been reviewed. It is the same AMD command, with the trace enabled. It does not change the q029-v2 ceilings.
+
+```bash
+cd /home/ubuntu/EvidenceRoute
+source /home/ubuntu/dl-venv/bin/activate
+export PYTHONPATH=Code/src
+export AWS_REGION=us-east-1
+export BEDROCK_MODEL_ID=us.anthropic.claude-sonnet-4-5-20250929-v1:0
+export CLAUDE_MAX_OUTPUT_TOKENS=1024 CLAUDE_TIMEOUT_SECONDS=20 CLAUDE_MAX_RETRIES=0
+export EVIDENCEROUTE_RLM_TRACE=1
+export EVIDENCEROUTE_RLM_TRACE_DIR=.rlm-traces
+export EVIDENCEROUTE_RETRIEVAL_MODE=hybrid EVIDENCEROUTE_RERANK=1
+export EVIDENCEROUTE_INDEX_PATH=/home/ubuntu/EvidenceRoute/data/indexes/full-v1
+export EVIDENCEROUTE_CANDIDATE_K=50
+validation_dir="$(mktemp -d /tmp/evidenceroute-rlm-truncation.XXXXXX)"
+
+timeout 230s python Code/examples/run_rlm_experiment.py run q029-v2 \
+  --live --retrieval hybrid --rerank --candidate-k 50 \
+  --output-dir "$validation_dir/amd-reranked"
+printf '%s\n' "$validation_dir"
+```
+
+AMD passes when the checkpoint loads, the trace contains the provider stop reason and a checkpoint event, disposition is `answered`, and the citations support both Gaming revenue levels, the change, and the reason stated in each Item 7 filing. A truncated reply must not by itself end the run as `model_error` while provider, token, and deadline room remain. Router integration is still open.

@@ -304,19 +304,21 @@ def test_root_receives_every_requested_component(tmp_path):
 
 
 def test_failed_amd_inventory_delivers_both_filings_within_eight_operations():
-    """Replay the saved AMD candidate inventory. The scheduler must not special-case these ids."""
+    """Optional replay of a local failed inventory. Ordinary CI does not require that archive."""
     from types import SimpleNamespace
 
     from evidenceroute.research.rlm.coverage import SectionTarget
     from evidenceroute.research.rlm.discovery import Candidate, CandidateQuery
     from evidenceroute.research.rlm.investigator import evidence_actions
+    from evidenceroute.research.rlm.planning import ResearchIntent, ResearchPlan
     from evidenceroute.research.rlm.spans import passage_spans
 
     from pathlib import Path
 
-    report = json.loads(Path(
-        "/home/ubuntu/EvidenceRoute/.rlm-runs/evidence-first-20261130-064751/amd-reranked/report.json"
-    ).read_text())
+    archive = Path(__file__).resolve().parents[2] / ".rlm-runs/evidence-breadth-20261130-070938/amd-reranked/report.json"
+    if not archive.is_file():
+        pytest.skip("local evidence-breadth archive is not present")
+    report = json.loads(archive.read_text())
     research = report["result"]["research"]
     corpus = CorpusEnvironment()
     sections = []
@@ -338,11 +340,13 @@ def test_failed_amd_inventory_delivers_both_filings_within_eight_operations():
         )
         sections.append(SimpleNamespace(pair=pair, candidates=candidates))
     partitions = tuple(section.pair for section in sections)
+    intent = ResearchIntent.model_validate(research["plan"]["intent"])
     session = SimpleNamespace(
         invocation=SimpleNamespace(partitions=partitions),
         runner=SimpleNamespace(
             discovery_scan=SimpleNamespace(sections=tuple(sections)), comparison_scan=None,
             _scope_seeds={}, corpus=corpus, local_limits=SimpleNamespace(max_tool_calls=8),
+            _evidence_plan=ResearchPlan(intent, ("AMD",), (), ()),
         ),
     )
     actions = [args for name, args, _ in evidence_actions(session, None) if name == "get_spans"]
@@ -352,8 +356,9 @@ def test_failed_amd_inventory_delivers_both_filings_within_eight_operations():
         chunk = corpus.get_chunk(args["chunk_id"])
         shown[args["chunk_id"]] = " ".join(chunk.text[slice(*passage_spans(chunk.text)[span])]
                                            for span in args["span_ids"])
-    assert "b1264f20bfdf71052fa53895" in shown
-    assert any(chunk_id in shown for chunk_id in ("57aa606c8bd45c12183c644d", "acc709e2dd2c5c9220c5faad"))
-    assert "Gaming" in shown["b1264f20bfdf71052fa53895"]
-    later = shown.get("57aa606c8bd45c12183c644d", "") + shown.get("acc709e2dd2c5c9220c5faad", "")
-    assert "Gaming" in later
+    earlier = " ".join(text for text in shown.values() if "2023 decreased" in text or "in 2023 decreased" in text)
+    later = " ".join(text for text in shown.values() if "decreased by 58%" in text)
+    assert "Gaming net revenue of $6.2 billion in 2023 decreased by 9%" in earlier
+    assert "lower semi-custom product revenue" in earlier
+    assert "Gaming net revenue of $2.6 billion decreased by 58%" in later
+    assert "lower semi-custom product revenue" in later

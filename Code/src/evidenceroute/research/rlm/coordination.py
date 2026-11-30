@@ -53,7 +53,7 @@ class SynthesisRecord:
     packets: tuple[SynthesisPacket, ...] = ()
     information: tuple[InformationProgress, ...] | None = None
     assessed_information: bool = False
-    information_version: Literal[1, 2, 3, 4] = 1
+    information_version: Literal[1, 2, 3, 4, 5] = 1
     relationships: tuple[CompanyRelationship, ...] = ()
 
 
@@ -286,7 +286,8 @@ def _keep_conclusion(conclusions: list[Conclusion], result: Conclusion) -> None:
 
 
 def _generic(raw: object, refs: dict[str, Finding], required: tuple[SourceOperand, ...], scope,
-             slots=(), *, aliases: dict[str, InformationSlot] | None = None) -> Conclusion:
+             slots=(), *, aliases: dict[str, InformationSlot] | None = None,
+             issues: list | None = None) -> Conclusion:
     ignored = {"requirement_ids", "requirement_assessments", "difference"}
     core = {key: value for key, value in raw.items() if key not in ignored} if isinstance(raw, dict) else raw
     draft = _Conclusion.model_validate(core)
@@ -404,8 +405,13 @@ def _generic(raw: object, refs: dict[str, Finding], required: tuple[SourceOperan
                     ), "statement": statement, "difference": difference,
                 })
             except (KeyError, ValueError):
-                # A malformed calculation cannot invalidate the cited source observations.
-                pass
+                # Keep the supported source statements and expose the rejected calculation.
+                if issues is not None:
+                    issues.append(FindingValidationIssue("difference", "grounding", "invalid_difference"))
+                note = "Calculation rejected: the operands are missing, incompatible, or associated with the wrong period or measure."
+                record = record.model_copy(update={
+                    "qualification": note if not record.qualification else f"{record.qualification} {note}",
+                })
     validate_conclusion(record, {finding.finding_id: finding for finding in refs.values()}, (), scope)
     return record
 
@@ -430,6 +436,140 @@ def _synthesis_issues(exc: Exception, path: str) -> tuple[FindingValidationIssue
             "AI context requires a same-company, same-year finding with an exact AI span.": "invalid_ai_context",
         }.get(code, "invalid_comparison")
     return (FindingValidationIssue(path, "provenance", code),)
+
+
+def _needs_cross_aggregation(plan, groups) -> bool:
+    """Company packets still need one bounded combination when the answer crosses companies."""
+    if len(groups) < 2:
+        return False
+    scopes = {item.effective_scope for item in plan.intent.information_requirements}
+    semantic = bool(scopes & {"cross_source", "corpus"}) or (
+        plan.intent.objective == "year_over_year" and len(set(plan.requested_companies)) > 1
+    )
+    if not semantic:
+        return False
+    return re.search(r"\b(?:which|list|enumerate)\b", plan.intent.question, re.I) is None
+
+
+def _recovery_pair(runner, slot):
+    """Choose the admitted section that already holds this slot's responsive text."""
+    locations = list(slot.locations)
+    admitted = set()
+    for invocation in getattr(runner, "_depth_one_invocations", ()):
+        admitted.update(invocation.partitions or ())
+    if admitted:
+        scoped = [pair for pair in locations if pair in admitted]
+        if scoped:
+            locations = scoped
+    if slot.source is not None:
+        matched = [pair for pair in locations
+                   if runner.corpus.get_filing(pair.document_id).fiscal_year == slot.source.filing_year]
+        if matched:
+            locations = matched
+    delivered = getattr(runner, "_delivered_windows", {})
+    ledger = getattr(runner, "_ledger", None)
+    best = None
+    for pair in locations:
+        year = runner.corpus.get_filing(pair.document_id).fiscal_year
+        texts = [text for _chunk, _span, text in delivered.get(pair, ())]
+        origin = "previously delivered passage" if texts else ""
+        if not texts and ledger is not None:
+            for chunk_id in ledger.retrieved.get(pair, ()):
+                texts.append(runner.corpus.get_chunk(chunk_id).text)
+            if texts:
+                origin = "retrieved chunk"
+        rank = max((slot.rank(text, year) for text in texts), default=(0, 0, 0, 0))
+        priority = (int(origin == "previously delivered passage" and rank[0] > 0), *rank)
+        if best is None or priority > best[0]:
+            best = (priority, pair, origin or "admitted location")
+    if best is None:
+        return locations[0], "first admitted location"
+    _priority, pair, origin = best
+    if origin == "previously delivered passage":
+        origin = "an earlier packet already contained the responsive passage"
+    elif origin == "retrieved chunk":
+        origin = "the retrieved chunk ranks as responsive and an unread alternative does not"
+    return pair, origin
+
+
+def _reinvestigate_slot(runner, plan, run_id: str, ledger: ObligationLedger, budget: SharedBudget) -> ExecutionTrace | None:
+    """One focused child investigation for a still-missing original requirement."""
+    from evidenceroute.research.rlm.diagnostics import trace_event
+
+    if not getattr(runner, "_targeted_recovery", False) or budget.corpus_slots < 1:
+        return None
+    if budget.limits.max_provider_attempts - budget.provider_attempts < 1:
+        return None
+    progress = ledger.information_progress()
+    slot = next((row.slot for row in progress
+                 if row.gap in {"no_responsive_evidence", "not_acknowledged", "not_retrieved"}
+                 and not row.slot.dependency_of and row.slot.locations), None)
+    if slot is None or not hasattr(runner, "_invoke"):
+        return None
+    pair, justification = _recovery_pair(runner, slot)
+    parents = [invocation for invocation in getattr(runner, "_depth_one_invocations", ())
+               if pair in (invocation.partitions or ())]
+    if not parents:
+        trace_event("recovery_decision", {
+            "run_id": run_id, "decision": "stop",
+            "justification": "the responsive section was not part of an admitted child",
+        })
+        return None
+    parent = parents[-1]
+    if set(parent.partitions or ()) == {pair}:
+        # A same-scope descendant cannot be represented in the checkpoint.
+        trace_event("recovery_decision", {
+            "run_id": run_id, "decision": "stop",
+            "justification": "recovery would repeat the child's whole assignment",
+        })
+        return None
+    used = {invocation.invocation_id for invocation in getattr(runner, "_depth_one_invocations", ())}
+    used.update(item.invocation.invocation_id for item in getattr(runner, "_recovery_traces", ()) if item.invocation)
+    prefix = parent.invocation_id.rsplit(".", 1)[0]
+    number = 1
+    while f"{prefix}.child-{number}" in used:
+        number += 1
+    invocation = Invocation(
+        parent.run_id, f"{prefix}.child-{number}", parent.invocation_id, parent.depth + 1,
+        plan.intent.question, slot.requirement.subject[:750], (pair,), (),
+    )
+    trace_event("recovery_decision", {
+        "invocation_id": invocation.invocation_id,
+        "parent_id": parent.invocation_id,
+        "document_id": pair.document_id,
+        "section_id": pair.section_id,
+        "slot_kind": slot.requirement.kind,
+        "periods": list(slot.requirement.periods),
+        "decision": "reanalyze_responsive_evidence",
+        "justification": justification,
+    })
+    replay = bool(getattr(runner, "_delivered_windows", {}).get(pair))
+    runner._replay_delivered = replay
+    try:
+        trace = runner._invoke(invocation, budget, [], budget.deadline)
+    except Exception as exc:
+        trace_event("recovery_usage", {
+            "invocation_id": invocation.invocation_id,
+            "error": type(exc).__name__,
+        })
+        return None
+    finally:
+        runner._replay_delivered = False
+    traces = getattr(runner, "_recovery_traces", None)
+    if traces is None:
+        runner._recovery_traces = traces = []
+    traces.append(trace)
+    usage = trace.shared_budget
+    trace_event("recovery_usage", {
+        "invocation_id": invocation.invocation_id,
+        "provider_attempts": None if usage is None else usage.provider_attempts,
+        "reported_tokens": None if usage is None else usage.reported_tokens,
+        "corpus_attempts": None if usage is None else usage.corpus_attempts,
+        "finding_submission_attempts": None if usage is None else usage.finding_submission_attempts,
+        "stop_reason": trace.stop_reason,
+        "finding_count": len(trace.findings),
+    })
+    return trace
 
 
 def synthesis_groups(ledger: ObligationLedger, plan, companies: tuple[str, ...]) -> list[tuple]:
@@ -489,8 +629,32 @@ def synthesize(runner, plan, run_id: str, ledger: ObligationLedger, budget: Shar
         if budget.active_allocation:
             budget.active_allocation.finalizing = True
         queue = deque((group, (), False, ()) for group in groups)
+        if _needs_cross_aggregation(plan, groups):
+            cross = tuple(slot for slot in ledger.information
+                          if not slot.dependency_of and slot.requirement.effective_scope in {"cross_source", "corpus"})
+            if cross:
+                queue.append((tuple(chain.from_iterable(groups)), (), False, cross))
         invalid_packet = False
-        while queue:
+        recovered = False
+        while True:
+          if not queue:
+            if recovered or stop in {"deadline", "provider_attempt_limit", "requirement_packet_limit"}:
+                break
+            recovery = _reinvestigate_slot(runner, plan, run_id, ledger, budget)
+            if recovery is not None:
+                steps.extend(recovery.steps)
+            if recovery is None or not recovery.findings:
+                break
+            recovered = True
+            open_slots = tuple(row.slot for row in ledger.information_progress()
+                               if row.gap and not row.slot.dependency_of)
+            if not open_slots or budget.limits.max_provider_attempts - budget.provider_attempts < 1:
+                break
+            focus_slot = open_slots[0]
+            group = tuple(item for item in ledger.obligations if set(item.locations) & set(focus_slot.locations))
+            queue.append((group or ledger.obligations, (), False, (focus_slot,)))
+            continue
+          while queue:
             group, feedback, already_valid, restrict = queue.popleft()
             remaining = budget.limits.max_provider_attempts - budget.provider_attempts
             if budget.active_allocation is not None:
@@ -583,6 +747,12 @@ def synthesize(runner, plan, run_id: str, ledger: ObligationLedger, budget: Shar
                              + observation_json(feedback))
             delivered = False
             protocol_issue = None
+            from evidenceroute.research.rlm.diagnostics import trace_event
+            trace_event("synthesis_packet", {
+                "invocation_id": invocation.invocation_id,
+                "companies": list(packet_companies),
+                "evidence_refs": list(refs),
+            })
             try:
                 budget.start_decision()
                 raw = request(model, question, [tool], content, deadline - began)
@@ -608,6 +778,19 @@ def synthesize(runner, plan, run_id: str, ledger: ObligationLedger, budget: Shar
                 break
             finally:
                 observe_attempt(step, model, runner.clock() - began)
+                attempt = step.model_attempts[-1] if step.model_attempts else None
+                trace_event("provider_result", {
+                    "invocation_id": invocation.invocation_id,
+                    "iteration": step.iteration,
+                    "provider_stop_reason": None if attempt is None else attempt.provider_stop_reason,
+                    "output_allowance": None if attempt is None else attempt.output_cap,
+                    "output_tokens": None if attempt is None else attempt.output_tokens,
+                    "input_tokens": None if attempt is None else attempt.input_tokens,
+                    "error": None if step.error is None else step.error.get("code"),
+                    "structured_output": "accepted" if delivered and step.error is None else (
+                        "truncated" if attempt is not None and attempt.error == "truncated_response" else "rejected"
+                    ),
+                })
                 offered = tuple(f.finding_id for f in refs.values())
                 packets.append(SynthesisPacket(offered, delivered and bool(offered), packet_companies))
                 if delivered:
@@ -626,7 +809,10 @@ def synthesize(runner, plan, run_id: str, ledger: ObligationLedger, budget: Shar
                     slot = aliases[draft.requirement]
                     bound = tuple(refs[alias].finding_id for alias in draft.refs)
                     direct = refs[draft.direct_history_ref].finding_id if draft.direct_history_ref else None
-                    reviewed = tuple(ledger.reviewed_spans.get(slot_id(slot), ())) if draft.status == "no_qualifying_evidence" else ()
+                    reviewed = tuple(ledger.reviewed_spans.get(slot_id(slot), ())) if (
+                        draft.status == "no_qualifying_evidence"
+                        or draft.status == "confirmed_novelty" and not direct
+                    ) else ()
                     relationship = CompanyRelationship(slot.company, slot_id(slot), draft.status,
                         draft.statement, draft.rationale, bound, direct, reviewed)
                     validate_company_relationship(relationship, slot,
@@ -658,7 +844,9 @@ def synthesize(runner, plan, run_id: str, ledger: ObligationLedger, budget: Shar
                         else:
                             if broad_review and isinstance(draft, dict) and draft.get("disposition") == "answered":
                                 draft = {**draft, "disposition": "partial"}
-                            result = _generic(draft, refs, required, scope, aliases=aliases)
+                            calculation_issues = []
+                            result = _generic(draft, refs, required, scope, aliases=aliases, issues=calculation_issues)
+                            rejected.extend(calculation_issues)
                             if result.disposition == "answered":
                                 has_assessment = any(item.entailment == "supports" for item in result.requirement_assessments)
                                 if (ledger.information and not has_assessment
@@ -686,6 +874,12 @@ def synthesize(runner, plan, run_id: str, ledger: ObligationLedger, budget: Shar
                     )
             issues.extend(rejected)
             step.finding_validation = tuple(rejected)
+            trace_event("validation_result", {
+                "invocation_id": invocation.invocation_id,
+                "iteration": step.iteration,
+                "rejections": [issue.code for issue in step.finding_validation],
+                "error": None if step.error is None else step.error.get("code"),
+            })
             remaining -= max(1, len(step.model_attempts))
             if rejected and not whole and not feedback and remaining > len(queue):
                 queue.appendleft((group, tuple(rejected[:4]), valid, restrict))
@@ -697,6 +891,12 @@ def synthesize(runner, plan, run_id: str, ledger: ObligationLedger, budget: Shar
             stop = "invalid_synthesis"
     ledger.selected = {binding.finding_id for conclusion in conclusions for binding in conclusion.bindings}
     ledger.selected.update(fid for comparison in comparisons for fid in comparison.finding_ids)
+    from evidenceroute.research.rlm.diagnostics import trace_event
+    trace_event("synthesis_result", {
+        "invocation_id": invocation.invocation_id,
+        "stop_reason": stop,
+        "conclusions": [{"disposition": item.disposition, "statement": item.statement} for item in conclusions],
+    })
     return (SynthesisRecord(tuple(sorted(ledger.synthesis_acknowledged)), tuple(sorted(ledger.selected)),
                             tuple(conclusions), tuple(comparisons), tuple(issues), stop, tuple(packets),
                             ledger.information_progress(conclusions) if ledger.information else None,

@@ -127,8 +127,10 @@ def _validate_budget(run: CheckpointRun) -> None:
                  "Checkpoint batch usage differs from run usage.")
     if run.synthesis_usage:
         _validate_usage(run.synthesis_usage)
-        _require(not (run.synthesis_usage.corpus_attempts or run.synthesis_usage.delegated_invocations
-                      or run.synthesis_usage.partition_assignments), "Synthesis recorded unauthorized corpus work.")
+        _require(run.synthesis_usage.corpus_attempts <= 2
+                 and not run.synthesis_usage.delegated_invocations
+                 and not run.synthesis_usage.partition_assignments,
+                 "Synthesis recorded unauthorized corpus work.")
     limits = run.limits
     _require(run.usage.provider_attempts <= limits.max_provider_attempts
              and run.usage.corpus_attempts <= limits.max_corpus_attempts

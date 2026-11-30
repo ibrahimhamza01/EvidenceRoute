@@ -335,6 +335,11 @@ def publish_coordinated(record, findings: Iterable[Finding], plan: ResearchPlan,
                 assessment.entailment == "supports" for assessment in finding.requirement_assessments
             ):
                 continue
+            if record.information_version >= 5:
+                open_slots = [row.slot for row in record.information or ()
+                              if row.gap and row.slot.company == source.ticker]
+                if open_slots and not any(slot.support(finding) for slot in open_slots):
+                    continue
             sources = tuple(part.source for part in finding.evidence)
             caveat = " ".join(note for note in (finding.uncertainty, finding.conflict) if note)
             public.append(_annotated(f"{source.ticker} FY{source.fiscal_year} observation. {finding.claim} {caveat}", sources))

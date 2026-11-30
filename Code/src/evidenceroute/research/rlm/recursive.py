@@ -337,6 +337,7 @@ class RecursiveSession:
         self.direct_ids: set[str] = set()
         self.direct_spans: dict[str, set[str]] = {}
         self.attempted_spans: set[tuple[str, str]] = set()
+        self.recovery_page_cursors: dict = {}
         self.investigated_locations: set[SectionTarget] = set()
         self.delivered_search_pages: set[tuple] = set()
         self.delivered_candidate_pages: set[tuple[str, str, int, int]] = set()
@@ -704,7 +705,7 @@ class RecursiveSession:
                 prioritized.update(locations)
                 read = information_read(self.runner.corpus, missing, locations, candidates, seen,
                                         delivered_text=set(self.delivered_span_text), attempted=self.attempted_spans,
-                                        prioritize_requirements=True)
+                                        prioritize_requirements=True, page_cursors=self.recovery_page_cursors)
                 if read is None and locations == alternatives:
                     alternative_sources = tuple(
                         (operand, eligible) for operand, pairs in sources
@@ -1055,6 +1056,11 @@ class RecursiveSession:
                 receipts.append({"index": index, "status": "accepted" if staged else "duplicate", "ref": ref})
                 continue
             issues.append(issue)
+            from evidenceroute.research.rlm.diagnostics import trace_event
+            trace_event("rejected_claim", {
+                "path": issue.path, "code": issue.code,
+                "claim": draft.claim if isinstance(raw, dict) and "draft" in locals() else raw.get("claim") if isinstance(raw, dict) else None,
+            })
             receipt = {"index": index, "status": "rejected", "code": issue.code, "path": issue.path}
             if issue.code == "cross_year_claim":
                 receipt["repair"] = "Describe only what the cited filing reports. Compare years in synthesis."

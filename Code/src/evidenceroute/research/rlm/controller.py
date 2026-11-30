@@ -234,7 +234,7 @@ class RootLimits(StrictInput):
 
 
 StopReason = Literal["finished", "iteration_limit", "tool_call_limit", "deadline", "model_error",
-                     "budget_exhausted", "batch_observation_limit"]
+                     "budget_exhausted", "batch_observation_limit", "truncated_response"]
 
 
 @dataclass(frozen=True)

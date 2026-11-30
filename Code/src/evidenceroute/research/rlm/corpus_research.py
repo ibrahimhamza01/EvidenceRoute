@@ -25,7 +25,7 @@ from evidenceroute.research.rlm.findings import Finding, FindingEvidence
 from evidenceroute.research.rlm.planned_research import (
     GroupOutcome, admit_company_groups, execute_research_plan, summarize_plan,
 )
-from evidenceroute.research.rlm.planning import CompanyPartition, ResearchPlan
+from evidenceroute.research.rlm.planning import CompanyPartition, ResearchPlan, normalize_plan
 from evidenceroute.research.rlm.synthesis import AnswerDisposition
 from evidenceroute.research.rlm.publication import (
     PublicationState, PublishedConclusion, publish_coordinated, publish_research_findings, research_response,
@@ -192,6 +192,36 @@ def _schedule(
         batches.append(tuple(admitted))
         selected = {group.ticker for group in admitted}
         remaining = replace(remaining, groups=tuple(group for group in remaining.groups if group.ticker not in selected))
+
+
+def _align_recovered_groups(groups, coverage, plan, batches):
+    """Match assignment records to coverage after a root recovery child is added."""
+    aligned = []
+    by_batch = {batch.number: batch for batch in batches}
+    targets = {row.pair: row for row in coverage.targets}
+    for group in groups:
+        outcome = group.outcome
+        batch = by_batch.get(group.batch_number)
+        if outcome is None or batch is None:
+            aligned.append(group)
+            continue
+        requested = next((set(item.targets) for item in plan.groups if item.ticker == group.ticker), set())
+        scope = requested.intersection(batch.partitions) if batch.partitions is not None else requested
+        rows = [targets[pair] for pair in scope if pair in targets and pair not in coverage.optional_targets]
+        failed = tuple(sorted({entry for row in rows for entry in row.failed_invocation_ids}))
+        if rows and all(row.status == "complete" for row in rows):
+            status = "complete"
+        elif any(row.status != "none" for row in rows):
+            status = "partial"
+        else:
+            status = "none"
+        if outcome.failed_invocation_ids == failed and outcome.access_status == status:
+            aligned.append(group)
+            continue
+        aligned.append(replace(group, outcome=replace(
+            outcome, failed_invocation_ids=failed, access_status=status,
+        )))
+    return tuple(aligned)
 
 
 def _walk(trace: ExecutionTrace) -> Iterator[ExecutionTrace]:
@@ -365,6 +395,7 @@ def execute_corpus_research(
     if discovery is not None and scan_terms is not None:
         raise ValueError("Choose either normalized discovery or the literal-term baseline.")
     coordinated = not runner.legacy_planned_execution
+    plan = normalize_plan(plan)
     if coordinated and discovery is None and scan_terms is None:
         phrases = tuple(dict.fromkeys(word[:200] for word in tokenize(plan.intent.topic)))[:12]
         if phrases:
@@ -404,6 +435,7 @@ def execute_corpus_research(
             max_pages=(semantic_limit if runner.corpus.retrieval_mode == "hybrid" else scan_pages) // 4,
             deadline=scan_deadline, clock=clock, fits=fits,
         )
+        plan = normalize_plan(plan)
     work_plan = plan
     if _target_companies is not None:
         selected_companies = set(_target_companies)
@@ -512,6 +544,10 @@ def execute_corpus_research(
         pending.update(blocked)
         scheduled = {group.ticker: number for number, groups in enumerate(schedule, 1) for group in groups}
 
+    # Shallow batch copies must share these so root recovery can see what collection delivered.
+    runner._delivered_windows = getattr(runner, "_delivered_windows", {})
+    runner._depth_one_invocations = getattr(runner, "_depth_one_invocations", [])
+    runner._recovery_traces = getattr(runner, "_recovery_traces", [])
     batches = []
     traces = []
     results = []
@@ -632,19 +668,38 @@ def execute_corpus_research(
         token_room = min(runner.shared_limits.max_reported_tokens,
                          limits.max_reported_tokens - used["reported_tokens"])
         outstanding = len(synthesis_groups(ledger, plan, work_plan.requested_companies))
-        final_slots = min(max(synthesis_slots, outstanding), limits.max_provider_attempts - used["provider_attempts"])
+        room = limits.max_provider_attempts - used["provider_attempts"]
+        final_slots = min(max(synthesis_slots, outstanding), room)
+        recovery_slots = 0
+        if ledger.information:
+            from evidenceroute.research.rlm.coordination import _needs_cross_aggregation
+
+            gaps = [row for row in ledger.information_progress()
+                    if row.gap in {"no_responsive_evidence", "not_acknowledged", "not_retrieved"}
+                    and not row.slot.dependency_of]
+            remaining_corpus = max(0, limits.max_corpus_attempts - used["corpus_attempts"])
+            recovery_slots = min(2, remaining_corpus) if gaps else 0
+            groups_now = synthesis_groups(ledger, plan, work_plan.requested_companies)
+            if _needs_cross_aggregation(plan, groups_now) and room > final_slots:
+                final_slots += 1
+            if recovery_slots and room > final_slots:
+                final_slots += 1
         relationship_only = plan.intent.objective == "year_over_year" and planned_packets == 0
         if (relationship_only or token_room > 0 and final_slots) and clock() < deadline and (batches or ledger.prior_ids):
             final_limits = runner.shared_limits.model_copy(update={
                 "max_provider_attempts": final_slots, "max_reported_tokens": max(1, token_room),
-                "max_corpus_attempts": 0, "max_delegations": 0, "max_partitions": 0,
+                "max_corpus_attempts": recovery_slots, "max_delegations": 0, "max_partitions": 0,
             })
             final_budget = SharedBudget(final_limits, clock, finalization=runner.finalization, deadline=deadline,
                                         synthesis=True)
-            synthesis, synthesis_usage, synthesis_steps = synthesize(
-                runner, plan, run_id, ledger, final_budget, comparative=comparative, guidance=root_guidance,
-                companies=work_plan.requested_companies,
-            )
+            runner._targeted_recovery = recovery_slots > 0
+            try:
+                synthesis, synthesis_usage, synthesis_steps = synthesize(
+                    runner, plan, run_id, ledger, final_budget, comparative=comparative, guidance=root_guidance,
+                    companies=work_plan.requested_companies,
+                )
+            finally:
+                runner._targeted_recovery = False
             for counter in used:
                 used[counter] += getattr(synthesis_usage, counter)
         else:
@@ -652,10 +707,15 @@ def execute_corpus_research(
                                         information=ledger.information_progress() if ledger.information else None,
                                         assessed_information=bool(ledger.information), information_version=INFORMATION_VERSION,
                                         relationships=tuple(ledger.relationships.values()))
+    recovery_traces = tuple(getattr(runner, "_recovery_traces", ()))
+    recovery_ids = {item.invocation.invocation_id for item in recovery_traces if item.invocation is not None}
+    traces.extend(recovery_traces)
     groups = tuple(CorpusGroupOutcome(ticker, scheduled.get(ticker), outcomes.get(ticker),
                                      pending.get(ticker, stop if scheduled.get(ticker, 0) > len(batches) else None))
                    for ticker in plan.requested_companies)
     coverage = aggregate_research_trees(runner.corpus, plan, traces)
+    if recovery_traces:
+        groups = _align_recovered_groups(groups, coverage, plan, batches)
     root_findings = tuple(finding for trace in traces for finding in trace.findings)
     selected = tuple(finding for trace in traces if trace.stop_reason == "finished"
                      for finding in trace.selected_inherited_findings)
@@ -704,7 +764,7 @@ def execute_corpus_research(
                 for attempt in step.model_attempts:
                     if attempt.error:
                         errors.append((invocation_id, attempt.error))
-                    if attempt.estimated_tokens is not None:
+                    if attempt.estimated_tokens is not None and invocation_id not in recovery_ids:
                         estimates.append(attempt.estimated_tokens)
     usage = CorpusUsage(**used, attempts_with_missing_usage=sum(b.usage.attempts_with_missing_usage for b in batches)
                         + (synthesis_usage.attempts_with_missing_usage if synthesis_usage else 0),
@@ -716,7 +776,8 @@ def execute_corpus_research(
                             (scan.new_chunks_scanned if scan.new_chunks_scanned is not None
                              else sum(row.scanned_chunks for row in scan.sections)) if scan and not reused_scan else 0
                         ),
-                        finding_submission_attempts=sum(b.usage.finding_submission_attempts for b in batches),
+                        finding_submission_attempts=sum(b.usage.finding_submission_attempts for b in batches)
+                        + (synthesis_usage.finding_submission_attempts if synthesis_usage else 0),
                         accepted_submissions=accepted_submissions, rejected_submission_records=rejected_submissions,
                         semantic_discovery_queries=probe_semantic + (scan.semantic_queries if scan and not reused_scan else 0),
                         unused_capture_reservations=unused_reservations, elapsed_seconds=clock() - started)
@@ -756,6 +817,14 @@ def execute_corpus_research(
         )
         answer = publication.answer
         answer_citations = publication.answer_citations
+        from evidenceroute.research.rlm.diagnostics import trace_event
+        trace_event("publication", {
+            "question": plan.intent.question,
+            "disposition": publication.answer_disposition,
+            "answer": answer,
+            "citations": [ref.chunk_id for ref in answer_citations],
+            "gaps": [row.gap for row in (synthesis.information or ())],
+        })
         publication_state = publication.publication_state
         disposition = publication.answer_disposition
         incomplete |= not comparative and disposition != "answered"

@@ -519,13 +519,26 @@ def validate_company_relationship(record: CompanyRelationship, slot, findings: M
         earlier = [pair for pair in slot.locations if corpus.get_filing(pair.document_id).fiscal_year != max(scope_years)]
         if direct:
             finding = findings[direct]
-            if (finding.evidence[0].source.fiscal_year != max(scope_years)
-                    or not any(
-                        text_has_period(str(min(scope_years)), evidence.quote)
-                        or re.search(r"\b(?:first-ever|for the first time ever)\b", evidence.quote, re.I)
-                        for evidence in finding.evidence
-                    )):
+            history = " ".join(evidence.quote for evidence in finding.evidence)
+            from evidenceroute.research.rlm.obligations import _words
+
+            criterion = {word for word in _words(slot.requirement.subject) if len(word) >= 4}
+            same_criterion = not criterion or bool(criterion & _words(history))
+            states_history = any(
+                text_has_period(str(min(scope_years)), evidence.quote)
+                or re.search(r"\b(?:first-ever|for the first time ever|first introduced|did not appear|was not present)\b",
+                             evidence.quote, re.I)
+                for evidence in finding.evidence
+            )
+            if (finding.evidence[0].source.fiscal_year != max(scope_years) or not states_history or not same_criterion):
                 raise ValueError("history_reference_missing_earlier_period")
+            earlier_findings = [
+                item for item in findings.values()
+                if item.evidence and item.evidence[0].source.fiscal_year != max(scope_years)
+            ]
+            if any(criterion and criterion & _words(" ".join(part.quote for part in item.evidence))
+                   for item in earlier_findings):
+                raise ValueError("earlier_criterion_already_observed")
         elif not complete_review(corpus, earlier, record.reviewed):
             raise ValueError("incomplete_earlier_semantic_review")
     elif record.status == "no_qualifying_evidence":

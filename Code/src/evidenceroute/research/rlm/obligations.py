@@ -22,7 +22,7 @@ from evidenceroute.research.rlm.tools import EvidenceRef
 from evidenceroute.retrieval.tokenization import tokenize
 
 
-INFORMATION_VERSION = 4
+INFORMATION_VERSION = 5
 
 _CHANGE = re.compile(r"\b(?:increas\w*|decreas\w*|rose|ris(?:e|ing)|fell|fall\w*|declin\w*|"
                      r"grew|grow\w*|drop\w*|down|up|flat|unchanged|compar\w*|versus|vs)\b"
@@ -310,6 +310,8 @@ class InformationSlot:
     dependency_of: str | None = None
     dependencies: tuple[str, ...] = ()
     check_measurement_scope: bool = False
+    check_argument_role: bool = False
+    accept_reported_change: bool = False
 
     def packet_requirement(self) -> dict:
         row = self.requirement.model_dump(exclude_defaults=True, exclude={"per_source"})
@@ -428,6 +430,15 @@ class InformationSlot:
                     for finding in findings for text in self.passages(finding)]
         if item.effective_scope == "corpus":
             return False
+        if self.check_argument_role and item.kind == "explanation":
+            # A supports label and a shared topic are not an explanation. The claim and the
+            # cited text must state the requested causal relationship, including an antecedent
+            # when the reason sentence is anaphoric.
+            combined = " ".join(text for text, _ in passages)
+            if not self.responsive_clauses(combined):
+                return False
+            if answer is not None and not self.responsive_clauses(answer):
+                return False
         if self.dependencies and len({(f.evidence[0].source.document_id, f.evidence[0].source.section_id)
                                       for f in findings}) < 2:
             # A source reporting both periods directly can establish a cross-period result.
@@ -436,7 +447,11 @@ class InformationSlot:
                 return False
         if not all(any(
             _period_in(period, text, reporting_only=item.kind == "value")
-            or ((item.kind == "change" or not _EXPLICIT_YEAR.search(text)) and _filing_reports(period, year))
+            or (
+                (item.kind == "change" or not _EXPLICIT_YEAR.search(text)
+                 or item.kind == "explanation" and self.check_argument_role)
+                and _filing_reports(period, year)
+            )
             for text, year in passages
         ) for period in item.periods):
             return False
@@ -740,6 +755,25 @@ def compile_information(plan: ResearchPlan, obligations: tuple[Obligation, ...],
         return _compile_legacy_information(plan, obligations, legacy=legacy)
     intent = plan.intent
     requirements = list(dict.fromkeys(intent.information_requirements))
+    if version >= 5:
+        from evidenceroute.research.rlm.planning import normalize_information_requirements
+
+        requirements = list(normalize_information_requirements(
+            intent.question, requirements, fiscal_years=intent.fiscal_years, section_ids=intent.section_ids,
+            sections_explicit="section_ids" not in intent.inferred_fields,
+            years_explicit="fiscal_years" not in intent.inferred_fields,
+        ))
+        expanded = []
+        for item in requirements:
+            if (item.instantiation == "each_source" and item.effective_scope == "source_local"
+                    and len(item.periods) > 1):
+                expanded.extend(
+                    item.model_copy(update={"periods": (period,), "instantiation": "once"})
+                    for period in item.periods
+                )
+            else:
+                expanded.append(item)
+        requirements = expanded
     if intent.objective == "review" and all(item.scope is None for item in requirements):
         requirements = list(dict.fromkeys(slot.requirement for slot in _compile_legacy_information(plan, obligations)))
     elif not requirements and intent.objective == "year_over_year":
@@ -762,8 +796,11 @@ def compile_information(plan: ResearchPlan, obligations: tuple[Obligation, ...],
             )) or local_sources
             for source in local:
                 locations = tuple(pair for pair in source.locations if item.section_id in (None, pair.section_id))
-                slot = InformationSlot(item, locations, source.operand,
-                                       check_measurement_scope=version >= 4 and item.kind == "value")
+                slot = InformationSlot(
+                    item, locations, source.operand,
+                    check_measurement_scope=version >= 4 and item.kind == "value",
+                    check_argument_role=version >= 5 and item.kind == "explanation",
+                )
                 slots[slot_id(slot)] = slot
             if local:
                 continue
@@ -774,8 +811,12 @@ def compile_information(plan: ResearchPlan, obligations: tuple[Obligation, ...],
             members = tuple(source for source in sources if company is None or source.operand.ticker == company)
             locations = tuple(dict.fromkeys(pair for source in members for pair in source.locations
                                             if item.section_id in (None, pair.section_id)))
-            parent = InformationSlot(item, locations, company=company,
-                                     check_measurement_scope=version >= 4 and item.effective_scope == "derived")
+            parent = InformationSlot(
+                item, locations, company=company,
+                check_measurement_scope=version >= 4 and item.effective_scope == "derived",
+                accept_reported_change=version >= 5 and item.kind == "change" and item.effective_scope == "derived",
+                check_argument_role=version >= 5 and item.kind == "explanation",
+            )
             ident = slot_id(parent)
             dependencies = []
             if item.effective_scope in {"cross_source", "derived"}:
@@ -952,14 +993,26 @@ class ObligationLedger:
             )
             offered = tuple(fid for fid in validated if fid in self.synthesis_acknowledged)
             selected = tuple(fid for fid in offered if fid in self.selected)
+            def change_established(conclusion) -> bool:
+                if slot.requirement.effective_scope != "derived":
+                    return True
+                calculated = conclusion.difference is not None and any(
+                    assessment.requirement_id == slot_id(slot) and set(assessment.finding_ids) == {
+                        conclusion.difference.left.finding_id, conclusion.difference.right.finding_id,
+                    } for assessment in conclusion.requirement_assessments
+                )
+                if calculated:
+                    return True
+                if not slot.accept_reported_change or slot.requirement.kind != "change":
+                    return False
+                if not _CHANGE.search(conclusion.statement or ""):
+                    return False
+                bound = tuple(self.findings[binding.finding_id] for binding in conclusion.bindings
+                              if binding.finding_id in self.findings)
+                return bool(bound) and slot.grounded_binding(bound, conclusion.statement)
+
             answered = not (slot.company and not slot.dependency_of) and any(
-                (slot.requirement.effective_scope != "derived" or (
-                    conclusion.difference is not None and any(
-                        assessment.requirement_id == slot_id(slot) and set(assessment.finding_ids) == {
-                            conclusion.difference.left.finding_id, conclusion.difference.right.finding_id,
-                        } for assessment in conclusion.requirement_assessments
-                    )
-                ))
+                change_established(conclusion)
                 and slot.covered(tuple(self.findings[binding.finding_id] for binding in conclusion.bindings),
                                  conclusion.statement, conclusion.requirement_assessments)
                 for conclusion in conclusions if conclusion.disposition != "insufficient_evidence"

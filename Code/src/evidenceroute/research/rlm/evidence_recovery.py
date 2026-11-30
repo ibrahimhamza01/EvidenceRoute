@@ -88,6 +88,7 @@ def information_read(
     candidates: dict[SectionTarget, tuple[Candidate, ...]], seen: dict[str, set[str]],
     *, delivered_text: set[tuple[str, str, str]] | None = None,
     attempted: set[tuple[str, str]] | None = None, prioritize_requirements: bool = False,
+    page_cursors: dict | None = None,
 ) -> RecoveryRead | None:
     """Rank exact excerpts per requirement, keeping adjacent spans for antecedents and units."""
     best = None
@@ -143,30 +144,46 @@ def information_read(
                     if best is None or priority > best[0]:
                         best = priority, RecoveryRead(pair, "missing_information", chunk.chunk_id, locators)
         if best is None:
-            unread = _unread_requirement_read(corpus, pair, requirements, seen, attempted)
+            unread = _unread_requirement_read(corpus, pair, requirements, seen, attempted, page_cursors)
             if unread is not None:
                 best = (1,), unread
     return best[1] if best else None
 
 
-def _unread_requirement_read(corpus, pair, slots, seen, attempted):
-    """When ranked candidates miss a requirement, score unread chunks in that section."""
+def _unread_requirement_read(corpus, pair, slots, seen, attempted, page_cursors=None):
+    """Score unread passage windows, continuing at the next page when the cursor says so."""
     from evidenceroute.research.rlm.environment import MAX_CHUNK_ROWS
     from evidenceroute.research.rlm.spans import passage_spans
 
-    page = corpus.read_chunks(pair.document_id, pair.section_id, offset=0, limit=MAX_CHUNK_ROWS)
+    if page_cursors is not None and page_cursors.get(pair, 0) < 0:
+        return None
+    offset = 0 if page_cursors is None else page_cursors.get(pair, 0)
+    page = corpus.read_chunks(pair.document_id, pair.section_id, offset=offset, limit=MAX_CHUNK_ROWS)
     best = None
     for chunk in page.items:
-        if chunk.chunk_id in seen or any(chunk_id == chunk.chunk_id for chunk_id, _ in attempted):
+        bounds = list(passage_spans(chunk.text).items())
+        if not bounds:
             continue
-        spans = list(passage_spans(chunk.text))
-        if not spans:
-            continue
-        rank = max(slot.rank(chunk.text, chunk.fiscal_year) for slot in slots)
-        if rank <= (0, 0, 0, 0):
-            continue
-        if best is None or rank > best[0]:
-            best = rank, RecoveryRead(pair, "missing_information", chunk.chunk_id, (spans[0],))
+        known = set(seen.get(chunk.chunk_id, ()))
+        known.update(span for chunk_id, span in attempted if chunk_id == chunk.chunk_id)
+        for index, (span, (start, end)) in enumerate(bounds):
+            if span in known:
+                continue
+            text = chunk.text[start:end]
+            window = [span]
+            scored = text
+            if index:
+                previous, (previous_start, _) = bounds[index - 1]
+                if previous not in known:
+                    window.insert(0, previous)
+                    scored = chunk.text[previous_start:end]
+            rank = max(slot.rank(scored, chunk.fiscal_year) for slot in slots)
+            if rank[0] <= 0:
+                continue
+            if best is None or rank > best[0]:
+                best = rank, RecoveryRead(pair, "missing_information", chunk.chunk_id, tuple(window))
+    if page_cursors is not None and best is None:
+        page_cursors[pair] = page.next_offset if page.next_offset is not None else -1
     return best[1] if best else None
 
 

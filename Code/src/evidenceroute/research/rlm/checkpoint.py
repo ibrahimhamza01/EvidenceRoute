@@ -391,7 +391,18 @@ def create_checkpoint(
         if discovery is not None and (result.comparative_capture or result.synthesis is not None) else None,
         retrieval=_retrieval_checkpoint(corpus),
     )
-    validate_checkpoint(checkpoint, corpus)
+    from evidenceroute.research.rlm.diagnostics import trace_event
+
+    try:
+        validate_checkpoint(checkpoint, corpus)
+    except CheckpointError as exc:
+        trace_event("checkpoint", {"valid": False, "error": str(exc)})
+        raise
+    trace_event("checkpoint", {
+        "valid": True,
+        "runs": len(checkpoint.runs),
+        "execution_status": checkpoint.execution_status,
+    })
     return checkpoint
 
 

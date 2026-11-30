@@ -514,7 +514,43 @@ def _attach_semantic_candidates(
     limit = min(MAX_CHUNK_ROWS, spec.max_candidates_per_section if spec is not None else 8)
     embedder = passage_embedder(corpus)
     stop = None
-    schedule = ((query, section) for query in queries for section in active if query not in section.searched_queries)
+    from evidenceroute.research.rlm.diagnostics import trace_event
+    from evidenceroute.research.rlm.obligations import _filing_reports
+
+    def applies(query: str, section: _SectionScan) -> bool:
+        indexes = [index for index in requirements.get(query, ()) if index is not None]
+        if not indexes:
+            return True
+        year = section.metadata.fiscal_year
+        for index in indexes:
+            item = plan.intent.information_requirements[index - 1]
+            if item.section_id not in (None, section.pair.section_id):
+                return False
+            if item.effective_scope == "source_local" and item.periods and not any(
+                _filing_reports(period, year) for period in item.periods
+            ):
+                return False
+        return True
+
+    buckets = []
+    for query in queries:
+        eligible = [section for section in active if query not in section.searched_queries and applies(query, section)]
+        if eligible:
+            buckets.append([query, eligible])
+    schedule = []
+    while any(eligible for _, eligible in buckets):
+        for bucket in buckets:
+            query, eligible = bucket
+            if eligible:
+                schedule.append((query, eligible.pop(0)))
+    trace_event("retrieval_schedule", {
+        "queries": [
+            {"query": query, "requirements": list(requirements.get(query, ())),
+             "sections": [section.pair.document_id for _, section in schedule if _ == query][:12]}
+            for query in queries
+        ],
+    })
+    schedule = iter(schedule)
     for query, section in schedule:
         if clock() >= deadline:
             return queries_used, "deadline"

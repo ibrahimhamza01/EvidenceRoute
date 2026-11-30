@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import re
 from collections import defaultdict
-from collections.abc import Callable, Iterator, Mapping
-from dataclasses import dataclass
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, replace
 from typing import Annotated, Literal, Protocol, TypeVar
 
 from pydantic import (
@@ -44,7 +45,11 @@ class InformationRequirement(BaseModel):
     relation: Literal["comparison", "novelty"] | None = Field(
         default=None, description="For a cross-source or corpus requirement, identify the requested relationship when applicable.",
     )
-    per_source: StrictBool = Field(default=False, description="Legacy input. Prefer explicit scope.")
+    instantiation: Literal["once", "each_source", "each_company", "each_section"] | None = Field(
+        default=None,
+        description="How many independent answers are requested. Periods restrict the reporting period and do not by themselves select filings.",
+    )
+    per_source: StrictBool = Field(default=False, description="Legacy input. Prefer instantiation.")
 
     @property
     def effective_scope(self) -> str:
@@ -60,13 +65,162 @@ class InformationRequirement(BaseModel):
     def check_structure(self) -> InformationRequirement:
         if len({period.casefold() for period in self.periods}) != len(self.periods):
             raise ValueError("Use distinct requirement periods.")
-        if self.scope == "source_local" and (self.kind == "difference" or len(self.periods) > 1):
-            raise ValueError("Use cross_source or derived scope for a multi-period or calculated requirement.")
+        each_filing = self.instantiation == "each_source" or self.per_source
+        if self.scope == "source_local" and self.kind == "difference":
+            raise ValueError("Use derived scope for a calculated requirement.")
+        if self.scope == "source_local" and len(self.periods) > 1 and not each_filing:
+            raise ValueError(
+                "Instantiate a source-local requirement for each filing, or restrict it to one reporting period."
+            )
         if self.scope == "derived" and self.kind not in {"change", "difference"}:
             raise ValueError("Derived requirements must request a numeric change or difference.")
         if self.relation and self.effective_scope not in {"cross_source", "corpus"}:
             raise ValueError("Comparison and novelty relationships require cross-source or corpus scope.")
         return self
+
+
+_CHANGE_BETWEEN = re.compile(
+    r"\b(?:from|between)\s+((?:FY\s*)?(?:19|20)\d{2})\s+(?:to|and)\s+((?:FY\s*)?(?:19|20)\d{2})\b",
+    re.I,
+)
+_EACH_FILING = re.compile(
+    r"\b(?:each|every|both)\s+(?:of\s+(?:the\s+)?)?(?:annual\s+)?(?:reports?|filings?|10-ks?|forms?\s+10-ks?)\b"
+    r"|\bin\s+each\s+annual\b",
+    re.I,
+)
+_EACH_COMPANY = re.compile(
+    r"\b(?:each|every)\s+(?:named\s+|requested\s+)?(?:compan(?:y|ies)|issuers?|firms?)\b", re.I,
+)
+_EACH_SECTION = re.compile(
+    r"\b(?:in|from|for)\s+each\s+(?:of\s+)?(?:the\s+)?(?:named\s+)?(?:sections?|items?)\b|\beach\s+of\s+items?\b",
+    re.I,
+)
+_REASON = re.compile(r"\b(?:what\s+reasons?|why|reasons?\s+did|explain(?:ed|s)?|explanation)\b", re.I)
+_ONE_REPORT = re.compile(
+    r"\b(?:in|from)\s+(?:its|their|the)\s+((?:19|20)\d{2})\s+(?:annual\s+report|filing|10-k|form\s+10-k)\b",
+    re.I,
+)
+_YEAR = re.compile(r"(?<!\d)((?:19|20)\d{2})(?!\d)")
+
+
+def _requirement_models(requirements: Sequence[InformationRequirement | Mapping]) -> tuple[InformationRequirement, ...]:
+    models = []
+    for item in requirements:
+        models.append(item if isinstance(item, InformationRequirement) else InformationRequirement.model_validate(item))
+    return tuple(dict.fromkeys(models))
+
+
+def _year_text(value: str) -> str:
+    return re.sub(r"(?i)^fy\s*", "", value.strip())
+
+
+def normalize_information_requirements(
+    question: str, requirements: Sequence[InformationRequirement | Mapping], *,
+    fiscal_years: Sequence[int], section_ids: Sequence[str] = (), sections_explicit: bool = False,
+    years_explicit: bool = True,
+) -> tuple[InformationRequirement, ...]:
+    """Restore explicit requested parts the interpreter omitted.
+
+    Source multiplicity and reporting period stay separate. A fact requested from
+    each filing becomes one source-local requirement per filing year. A fact
+    restricted to one named report is not copied onto other years.
+    """
+    items = list(_requirement_models(requirements))
+    if not items or all(item.scope is None for item in items):
+        return tuple(items)
+    filing_years = tuple(dict.fromkeys(int(year) for year in fiscal_years))
+    named_years = tuple(dict.fromkeys(_year_text(year) for year in _YEAR.findall(question)))
+    change_span = _CHANGE_BETWEEN.search(question)
+    if change_span:
+        span = (_year_text(change_span.group(1)), _year_text(change_span.group(2)))
+        for index, item in enumerate(items):
+            if item.kind != "change":
+                continue
+            if set(span) <= set(item.periods):
+                continue
+            if item.periods and not set(item.periods) <= set(span):
+                continue
+            items[index] = item.model_copy(update={"periods": span})
+            break
+    clauses = re.split(r"\s*,?\s+and\s+(?=(?:what|why|how|whether)\b)", question.strip(), flags=re.I)
+    explanation_subject = next((item.subject for item in items if item.kind == "explanation"), None)
+    if explanation_subject is None:
+        change = next((item for item in items if item.kind == "change"), None)
+        explanation_subject = (f"{change.subject} change" if change else "stated reason")[:100]
+    for clause in filter(None, clauses):
+        if not _REASON.search(clause):
+            continue
+        single = _ONE_REPORT.search(clause)
+        each_filing = bool(_EACH_FILING.search(clause))
+        if single and not each_filing:
+            year = single.group(1)
+            if not any(item.kind == "explanation" and year in item.periods for item in items):
+                items.append(InformationRequirement(
+                    kind="explanation", subject=explanation_subject, periods=(year,), scope="source_local",
+                    instantiation="once",
+                ))
+            continue
+        if not each_filing or not years_explicit:
+            continue
+        requested = tuple(year for year in named_years if int(year) in filing_years) or tuple(map(str, filing_years))
+        for year in requested:
+            if any(item.kind == "explanation" and (not item.periods or year in item.periods)
+                   and item.instantiation == "each_source" for item in items):
+                continue
+            if any(item.kind == "explanation" and item.periods == (year,) for item in items):
+                continue
+            items.append(InformationRequirement(
+                kind="explanation", subject=explanation_subject, periods=(year,), scope="source_local",
+                instantiation="once",
+            ))
+    if _EACH_COMPANY.search(question):
+        items = [
+            item.model_copy(update={"instantiation": "each_company"})
+            if item.scope == "source_local" and item.instantiation is None and item.kind != "explanation"
+            else item
+            for item in items
+        ]
+    if sections_explicit and _EACH_SECTION.search(question) and len(section_ids) > 1:
+        expanded = []
+        for item in items:
+            if item.scope == "source_local" and item.section_id is None and item.instantiation != "each_section":
+                expanded.extend(
+                    item.model_copy(update={"section_id": section, "instantiation": "each_section"})
+                    for section in section_ids
+                )
+            else:
+                expanded.append(item)
+        items = expanded
+    # Keep every restored part that fits. A duplicate model requirement yields before a recovered one.
+    distinct = list(dict.fromkeys(items))
+    if len(distinct) > 8:
+        recovered = [item for item in distinct if item not in _requirement_models(requirements)]
+        kept = [item for item in distinct if item not in recovered]
+        for item in recovered:
+            if len(kept) >= 8:
+                break
+            kept.append(item)
+        distinct = kept
+    return tuple(distinct[:8])
+
+
+def normalize_plan(plan: ResearchPlan) -> ResearchPlan:
+    """Apply requirement normalization before discovery and investigation."""
+    updated = normalize_information_requirements(
+        plan.intent.question, plan.intent.information_requirements,
+        fiscal_years=plan.intent.fiscal_years, section_ids=plan.intent.section_ids,
+        sections_explicit="section_ids" not in plan.intent.inferred_fields,
+        years_explicit="fiscal_years" not in plan.intent.inferred_fields,
+    )
+    if updated == plan.intent.information_requirements:
+        return plan
+    from evidenceroute.research.rlm.diagnostics import trace_event
+
+    trace_event("normalized_requirements", {
+        "question": plan.intent.question,
+        "requirements": [item.model_dump() for item in updated],
+    })
+    return replace(plan, intent=plan.intent.model_copy(update={"information_requirements": updated}))
 
 
 class IntentRequirements(BaseModel):
