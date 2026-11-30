@@ -346,13 +346,13 @@ def test_hierarchical_aggregation_does_not_resend_raw_passages():
         chunks.append(_chunk(filing, text, f"c{index}"))
     script = [
         _plan(query="support"),
-        _analysis([_finding("ORIGINAL_1", "E1"), _finding("ORIGINAL_2", "E2")]),
+        _analysis([_finding("ORIGINAL_1", "E1", "E2"), _finding("ORIGINAL_2", "E2")]),
         _analysis([_finding("ORIGINAL_3", "E1"), _finding("ORIGINAL_4", "E2")]),
         {"findings": [
             _finding("CONSOLIDATED_ONE", "chunk:E1", "[chunk:E1]", "E1"),
             _finding("CONSOLIDATED_TWO", "[chunk:E3]"),
         ]},
-        "## Synthesis\n\nConsolidated result. [chunk:E1] [chunk:E2]\n\n"
+        "## Synthesis\n\nConsolidated result. [E1, E2]\n\n"
         '{"answer":"The uncited answer should not be selected.","findings":[]}',
     ]
     result, transport = _run(
@@ -368,7 +368,7 @@ def test_hierarchical_aggregation_does_not_resend_raw_passages():
     assert all(marker not in text for text in users if "Stage:" in text)
     batches = [text for text in users if "Stage: intermediate" in text]
     assert len(batches) == 1
-    assert "ORIGINAL_1" in batches[0] and "ORIGINAL_3" in batches[0]
+    assert "- ORIGINAL_1 [chunk:E1] [chunk:E2]" in batches[0] and "ORIGINAL_3" in batches[0]
     assert "CONSOLIDATED_ONE" in users[-1]
     assert "ORIGINAL_1" not in users[-1]
     assert result.response.answer.startswith("## Synthesis\n\nConsolidated result.")
@@ -508,20 +508,23 @@ def test_rejected_calculations_are_removed_before_synthesis_and_publication():
 
 def test_invalid_citation_is_removed_and_the_valid_one_is_kept():
     chunk = _chunk(ALPHA, "Alpha grew.", "c-alp")
+    other = _chunk(ALPHA, "Additional details from the filing.", "c-other")
     script = [
         _plan(),
         _analysis([_finding("Alpha grew.", "c-alp")]),
-        "Alpha grew. [chunk:E1] Ghost. [chunk:E99]",
+        "Alpha grew. [E1, E2] Ghost. [E2, E99]",
     ]
     result, _transport = _run(
         "What did Alpha Industries report about pricing?",
         [ALPHA],
-        [chunk],
+        [chunk, other],
         script,
-        [("pricing", [_hit(chunk)])],
+        [("pricing", [_hit(chunk), _hit(other)])],
     )
     assert [item.chunk_id for item in result.response.citations] == ["c-alp"]
-    assert "E99" not in result.response.answer
+    assert "c-other" in result.report["inspected_evidence_ids"]
+    assert "Ghost" not in result.response.answer
+    assert "E2" not in result.response.answer and "E99" not in result.response.answer
     assert result.response.strategy == "rlm"
     assert result.response.verification_status == "partial"
     assert result.response.citations[0].source_url == ALPHA.source_url

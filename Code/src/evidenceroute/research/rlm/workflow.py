@@ -37,6 +37,7 @@ from evidenceroute.retrieval.hybrid import reciprocal_rank_fusion
 from evidenceroute.schemas import Chunk, Filing, ResearchResponse
 
 _FALLBACK = "The research did not produce cited findings for this question."
+_GROUPED_ALIASES = re.compile(r"\[[ \t]*(E[0-9]+(?:[ \t]*,[ \t]*E[0-9]+)*)[ \t]*\]")
 _JSON_SUFFIX = re.compile(
     r'^\s*(?:```json[ \t]*\n)?[ \t]*\{\s*"(?:findings|answer|calculations|unresolved|follow_ups)"\s*:',
     re.MULTILINE,
@@ -683,6 +684,10 @@ def _publish(question: str, state: RunState, scope: ResolvedScope, final_text: s
         state.unresolved.append("Ignored an unexpected JSON block in final synthesis.")
     aliases = evidence_aliases(
         chunk.chunk_id for finding in state.synthesis_findings for chunk in finding.evidence
+    )
+    # Keep unknown aliases visible to the existing citation validator after expansion.
+    answer = _GROUPED_ALIASES.sub(
+        lambda match: " ".join(f"[chunk:{alias.strip()}]" for alias in match[1].split(",")), answer,
     )
     answer = CITATION_PATTERN.sub(lambda m: f"[chunk:{aliases.get(m[1], m[1])}]", answer)
     allowed = {

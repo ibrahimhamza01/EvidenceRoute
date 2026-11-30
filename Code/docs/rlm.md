@@ -136,6 +136,14 @@ The following reports, traces and terminal logs are archived under `.rlm-runs/` 
 - **Visa citation.** The trace delivered the $25.0 billion authorization in `9ff9eb5d3d385b0d915b0bae`. The response cited `9ff9eb5d3d385b0bae`, so the validator rejected the finding. Replaying the same claim with the exact assigned alias `E1` attaches the original chunk. The mistyped ID still fails validation.
 - **Synthesis overhead.** Dev-q3 used one planning call, four initial investigations, three follow-ups and five aggregation calls before its truncated final response. One aggregation call had a singleton input. The final prompt still contained 33 findings and 28,577 characters. In a scripted replay using the archived 34 original findings and an unsuitable archived aggregation response, the scheduler used one aggregation batch, retained the 34 diagnostic findings and sent a 3,658-character final prompt with 12 fallback findings. It retained an attempt for recovery after replaying the archived truncation. This checks orchestration and the citation path. Factual acceptance still requires a fresh live response.
 
+### Dev-q3-r2 publication correction
+
+The archived run at `bd85e62b90da8ef90c06c56e9b1ae55d5e50ad48` used 7 calls, 21,672 tokens and 12 corpus operations in 37.81 seconds, at an estimated cost of $0.113784. It investigated all four companies. One aggregation call reduced 12 findings to four company summaries, and final synthesis completed within the output allowance.
+
+The synthesis prompt showed findings with grouped aliases such as `[E1, E2, E3]`, while its instructions requested individual markers such as `[chunk:E1]`. Claude used the grouped format. The publisher removed all six substantive paragraphs for lack of recognized citations and displayed the four summaries. The prompt now uses individual markers consistently. Before validation, the publisher expands grouped aliases into individual markers and uses the final call's exact alias map. The existing delivered-evidence and filing-scope checks still apply.
+
+Offline replay of the archived response retained all six substantive paragraphs with 13 unique canonical citations. Replay validates publication. The archived comparison still overstates a link between Intel's CHIPS Act dividend restrictions and repurchases. Intel discussed those dividend restrictions separately from its cash-flow and investment outlook for repurchases. Meta explicitly described its repurchase program as imposing no specific repurchase obligation. Visa's cited buyback passages describe execution discretion. The final prompt now requires evidence for each company and activity before attributing a restriction, obligation or cause.
+
 ## Owner-operated live gate
 
 Run from the repository root when ready to make paid requests. The commands use the original development limits and fresh output directories for the owner’s validation.
@@ -188,8 +196,8 @@ PYTHONPATH=Code/src python Code/examples/run_rlm_research.py \
 PYTHONPATH=Code/src python Code/examples/run_rlm_research.py \
   --question-id dev-q3 \
   --question "Across Visa, Cisco, Intel, and Meta, what did each fiscal 2024 filing say about share repurchases, and how do those descriptions differ?" \
-  --report .rlm-runs/dev-q3-r2/report.json \
-  --trace .rlm-runs/dev-q3-r2/trace.jsonl \
+  --report .rlm-runs/dev-q3-r3/report.json \
+  --trace .rlm-runs/dev-q3-r3/trace.jsonl \
   --max-depth 2 --max-provider-attempts 14 --max-partitions 4 \
   --max-tokens 70000 --deadline-seconds 420 --max-retries 1 \
   --max-corpus-operations 48 --passages 6 --max-queries 3 \

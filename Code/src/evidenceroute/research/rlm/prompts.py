@@ -25,7 +25,7 @@ _AGGREGATE_SYSTEM = (
     "Keep distinctions in scope, meaningful uncertainty and counterevidence. Cite the original evidence by its short "
     "alias, and include every alias needed to support the combined claims. Use only the supplied facts. Do not add arithmetic."
 )
-_FINAL_SYSTEM = """Answer concisely in Markdown. Start with the requested result. For a comparison, use at most one short paragraph per company and one short paragraph on the main differences. Omit incidental details, prior periods outside the question and unrequested reconciliations. Keep each substantive paragraph or bullet on one line and end it with evidence aliases such as [chunk:E1]. Use only facts supported by the supplied findings, preserve reporting scope and units, and use only supplied checked arithmetic. Prefer matching direct disclosures when figures conflict. If a requested fact was not supported by the indexed excerpts, state the gap without implying the filing lacks a disclosure. Use at most two sentences on a single **Unresolved:** line if needed. Return Markdown only. The host adds coverage."""
+_FINAL_SYSTEM = """Answer concisely in Markdown. Start with the requested result. For a comparison, use at most one short paragraph per company and one short paragraph on the main differences. Omit incidental details, prior periods outside the question and unrequested reconciliations. Keep each substantive paragraph or bullet on one line and cite it with a separate marker per evidence alias, for example [chunk:E1] [chunk:E2]. Use only facts supported by the supplied findings, preserve reporting scope and units, and use only supplied checked arithmetic. Attribute each restriction, obligation and causal explanation only to the specific company and activity supported by the cited evidence. Prefer matching direct disclosures when figures conflict. If a requested fact was not supported by the indexed excerpts, state the gap without implying the filing lacks a disclosure. Use at most two sentences on a single **Unresolved:** line if needed. Return Markdown only. The host adds coverage."""
 
 
 def plan_prompt(question: str, catalog: str) -> tuple[str, str]:
@@ -90,7 +90,7 @@ def synthesize_prompt(
     alias_by_chunk = {ident: alias for alias, ident in aliases.items()}
     rows = []
     for finding in findings:
-        refs = ", ".join(alias_by_chunk[chunk.chunk_id] for chunk in finding.evidence)
+        refs = " ".join(f"[chunk:{alias_by_chunk[chunk.chunk_id]}]" for chunk in finding.evidence)
         uncertainty = f" (Uncertainty: {finding.uncertainty})" if finding.uncertainty else ""
         calculation = ""
         if finding.calculation:
@@ -102,12 +102,12 @@ def synthesize_prompt(
                 ],
             }
             calculation = f" Checked calculation: {json.dumps(checked, separators=(',', ':'))}"
-        rows.append(f"- [{refs}] {finding.claim}{uncertainty}{calculation}")
+        rows.append(f"- {finding.claim}{uncertainty}{calculation} {refs}")
     sources: dict[str, list[str]] = {}
     for alias, ident in aliases.items():
         chunk = evidence[ident]
         source = f"{chunk.ticker} FY{chunk.fiscal_year} ({chunk.document_id})"
-        sources.setdefault(source, []).append(f"{alias} {chunk.section_id}")
+        sources.setdefault(source, []).append(f"[chunk:{alias}] {chunk.section_id}")
     legend = "\n".join(f"{source}: {', '.join(refs)}" for source, refs in sources.items())
     stage = "final answer" if final else "intermediate consolidation"
     instruction = (
