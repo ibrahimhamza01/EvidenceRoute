@@ -342,18 +342,22 @@ def test_hierarchical_aggregation_does_not_resend_raw_passages():
     chunks = []
     for index in range(1, 5):
         text = f"Support for finding {index}. " + ("A" * 400) + " " + marker
-        chunks.append(_chunk(ALPHA, text, f"c{index}"))
+        filing = ALPHA if index < 3 else BETA
+        chunks.append(_chunk(filing, text, f"c{index}"))
     script = [
         _plan(query="support"),
-        _analysis([_finding(f"ORIGINAL_{index}", f"c{index}") for index in range(1, 5)]),
-        {"findings": [_finding("CONSOLIDATED_ONE", "chunk:c1", "[chunk:c1]", "c1")]},
-        {"findings": [_finding("CONSOLIDATED_TWO", "[chunk:c3]")]},
-        "## Synthesis\n\nConsolidated result. [chunk:c1] [chunk:c3]\n\n"
+        _analysis([_finding("ORIGINAL_1", "E1"), _finding("ORIGINAL_2", "E2")]),
+        _analysis([_finding("ORIGINAL_3", "E1"), _finding("ORIGINAL_4", "E2")]),
+        {"findings": [
+            _finding("CONSOLIDATED_ONE", "chunk:E1", "[chunk:E1]", "E1"),
+            _finding("CONSOLIDATED_TWO", "[chunk:E3]"),
+        ]},
+        "## Synthesis\n\nConsolidated result. [chunk:E1] [chunk:E2]\n\n"
         '{"answer":"The uncited answer should not be selected.","findings":[]}',
     ]
     result, transport = _run(
-        "What did Alpha Industries report?",
-        [ALPHA],
+        "What did Alpha Industries and Beta Mills report?",
+        [ALPHA, BETA],
         chunks,
         script,
         [("support", [_hit(chunk) for chunk in chunks])],
@@ -362,13 +366,19 @@ def test_hierarchical_aggregation_does_not_resend_raw_passages():
     users = _users(transport)
     assert any(marker in text and "Stage:" not in text for text in users)
     assert all(marker not in text for text in users if "Stage:" in text)
-    assert "ORIGINAL_1" in next(text for text in users if "Stage: intermediate" in text)
+    batches = [text for text in users if "Stage: intermediate" in text]
+    assert len(batches) == 1
+    assert "ORIGINAL_1" in batches[0] and "ORIGINAL_3" in batches[0]
     assert "CONSOLIDATED_ONE" in users[-1]
     assert "ORIGINAL_1" not in users[-1]
     assert result.response.answer.startswith("## Synthesis\n\nConsolidated result.")
     assert "The uncited answer" not in result.response.answer
+    assert "[chunk:c1] [chunk:c3]" in result.response.answer
     assert not result.report["incomplete"]["removed_components"]
+    assert len(result.report["findings"]) == 4
     assert {chunk.chunk_id for chunk in result.response.citations} == {"c1", "c3"}
+    alias_events = {event["task_id"]: event["aliases"] for event in result.trace if event["event"] == "evidence_aliases"}
+    assert alias_events["p2"]["E1"] == alias_events["agg-1-0"]["E3"] == alias_events["answer"]["E2"] == "c3"
 
 
 def test_identical_text_from_two_filings_keeps_both_provenances():
@@ -448,8 +458,8 @@ def test_rejected_calculations_are_removed_before_synthesis_and_publication():
     good = {
         "op": "subtract",
         "operands": [
-            {"value": 120, "unit": "USD", "evidence_id": "chunk:c-now"},
-            {"value": 100, "unit": "USD", "evidence_id": "[chunk:c-then]"},
+            {"value": 120, "unit": "USD", "evidence_id": "chunk:E1"},
+            {"value": 100, "unit": "USD", "evidence_id": "[chunk:E2]"},
         ],
         "result": 20,
         "result_unit": "USD",
@@ -501,7 +511,7 @@ def test_invalid_citation_is_removed_and_the_valid_one_is_kept():
     script = [
         _plan(),
         _analysis([_finding("Alpha grew.", "c-alp")]),
-        "Alpha grew. [chunk:c-alp] Ghost. [chunk:not-real]",
+        "Alpha grew. [chunk:E1] Ghost. [chunk:E99]",
     ]
     result, _transport = _run(
         "What did Alpha Industries report about pricing?",
@@ -511,7 +521,7 @@ def test_invalid_citation_is_removed_and_the_valid_one_is_kept():
         [("pricing", [_hit(chunk)])],
     )
     assert [item.chunk_id for item in result.response.citations] == ["c-alp"]
-    assert "not-real" not in result.response.answer
+    assert "E99" not in result.response.answer
     assert result.response.strategy == "rlm"
     assert result.response.verification_status == "partial"
     assert result.response.citations[0].source_url == ALPHA.source_url
@@ -739,7 +749,7 @@ def test_labeled_reread_can_fetch_adjacent_heading_inside_the_filing():
         "objective": "Confirm reporting scope and column labels",
         "document_ids": [f"ALP FY2024 {ALPHA.document_id}"],
         "queries": [],
-        "evidence_ids": ["[chunk:row]", "chunk:row", "chunk:heading"],
+        "evidence_ids": ["[chunk:E1]", "chunk:E1", "E2", "chunk:heading"],
         "adjacent": "before",
     }
     result, transport = _run(
@@ -778,7 +788,8 @@ def test_a_filing_the_budget_cannot_reach_is_recorded():
     assert "ALP-2024" not in result.report["incomplete"]["documents_not_reached"]
 
 
-def test_explicit_sections_are_kept_and_inherited():
+@pytest.mark.parametrize("explicit", [True, False])
+def test_only_explicit_sections_remain_binding_for_follow_ups(explicit):
     locked = resolve_scope(
         "What did Alpha Industries disclose in Item 1A?",
         _plan(section_ids=["item_7", "item_1a"]),
@@ -786,38 +797,49 @@ def test_explicit_sections_are_kept_and_inherited():
         {"item_1a", "item_7"},
     )
     assert locked.section_ids == ("item_1a",)
+    assert locked.explicit_section_ids == ("item_1a",)
+    plural = resolve_scope("Limit Alpha Industries to Items 7 and 1A.", _plan(), [ALPHA], {"item_7", "item_1a"})
+    assert plural.explicit_section_ids == ("item_7", "item_1a")
 
     unknown = resolve_scope(
-        "What did Alpha Industries report?",
+        "What did Alpha Industries report in Item 99?" if explicit else "What did Alpha Industries report?",
         _plan(section_ids=["item_99"]),
         [ALPHA],
         set(),
     )
-    assert unknown.section_ids == ("item_99",)
-    assert "section item_99" in unknown.missing
+    assert unknown.section_ids == (("item_99",) if explicit else ())
+    assert ("section item_99" in unknown.missing) is explicit
 
     risk = _chunk(ALPHA, "Alpha risk factor detail.", "c-risk", section_id="item_1a")
     discussion = _chunk(ALPHA, "Alpha pricing discussion in management.", "c-mdna", section_id="item_7")
-    follow = {"objective": "Risk detail", "queries": ["risk"], "document_ids": None, "evidence_ids": None}
+    follow = {
+        "objective": "Find the primary disclosure",
+        "queries": ["risk"],
+        "section_ids": ["item_7"] if explicit else None,
+    }
+    child_id = "c-risk" if explicit else "c-mdna"
     result, transport = _run(
-        "What did Alpha Industries report about pricing?",
+        "What did Alpha Industries report about pricing?" + (" Limit to Item 1A." if explicit else ""),
         [ALPHA],
         [risk, discussion],
         [
             _plan(query="pricing", section_ids=["item_1a"]),
             _analysis([_finding("Alpha disclosed a risk.", "c-risk")], [follow]),
-            _analysis([_finding("Risk detail stays in Item 1A.", "c-risk")]),
-            "Risk. [chunk:c-risk]",
+            _analysis([_finding("Follow-up disclosure.", "E1")]),
+            f"Follow-up disclosure. [chunk:{child_id}]",
         ],
         [("pricing", [_hit(discussion), _hit(risk)]), ("risk", [_hit(discussion), _hit(risk)])],
     )
     assert result.report["scope"]["section_ids"] == ["item_1a"]
-    assert all("Alpha pricing discussion" not in text for text in _users(transport))
+    initial, child_prompt = _users(transport)[1:3]
+    assert "Alpha pricing discussion" not in initial
+    assert ("Alpha pricing discussion" in child_prompt) is not explicit
     child = next(task for task in result.report["tasks"] if task["parent_id"] == "p1" and task["status"] == "completed")
-    assert child["section_ids"] == ["item_1a"]
+    assert child["section_ids"] == (["item_1a"] if explicit else [])
+    assert child["evidence_ids"][0] == child_id
 
 
-def test_single_findings_are_batched_across_companies():
+def test_already_compact_company_findings_skip_aggregation():
     delta = _filing("DEL", 2024, "Delta Stores Inc.")
     filings = [ALPHA, BETA, GAMMA, delta]
     chunks = [
@@ -838,14 +860,13 @@ def test_single_findings_are_batched_across_companies():
                 _finding("Gamma repurchased.", "c-gam"),
                 _finding("Delta repurchased.", "c-del"),
             ]),
-            _analysis([_finding("First pair.", "c-alp")]),
-            _analysis([_finding("Second pair.", "c-gam")]),
             "They differ. [chunk:c-alp] [chunk:c-gam]",
         ],
         [("repurchase", [_hit(chunk) for chunk in chunks])],
         limits=_limits(max_partitions=1, aggregate_threshold=2),
     )
-    assert any("Stage: intermediate" in text for text in _users(transport))
+    assert len(transport.payloads) == 3
+    assert "Stage: final" in _users(transport)[-1]
     claims = [item["claim"] for item in result.report["findings"]]
     assert claims == [
         "Alpha repurchased.",
@@ -853,6 +874,29 @@ def test_single_findings_are_batched_across_companies():
         "Gamma repurchased.",
         "Delta repurchased.",
     ]
+
+
+def test_optional_work_leaves_a_final_truncation_retry():
+    chunk = _chunk(ALPHA, "Alpha reported a new pricing program.", "c-alp")
+    follow = {"objective": "Reconcile additional details", "queries": ["details"]}
+    findings = [_finding(claim, "E1") for claim in (
+        "Main finding", "Second detail", "Third detail", "Peripheral detail",
+    )]
+    result, transport = _run(
+        "What did Alpha Industries report about pricing?",
+        [ALPHA],
+        [chunk],
+        [_plan(), _analysis(findings, [follow]), ("Truncated answer", "max_tokens"),
+         "Alpha reported a pricing program. [chunk:E1]"],
+        [("pricing", [_hit(chunk)])],
+        limits=_limits(max_provider_attempts=4, aggregate_threshold=2),
+    )
+    stages = [event["stage"] for event in result.trace if event["event"] == "provider"]
+    assert stages == ["plan", "investigate", "answer", "answer"]
+    assert "Peripheral detail" not in _users(transport)[-1]
+    assert len(result.report["findings"]) == 4
+    assert result.response.answer.startswith("Alpha reported a pricing program. [chunk:c-alp]")
+    assert result.report["incomplete"]["stopped_reason"] is None
 
 
 def test_unsupported_statements_are_removed_and_reported():

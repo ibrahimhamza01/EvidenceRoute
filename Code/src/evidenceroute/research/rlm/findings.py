@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import math
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 from evidenceroute.schemas import Chunk
@@ -20,6 +21,17 @@ REJECTED_CALCULATION = "Omitted a finding with a rejected calculation"
 def normalize_evidence_id(raw: object) -> str:
     match = _EVIDENCE_ID.fullmatch(raw.strip()) if isinstance(raw, str) else None
     return next(ident for ident in match.groups() if ident is not None) if match else ""
+
+
+def evidence_aliases(chunk_ids: Iterable[str]) -> dict[str, str]:
+    """Assign short references in the evidence order for this call only."""
+
+    return {f"E{index}": ident for index, ident in enumerate(dict.fromkeys(chunk_ids), 1)}
+
+
+def resolve_evidence_id(raw: object, aliases: dict[str, str] | None) -> str:
+    ident = normalize_evidence_id(raw)
+    return aliases.get(ident, ident) if aliases else ident
 
 
 @dataclass(frozen=True)
@@ -59,6 +71,7 @@ def parse_payload(data: dict | None) -> ModelPayload:
 
 def findings_from_payload(
     payload: ModelPayload, allowed: dict[str, Chunk], *,
+    aliases: dict[str, str] | None = None,
     rejected_results: dict[str, set[float]] | None = None,
 ) -> tuple[list[Finding], list[str]]:
     """Accept claims whose evidence was delivered. Invalid references are reported, not silently dropped."""
@@ -76,7 +89,7 @@ def findings_from_payload(
         raw_ids = item.get("evidence_ids")
         if isinstance(raw_ids, list):
             for raw in raw_ids:
-                ident = normalize_evidence_id(raw)
+                ident = resolve_evidence_id(raw, aliases)
                 chunk = allowed.get(ident)
                 if chunk is not None:
                     evidence[ident] = chunk
@@ -86,7 +99,7 @@ def findings_from_payload(
             continue
         calculation = item.get("calculation")
         if calculation is not None:
-            ok, reason = check_calculation(calculation, allowed)
+            ok, reason = check_calculation(calculation, allowed, aliases=aliases)
             if ok and (uncertainty or invalid):
                 ok, reason = False, "uncertain_evidence"
             if not ok:
@@ -96,7 +109,7 @@ def findings_from_payload(
                     operands = calculation.get("operands")
                     ids = set(evidence)
                     if isinstance(operands, list):
-                        ids.update(normalize_evidence_id(op.get("evidence_id")) for op in operands if isinstance(op, dict))
+                        ids.update(resolve_evidence_id(op.get("evidence_id"), aliases) for op in operands if isinstance(op, dict))
                     for ident in ids & allowed.keys():
                         rejected_results.setdefault(ident, set()).add(value)
                 continue
@@ -104,7 +117,7 @@ def findings_from_payload(
                 **calculation,
                 "op": calculation["op"].strip().lower(),
                 "operands": [
-                    {**operand, "evidence_id": normalize_evidence_id(operand["evidence_id"])}
+                    {**operand, "evidence_id": resolve_evidence_id(operand["evidence_id"], aliases)}
                     for operand in calculation["operands"]
                 ],
             }
@@ -163,20 +176,9 @@ def evidence_record(chunk: Chunk) -> dict:
     }
 
 
-def excerpt(text: str, claim: str, limit: int = 320) -> str:
-    cleaned = text.strip()
-    if len(cleaned) <= limit:
-        return cleaned
-    terms = set(re.findall(r"\w+", claim.casefold()))
-    best = max(cleaned.splitlines(), key=lambda line: len(terms.intersection(re.findall(r"\w+", line.casefold()))))
-    if best and not cleaned.startswith(best) and best not in cleaned[:limit]:
-        prefix = cleaned[:limit // 3].rstrip()
-        support = best[:limit - len(prefix) - 5].rstrip()
-        return f"{prefix}\n...\n{support}"
-    return cleaned[:limit].rstrip() + "..."
-
-
-def check_calculation(raw: dict, chunks: dict[str, Chunk]) -> tuple[bool, str]:
+def check_calculation(
+    raw: dict, chunks: dict[str, Chunk], *, aliases: dict[str, str] | None = None,
+) -> tuple[bool, str]:
     """Accept a calculation whose operands appear in the cited chunks and whose arithmetic holds."""
 
     if not isinstance(raw, dict):
@@ -194,7 +196,7 @@ def check_calculation(raw: dict, chunks: dict[str, Chunk]) -> tuple[bool, str]:
         if not isinstance(operand, dict):
             return False, "operands"
         value = _number(operand.get("value"))
-        ident = normalize_evidence_id(operand.get("evidence_id"))
+        ident = resolve_evidence_id(operand.get("evidence_id"), aliases)
         unit = " ".join(str(operand.get("unit") or "").split())
         chunk = chunks.get(ident)
         if value is None or chunk is None or not unit:

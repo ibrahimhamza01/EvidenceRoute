@@ -41,8 +41,8 @@ class BudgetExceeded(RuntimeError):
         self.code = code
 
 
-# Held inside the configured token cap so a follow-up or batch cannot spend the last call.
-FINAL_INPUT_RESERVE = 2000
+# Input allowance per final attempt, held inside the configured token cap.
+FINAL_INPUT_RESERVE = 3000
 
 
 class Budget:
@@ -70,14 +70,19 @@ class Budget:
             raise BudgetExceeded("token_limit")
 
     def final_reserve_available(self) -> bool:
-        """True when an optional call can still leave one final synthesis."""
+        """True when optional work still leaves synthesis and its first retry."""
 
         if self.clock() >= self.deadline:
             return False
-        if self.provider_attempts + 1 >= self.limits.max_provider_attempts:
-            return False
-        cushion = self.limits.max_output_tokens + FINAL_INPUT_RESERVE
-        return self.input_tokens + self.output_tokens + cushion <= self.limits.max_tokens
+        return self._leaves_final_reserve(self.input_tokens + self.output_tokens)
+
+    def _leaves_final_reserve(self, projected_tokens: int) -> bool:
+        final_attempts = 1 + int(self.limits.max_retries > 0)
+        cushion = final_attempts * (self.limits.max_output_tokens + FINAL_INPUT_RESERVE)
+        return (
+            self.provider_attempts + 1 + final_attempts <= self.limits.max_provider_attempts
+            and projected_tokens + cushion <= self.limits.max_tokens
+        )
 
     def begin_provider_attempt(
         self,
@@ -94,13 +99,10 @@ class Budget:
         if self.provider_attempts >= self.limits.max_provider_attempts:
             raise BudgetExceeded("provider_attempt_limit")
         projected = self.input_tokens + self.output_tokens + estimated_input + max_output
+        if reserve_final and not self._leaves_final_reserve(projected):
+            raise BudgetExceeded("final_synthesis_reserved")
         if projected > self.limits.max_tokens:
             raise BudgetExceeded("token_limit")
-        if reserve_final:
-            if self.provider_attempts + 1 >= self.limits.max_provider_attempts:
-                raise BudgetExceeded("final_synthesis_reserved")
-            if projected + self.limits.max_output_tokens + FINAL_INPUT_RESERVE > self.limits.max_tokens:
-                raise BudgetExceeded("final_synthesis_reserved")
         self.provider_attempts += 1
         self.estimated_input_tokens += estimated_input
         self.reserved_output_tokens += max_output

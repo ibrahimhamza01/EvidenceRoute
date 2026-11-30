@@ -24,6 +24,11 @@ _STRONG_SCOPE = re.compile(
 _EACH_COMPANY = re.compile(r"\beach company\b", re.IGNORECASE)
 _WEAK_SCOPE = re.compile(r"\b(?:which|what) companies\b", re.IGNORECASE)
 _YEAR = re.compile(r"\b(?:fy\s*)?(20\d{2})\b", re.IGNORECASE)
+_ITEM = re.compile(
+    r"\bitems?[\s_]+(\d{1,2}[a-z]?\b(?:(?:\s*,\s*(?:(?:and|or)\s+)?|\s+(?:and|or)\s+)"
+    r"\d{1,2}[a-z]?\b)*)",
+    re.IGNORECASE,
+)
 _SUFFIXES = {
     "incorporated", "inc", "corporation", "corp", "company", "co", "plc",
     "ltd", "limited", "group", "new", "com",
@@ -45,6 +50,7 @@ class ResolvedScope:
     queries_omitted: int
     filings: tuple[Filing, ...]
     section_ids: tuple[str, ...]
+    explicit_section_ids: tuple[str, ...]
     missing: tuple[str, ...]
     scope_source: str
 
@@ -127,9 +133,6 @@ def resolve_scope(
     for document_id in model_documents:
         if document_id not in known_documents:
             missing.append(f"document {document_id}")
-    for section_id in model_sections:
-        if section_id not in known_sections:
-            missing.append(f"section {section_id}")
 
     question_names_companies = bool(named)
     question_names_years = bool(mentioned_years)
@@ -178,15 +181,8 @@ def resolve_scope(
         chosen = [filing for filing in ordered if filing.document_id in allowed_documents]
 
     question_sections = _explicit_sections(question, known_sections)
-    if question_sections:
-        # The question named these sections. The plan cannot add or drop them.
-        usable_sections = tuple(question_sections)
-    elif model_sections:
-        known = [section_id for section_id in model_sections if section_id in known_sections]
-        # An explicit request that matches nothing must not fall through to every section.
-        usable_sections = tuple(dict.fromkeys(known or model_sections))
-    else:
-        usable_sections = ()
+    missing.extend(f"section {section_id}" for section_id in question_sections if section_id not in known_sections)
+    preferences = [section_id for section_id in model_sections if section_id in known_sections]
     raw_queries = normalized["queries"]
     omitted = max(0, len(raw_queries) - max_queries)
     objective = normalized["objective"] or " ".join(question.split())
@@ -196,24 +192,29 @@ def resolve_scope(
         queries=tuple(raw_queries[:max_queries]),
         queries_omitted=omitted,
         filings=tuple(chosen),
-        section_ids=usable_sections,
+        section_ids=tuple(dict.fromkeys(question_sections or preferences)),
+        explicit_section_ids=tuple(question_sections),
         missing=tuple(dict.fromkeys(missing)),
         scope_source=scope_source,
     )
 
 
 def _explicit_sections(question: str, known_sections: set[str]) -> list[str]:
-    """Section ids the question names. Matching uses the corpus ids, not a fixed item list."""
+    """Read named SEC Items and corpus section IDs, including unavailable SEC Items."""
 
     normalized = _normalize(question)
     padded = f" {normalized} "
-    found = []
+    found = [
+        (match.start(), f"item_{ident}")
+        for match in _ITEM.finditer(question.lower())
+        for ident in re.findall(r"\d{1,2}[a-z]?", match.group(1))
+    ]
     for section_id in known_sections:
         readable = section_id.replace("_", " ")
         if f" {readable} " in padded:
             found.append((normalized.find(readable), section_id))
-    found.sort()
-    return [section_id for _, section_id in found]
+    found.sort(key=lambda pair: pair[0])
+    return list(dict.fromkeys(section_id for _, section_id in found))
 
 
 def _named_tickers(question: str, companies: dict[str, str]) -> list[str]:

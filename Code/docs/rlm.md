@@ -18,13 +18,13 @@ Claude interprets the question, states research criteria, reads excerpts, extrac
    - Company names and uppercase tickers in the question are kept even if the plan omits them, and extra companies proposed by the plan are not added.
    - "Which companies" with no named company expands to the whole applicable set.
    - Years named in the question are kept. A year that is not in the corpus is recorded as missing and is not silently replaced.
-   - A section id the question names is kept, and the plan cannot add or drop it. A plan that names sections restricts retrieval to those sections. An explicit section that is not in the corpus is recorded as missing and does not cause a search of every other section. Child tasks inherit that restriction.
+   - SEC Item restrictions named in the question bind every search, including follow-ups. An explicitly requested Item missing from the corpus is recorded as unavailable. Sections selected by the planner are initial search preferences. If a preferred-section search returns no passages, the host can retry across the filing's indexed sections within the same budgets.
    - If the question names nothing and the plan names nothing, the applicable set is the whole corpus. If the plan names only unknown tickers, the scope stays empty and the miss is recorded.
    - There is no global cap on how many sources a question may name.
 3. **Partition.** Filings for the same company stay together so years can be compared. Companies are packed round-robin into at most `max_partitions` partitions. Packing never drops a filing. Partition ids, document ids, and order are stored on the report.
 4. **Investigate.** Each depth-1 call answers the portion of the original question covered by its assigned filings. The prompt lists exact document IDs and treats the original question and criteria as context. Searches run per filing. The window keeps the first hit of the primary query, promotes passages that rank across several queries, and interleaves filings before giving any filing a second slot. The trace records both the per-query hits and the selected window. Passages preserve the corpus text and line breaks.
-5. **Reinvestigate.** Follow-ups run in later breadth-first waves and inherit their parent's document and section restrictions. Python resolves exact IDs and unambiguous filing labels against that inventory and records rejected references. A follow-up can request one immediate neighbor before or after a delivered chunk in the same filing section. The read counts as one corpus operation and uses the existing passage window. The final-synthesis reserve applies to follow-ups and intermediate aggregation.
-6. **Aggregate.** Original findings and chunk provenance stay in the report. For batches above the aggregation threshold, the model consolidates claims using evidence from the batch's own filings and short excerpts. Checked calculations carry through to the final call. Final synthesis compares across batches and writes cited Markdown.
+5. **Reinvestigate.** Follow-ups run in later breadth-first waves. The host schedules at most one valid follow-up per investigation, and the prompt asks for the gap that could most affect the answer. The authorized documents and any user-specified sections remain binding. When sections were planning preferences, a follow-up can search all indexed sections of the same filings or specify other indexed sections. It can also request one immediate neighbor before or after a delivered chunk in the same filing section. The read counts as one corpus operation and uses the existing passage window.
+6. **Aggregate.** Original findings and chunk provenance stay in the report. When consolidation is needed, the host batches whole company groups across partitions in a single pass. It skips batches that are already compact, including singletons. The model returns short company summaries with original evidence aliases. If an optional batch is skipped or returns unsuitable summaries, final synthesis receives up to three prioritized original findings per company group from that batch. Synthesis prompts use a compact alias legend and findings, with full passages available during investigation. Checked calculations carry through to final synthesis.
 7. **Publish.** Python checks `[chunk:CHUNK_ID]` citations against the evidence supplied to final synthesis and the resolved scope. It removes statements with unavailable citations and qualifies statements that mix available and unavailable citations. When final synthesis fails, the publisher can still show accepted findings. The answer adds a concise coverage note and can state material content gaps. The report records the detailed diagnostics.
 
 Depth counts investigation calls. Planning and aggregation spend provider attempts and tokens, not investigation depth. `max_depth` 1 runs the initial partitions and still allows a final synthesis. `max_depth` 2 also allows one follow-up wave.
@@ -35,13 +35,13 @@ Planning returns a small JSON object with the objective, criteria, queries and o
 
 ```json
 {
-  "findings": [{"claim": "...", "evidence_ids": ["..."], "uncertainty": null}],
-  "follow_ups": [{"objective": "...", "queries": ["..."], "document_ids": null, "evidence_ids": null, "adjacent": null}],
+  "findings": [{"claim": "...", "evidence_ids": ["E1"], "uncertainty": null}],
+  "follow_ups": [{"objective": "...", "queries": ["..."], "document_ids": null, "section_ids": null, "evidence_ids": null, "adjacent": null}],
   "unresolved": []
 }
 ```
 
-An investigation can attach `calculation: {op, operands: [{value, unit, evidence_id}], result, result_unit}` to the finding that depends on it. Intermediate aggregation returns a JSON object with consolidated `findings`. Final synthesis returns directly cited Markdown. If a legacy JSON response is appended to the Markdown, the publisher keeps the cited Markdown and records the unexpected suffix in diagnostics.
+An investigation can attach `calculation: {op, operands: [{value, unit, evidence_id}], result, result_unit}` to the finding that depends on it. Intermediate aggregation returns a JSON object with consolidated `findings`. Final synthesis returns directly cited Markdown using markers such as `[chunk:E1]`, which Python expands to public canonical citations. If a legacy JSON response is appended to the Markdown, the publisher keeps the cited Markdown and records the unexpected suffix in diagnostics.
 
 Claude Sonnet 4.5 is called through the Bedrock Converse API. Configuration is `BEDROCK_MODEL_ID` and `BEDROCK_REGION` or `AWS_REGION`. A truncated or unparseable response gets one bounded recovery attempt, within `max_retries` and the provider-attempt cap. A failed call keeps findings already accepted and the run returns an incomplete result. Tests inject a fake transport. Nothing in the test suite sends a paid request.
 
@@ -49,9 +49,9 @@ Claude Sonnet 4.5 is called through the Bedrock Converse API. Configuration is `
 
 Each accepted finding stores the canonical chunk fields: company, ticker, fiscal year, document id, section id, chunk id, `char_start`, `char_end`, and the SEC URL. Those fields are copied from the chunk record. The same sentence from two filings stays two pieces of evidence.
 
-For quantitative questions, the prompts require the model to establish the reporting entity, period, scope and units from headings, tables and notes. They prefer directly reported consolidated values when the question concerns the company as a whole. The model requests focused evidence or states uncertainty when a derived number conflicts with a direct disclosure or when a passage is missing material context.
+For quantitative questions, the prompts require the model to establish the reporting entity, period, scope and units from headings, tables and notes. They prefer directly reported consolidated values when the question concerns the company as a whole. Investigations must use visible cells and their labels, request adjacent context when a relevant row is missing, and leave unsupported values unresolved.
 
-The validator treats raw, `chunk:`-prefixed and bracketed IDs as equivalent for findings, operands and rereads. A derived finding passes only if each operand number appears in its cited passage, addition and subtraction use matching units, the arithmetic matches, and the evidence carries no declared uncertainty. A rejected finding is withheld from synthesis and fallback. The publisher also suppresses unsupported restatements of a known rejected result in a line citing the same evidence.
+Python assigns aliases such as `E1` in each call's evidence order. The trace lists the exact alias-to-chunk map in `evidence_aliases` events. A follow-up reread resolves aliases from its parent call. Findings, calculations and publication each validate against the evidence for the applicable call. Exact canonical IDs from that evidence can also be resolved during archived replay. A derived finding passes only if each operand appears in its cited passage, addition and subtraction use matching units, the arithmetic matches, and the evidence carries no declared uncertainty. Rejected findings and unsupported restatements of known rejected results are withheld.
 
 Coverage counts are not the same thing as semantic support:
 
@@ -69,7 +69,7 @@ Coverage counts are not the same thing as semantic support:
 
 `ResourceLimits` is enforced by the host before each provider call and corpus operation: `max_depth`, `max_provider_attempts`, `max_partitions`, `max_tokens`, `deadline_seconds`, `max_retries`, `max_corpus_operations`. `passages_per_call`, `max_queries`, and `aggregate_threshold` bound prompt size. They are not caps on how many sources or conclusions a question may have. These configured numbers are not raised to make a call fit.
 
-Before each model call the host reserves a conservative input estimate (about one token per three characters) plus the call's maximum output allowance. If that reservation does not fit in the remaining token budget, the call is not sent. The request timeout is the smaller of `request_timeout_seconds` and the time left before the deadline. After the call, actual usage replaces the reservation. If the provider reports more tokens than the estimate, the output allowance, or `max_tokens`, the report sets `token_overrun`. The result of that call is kept.
+Before each model call the host reserves a conservative input estimate (about one token per three characters) plus the call's maximum output allowance. Optional follow-ups and aggregation leave attempts and a token cushion for final synthesis and its first retry when retries are enabled. The reserve comes from the existing run caps. The request timeout is the smaller of `request_timeout_seconds` and the time left before the deadline. After the call, actual usage replaces the reservation. If the provider reports more tokens than the estimate, the output allowance, or `max_tokens`, the report sets `token_overrun`. The result of that call is kept.
 
 When input and output prices in USD per million tokens are both set, the report includes `approximate_cost_usd`. There is no pricing catalog.
 
@@ -107,8 +107,8 @@ The simplified architecture is unchanged. These host corrections are in place:
 
 - Retrieval is per filing and interleaved across filings and queries. A filing that is not searched is listed in `documents_not_reached`.
 - Token checks reserve an input estimate and the maximum output allowance before the request. The timeout cannot exceed the remaining deadline. Estimates and overruns are reported. Budgets are unchanged.
-- One-finding-per-company sets are batched across companies when they exceed `aggregate_threshold`. Original findings stay in the report. Optional follow-ups and aggregation leave a final-synthesis reserve.
-- Sections named in the question, or requested by the plan, stay in force for child tasks.
+- Original findings stay in the report. Optional follow-ups and aggregation leave a final-synthesis reserve.
+- Explicit sections stay in force for child tasks.
 - A statement or finding that cites evidence the model was not given is removed or qualified, and the problem is reported. Search misses and failed analysis remain in the incomplete section.
 - The JSON report includes the published answer. The optional trace includes the sanitized request and response.
 
@@ -121,11 +121,24 @@ The archived `dev-q1` run at `63506e17e43b7e569a95fe45ac06881a935beef3` complete
 - Local hybrid and cross-encoder replay of the six archived FY2024 Goldman Sachs searches reproduced the logged top six for each query. The consolidated MD&A discussion ranked 6th, 11th and 4th in the fused candidates for the three initial searches, then 3rd, 4th and 2nd after reranking. The previous interleave filled the six-passage window before reaching it. The consolidated statement was outside the 20 candidates on those archived searches. A focused query for the consolidated statements and metric brought that statement to hybrid rank 17 and reranked position 6. With the archived hits and the corrected selection, the MD&A discussion reaches slot 4 of the same six-passage window. No shared retrieval change was needed.
 - The trace contains three and seven findings from the two aggregation calls. The old validator rejected all ten because their IDs carried a `chunk:` prefix. Replay with normalized IDs accepted all ten in their original batch scopes. The final response contained cited Markdown followed by JSON with an uncited answer. The old publisher selected the JSON and fell back to intermediate findings. Text-mode replay retains the cited Markdown and drops the suffix. Replaying the old text tests publication mechanics, while the factual result depends on supplying and correctly interpreting the recovered passages in a new run.
 
-The corrections were checked locally with the archived artifacts, cached retrieval models, the canonical corpus and focused offline tests. The model, limits and overall workflow are unchanged. A fresh owner-operated `dev-q1` run is the next step for live validation, followed by different questions to test generalization.
+## Diverse live gate and reliability corrections
+
+The following reports, traces and terminal logs are archived under `.rlm-runs/` at baseline `6f539cd2aa7336d6feeae80426343d01365f66f3`.
+
+| Run | Attempts | Tokens | Corpus operations | Seconds | Estimated cost | Result |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| `dev-q1-r2` | 8 | 20,242 | 13 | 35.16 | $0.109025 | Passed. The answer cited the reported Bank of America decrease and Goldman Sachs consolidated increase, including the stated drivers. |
+| `dev-q2` | 8 | 32,461 | 12 | 76.01 | $0.214371 | Useful qualitative comparison with unsupported Pfizer product dates. |
+| `dev-q3` | 14 | 56,906 | 21 | 117.47 | $0.341147 | Failed final-answer acceptance. Synthesis truncated at the output allowance and the attempt cap prevented retry. |
+
+- **Intel scope.** The planner selected Item 7 and Item 8. Intel's investigator asked to search further, but both follow-ups stayed in those sections. The canonical FY2024 text includes an issuer-purchases subsection in the `item_1c` chunk `291a825c3be7c7c3b35376ef`. It states that Intel repurchased no shares under its program in FY2024, last repurchased in Q1 2021, and had $7.2 billion available under a $110.0 billion authorization. The Business section chunk `f2d2493ef3bd7054c60c3580` says Intel prioritized investment and did not expect repurchases until cash flows improved. With cached models and the existing index, the three restricted query replays matched the archived top six. Without that section filter, the issuer-purchases chunk ranked first for the first two archived queries and the capital-allocation chunk ranked first for the third. There is no separate canonical `item_5` for this filing. The indexed subsection provides the direct evidence. No corpus or shared retrieval changes were needed.
+- **Pfizer table.** The archived finding cited `8a854899a0f2d7b55c0e94fb`, which begins mid-table and omits the rows for Eliquis, Ibrance, Xeljanz, Vyndaqel, Xtandi and Prevnar. The immediate preceding chunk contains those rows. For example, it lists Ibrance at 2027, 2028 and 2028 across the three regions, while the answer gave a 2027–2033 range. The tightened prompt forbids completing missing rows or supplying unseen dates and directs the investigator to request the neighboring chunk when the detail matters.
+- **Visa citation.** The trace delivered the $25.0 billion authorization in `9ff9eb5d3d385b0d915b0bae`. The response cited `9ff9eb5d3d385b0bae`, so the validator rejected the finding. Replaying the same claim with the exact assigned alias `E1` attaches the original chunk. The mistyped ID still fails validation.
+- **Synthesis overhead.** Dev-q3 used one planning call, four initial investigations, three follow-ups and five aggregation calls before its truncated final response. One aggregation call had a singleton input. The final prompt still contained 33 findings and 28,577 characters. In a scripted replay using the archived 34 original findings and an unsuitable archived aggregation response, the scheduler used one aggregation batch, retained the 34 diagnostic findings and sent a 3,658-character final prompt with 12 fallback findings. It retained an attempt for recovery after replaying the archived truncation. This checks orchestration and the citation path. Factual acceptance still requires a fresh live response.
 
 ## Owner-operated live gate
 
-Run from the repository root when ready to make paid requests. The first command reruns dev-q1 with the original limits.
+Run from the repository root when ready to make paid requests. The commands use the original development limits and fresh output directories for the owner’s validation.
 
 Set the model id your account is allowed to call. A typical US inference profile is `us.anthropic.claude-sonnet-4-5-20250929-v1:0`; confirm the id in the Bedrock console.
 
@@ -153,8 +166,8 @@ These questions are not in `data/benchmark/questions.csv`. They use different co
 PYTHONPATH=Code/src python Code/examples/run_rlm_research.py \
   --question-id dev-q1 \
   --question "How did Bank of America and Goldman Sachs describe the change in net interest income between 2023 and 2024, and what causes did each company give?" \
-  --report .rlm-runs/dev-q1/report.json \
-  --trace .rlm-runs/dev-q1/trace.jsonl \
+  --report .rlm-runs/dev-q1-r3/report.json \
+  --trace .rlm-runs/dev-q1-r3/trace.jsonl \
   --max-depth 2 --max-provider-attempts 8 --max-partitions 2 \
   --max-tokens 40000 --deadline-seconds 240 --max-retries 1 \
   --max-corpus-operations 24 --passages 6 --max-queries 3 \
@@ -164,8 +177,8 @@ PYTHONPATH=Code/src python Code/examples/run_rlm_research.py \
 PYTHONPATH=Code/src python Code/examples/run_rlm_research.py \
   --question-id dev-q2 \
   --question "How do Pfizer and Johnson & Johnson describe patent expirations or loss of exclusivity in their fiscal 2024 annual reports?" \
-  --report .rlm-runs/dev-q2/report.json \
-  --trace .rlm-runs/dev-q2/trace.jsonl \
+  --report .rlm-runs/dev-q2-r2/report.json \
+  --trace .rlm-runs/dev-q2-r2/trace.jsonl \
   --max-depth 2 --max-provider-attempts 8 --max-partitions 2 \
   --max-tokens 40000 --deadline-seconds 240 --max-retries 1 \
   --max-corpus-operations 24 --passages 6 --max-queries 3 \
@@ -175,8 +188,8 @@ PYTHONPATH=Code/src python Code/examples/run_rlm_research.py \
 PYTHONPATH=Code/src python Code/examples/run_rlm_research.py \
   --question-id dev-q3 \
   --question "Across Visa, Cisco, Intel, and Meta, what did each fiscal 2024 filing say about share repurchases, and how do those descriptions differ?" \
-  --report .rlm-runs/dev-q3/report.json \
-  --trace .rlm-runs/dev-q3/trace.jsonl \
+  --report .rlm-runs/dev-q3-r2/report.json \
+  --trace .rlm-runs/dev-q3-r2/trace.jsonl \
   --max-depth 2 --max-provider-attempts 14 --max-partitions 4 \
   --max-tokens 70000 --deadline-seconds 420 --max-retries 1 \
   --max-corpus-operations 48 --passages 6 --max-queries 3 \
@@ -194,9 +207,10 @@ Read the answer and the report. Mocked tests do not satisfy this gate.
 - Provider attempts, tokens, and corpus operations are within the flags above.
 - `approximate_cost_usd` is at or below the ceiling.
 - Citations are real `chunk_id` values. Their tickers and years match the question. Opening `source_url` shows the cited passage.
-- The answer addresses that question with filing-specific content.
+- The final synthesis completes and addresses the question concisely with filing-specific content.
 - The coverage note is present, says a retrieval miss is not absence when any filing had no hit, and says the review is not exhaustive.
-- Gate 3's trace shows four initial partition calls and a final answer call.
+- Gate 2's product dates, if included, match the cited rows, regions and footnotes.
+- Gate 3's trace shows four initial partition calls. The answer compares the four filings, including Intel's directly reported inactivity and Visa's authorization when supported by the delivered excerpts.
 - A follow-up, if the model requests one, appears only after those initial calls and stays inside the named companies.
 
 Reject the gate if the answer is generic, cites the wrong company or year, treats a search miss as historical absence, or claims the filing was exhaustively reviewed.
@@ -205,16 +219,17 @@ Reject the gate if the answer is generic, cites the wrong company or year, treat
 
 - The host schedules recursion. This is not an open-ended root agent with a free corpus tool loop.
 - Citation checks prove that a delivered chunk was named. They do not prove entailment.
-- Python checks structured arithmetic and delivered citations. Correct interpretation of reporting scope, units and table columns still depends on the model. A wrong number stated only in prose can survive.
+- Python checks structured arithmetic and delivered citations. Reporting scope, units, table cells and prose facts still depend on the model's reading of the indexed passages.
+- Search is limited to canonical indexed sections. An evidence gap can persist after broadening or reading a neighbor.
 - Passage, query, and aggregation thresholds bound prompts. They can hide a relevant passage. A filing skipped because the corpus budget ran out is reported as not reached.
-- The pre-call token reserve can refuse a call that would have fit the actual, smaller usage. That refusal is `token_limit`, not a larger budget.
+- The pre-call estimate can decline work that would have fit by actual usage. A long final prompt or required calls near a cap can still prevent recovery.
 - Unrecognized company names are recorded when the planner emits them, not by guessing from arbitrary words.
 - Aggregation quality and follow-up quality depend on the model.
-- No live answer has been accepted yet.
+- The latest corrections have been checked offline. Live acceptance on the diverse gate and corpus-wide behavior remain open.
 
 ## Issue #16 status
 
-The first Claude Sonnet 4.5 run completed and failed factual acceptance. The targeted offline corrections are implemented. The owner's follow-up live run remains open.
+Dev-q1-r2 passed. Dev-q2 and dev-q3 still require live acceptance after the targeted corrections.
 
 | Acceptance item | Status |
 | --- | --- |
@@ -230,5 +245,5 @@ The first Claude Sonnet 4.5 run completed and failed factual acceptance. The tar
 | Final claims point at original passages | Tested offline with cited Markdown and scoped evidence |
 | Incomplete coverage is not called exhaustive | Implemented |
 | Tests run without paid calls | `Code/tests/test_rlm_research.py` |
-| Reproducible Claude demonstration | First dev-q1 run archived. Corrected rerun pending. |
+| Reproducible Claude demonstration | Three baseline live runs archived. Owner validation of the latest corrections is pending. |
 | Ingestion, retrieval, and RAG tests remain | Not modified by this work |
