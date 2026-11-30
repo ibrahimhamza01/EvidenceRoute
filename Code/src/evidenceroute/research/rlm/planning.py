@@ -33,7 +33,7 @@ class InformationRequirement(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid", str_strip_whitespace=True)
 
-    kind: Literal["description", "value", "change", "explanation", "relationship"]
+    kind: Literal["description", "value", "change", "difference", "explanation", "relationship"]
     subject: Annotated[str, Field(min_length=1, max_length=100)]
     related: Annotated[str, Field(min_length=1, max_length=100)] | None = None
     periods: tuple[Annotated[str, Field(min_length=1, max_length=60)], ...] = Field(default=(), max_length=4)

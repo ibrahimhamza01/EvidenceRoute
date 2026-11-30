@@ -1858,3 +1858,90 @@ Offline fixtures exercise the boundary with synthetic excerpts and scripted asse
 | Vessel arrival constraints | An earlier passage describes warehouse leases constraining storage at the same coastal terminal. The later passage supports a vessel arrival constraint. | `possible_new_needs_review`. Both findings remain available and novelty remains unresolved. |
 
 The fixtures also reject unresolved aliases, wrong periods and unsupported amounts. They exercise host decisions with scripted judgments. Live model judgment quality was outside this offline check.
+
+## Evidence-to-answer reliability repair after 5a69e4b
+
+The baseline is `5a69e4b` on `feat/rlm-hybrid-retrieval`. The saved reports under
+`.rlm-runs/generalization-5a69e4b-20261129-232305/` use the existing hybrid pipeline and
+Bedrock Sonnet 4.5. This repair uses the same collection and synthesis limits, with offline
+tests and replay against the local filing chunks. It leaves the recorded provider runs unchanged.
+
+### Confirmed causes and repairs
+
+- **Semantic assessments.** Synthesis previously needed its own assessment to close an information
+  slot even when the investigator had supplied a valid assessment for the selected finding. A
+  conclusion now carries that assessment forward when it retains the assessed claim and cites the
+  original finding with its exact spans. Case, whitespace, punctuation at the end of a sentence,
+  and a narrow positive attribution wrapper may vary. Material rewriting requires a new assessment
+  tied to the specific answer component. These remain investigator and synthesis judgments with
+  `semantic_status="unverified"`. Independent verification uses the existing workflow.
+- **References and validation.** Investigator and synthesis packets give requirements short
+  `r1`, `r2` aliases. Synthesis also constrains the `dN` choices to the current packet in its
+  tool schema. Python resolves aliases against the delivered packet before storing canonical IDs.
+  An invalid assessment, including an empty or unknown evidence reference, supplies no coverage
+  for its requirement. The finding or conclusion still goes through its own source, scope and
+  grounding checks. A fabricated primary finding reference still fails provenance validation.
+- **Scheduling.** Recovery previously selected largely by passage score and could cycle through
+  the same section even with authorized alternatives. The investigator holds a read and capture
+  within its existing limits when an alternative is available. Recovery prefers unresolved,
+  unexplored authorized locations, then complementary locations and remaining evidence. It tries
+  existing ranked candidates before falling back to an unread chunk in the alternative section.
+  Required source reads retain priority where the available slots are tight.
+- **Decomposition.** The interpreter distinguishes qualitative descriptions, quantitative changes,
+  reported levels, numeric differences, and explanations. Compilation reconciles simple
+  qualitative changes and their event context and removes a duplicate level requirement already
+  implicit in a multi-period change. Explicit multipart requests and per-filing reasons survive.
+  A section-specific information slot can use a matching authorized section when the underlying
+  source obligation allows alternatives.
+- **Grounding.** Separate parts survive a failed claim or qualification when they pass the
+  grounding checks. Adjacent exact spans from the same canonical chunk can be read together to
+  recover a unit or causal continuation. Two explicitly bound, compatible values can support a
+  comparison even when neither individual excerpt uses comparative wording. Synthesis supplies
+  the evidence-bound judgment that the values measure the requested quantity. Python validates the
+  literal operands, calculates the difference with decimal arithmetic and generates its direction
+  and units. Checkpoint validation recomputes the derived sentence from those bindings.
+- **Publication.** Combined source bindings and supported information slots determine completeness.
+  The answer shows supported components with citations and describes the remaining gaps from the
+  obligation records. Exact repetitions are merged, including their citations. Gap qualifications
+  that contradict the cited evidence or duplicate the structured gap are removed. Batch counters
+  and validation details remain in diagnostics.
+
+### Saved-report review and replay
+
+The detailed operation traces preserve delivered locators, retained findings, and rejection paths
+and codes. The rejected finding payloads are omitted. The rejected synthesis drafts behind the
+`unsupported_amount` and `unsupported_assertion` codes in these saved reports were also unavailable.
+A delivered excerpt can establish that a supported answer was possible. It cannot establish the
+wording, cited spans, or correctness of the discarded draft.
+
+| Saved report | Confirmed evidence or failure | Offline result |
+| --- | --- | --- |
+| q007 | Two rejected claims in Item 7. The delivered spans discuss Automotive revenue growth and operating expenses, distinct from Automotive operating income. Item 8 was authorized but unread. | No Automotive operating-income claim recovered. Filing-wide absence remains unestablished. |
+| q011 | Three Item 8 reads produced no retained finding. The authorized Item 1 candidate was already in the scan shortlist. | Replaying recovery on the recorded state selected the Item 1 span stating 46,500 employees and the 50% / 20% / 30% regional breakdown. |
+| q020 | The interpretation created a numerical structure-change slot and a separate transaction slot even though the transaction supplied context. | Recompiled to one qualitative slot. The saved segment conclusion covers it under replay. |
+| q021 | One delivered Item 7 span explicitly attributes the operational decline to lower Comirnaty and Paxlovid revenue, including the $3.5 billion reversal. The adjacent delivered span gives the total and operational declines separately. Three claim rejections are recorded. | The evidence permits a scoped driver answer. The discarded claims cannot be diagnosed individually from the trace. |
+| q024 | The investigator read Item 8 repeatedly while Item 7 was also authorized. No finding established fiscal 2024 iPhone units sold. | The saved evidence still supports abstention. |
+| q029-v2 | The reports record several grounding rejections and retain the magnitude and FY2023 reason. In both cited FY2024 chunks the reason follows the selected amount sentence. The answer also claimed the FY2024 reason was missing. | Recompiled to one change and two explanation slots. Replaying the saved conclusions leaves only the FY2024 reason open. Recovery selected the exact adjoining FY2024 amount and cause spans. |
+| q034 | Two findings were rejected for malformed assessment IDs, and a synthesis record was rejected for empty assessment refs. Both headcount figures were in delivered exact spans. | A reconstructed submission using those two spans passed the new year-end bindings and produced the nominal gap of about 104,233 employees from the reported counts. |
+| q042 | The two issuer components already had valid synthesis assessments. | Replay remains answered. |
+| q045-v2 | Both supported components were present in the published text. Retained investigator assessments covered the role and the $1.4 billion contribution, but synthesis supplied no valid coverage rows. | Replaying the saved conclusions with their original findings carries both assessments forward and yields answered. |
+| Multi-batch | Two comparative assessment rows used unacknowledged finding refs. The saved comparison checkpoint contains other valid comparisons. | The saved version-6 checkpoint loads and publishes its supported comparisons from the canonical corpus. Unknown refs still cannot support a comparison assessment. |
+
+Replay used one saved state per report, validated the retained findings against their recorded
+bindings where applicable, and used exact span offsets from the local corpus for the recovery and
+arithmetic checks. The q034 reconstruction supplies fresh scripted assessments. It does not recover
+the rejected model prose. The standard offline suite also exercises the real cached embedding model
+and existing local Qdrant index.
+
+```sh
+HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 PYTHONPATH=Code/src \
+  python -m pytest Code/tests/test_rlm*.py -q
+```
+
+New provider behavior, live answer rates, citation recall and independent semantic verification
+quality remain unmeasured. Alternative reads and repairs still compete for existing calls,
+packet space and deadlines. Coverage remains open when the model materially rewrites a claim
+without a valid assessment, or when the exact passages required for support cannot be captured.
+Numeric differences currently handle two compatible literal values from different issuers or filing
+years. Currency amounts, rates and explicitly labeled counts are supported. Arbitrary table
+arithmetic and unit conversion still require additional evidence or a different calculation.

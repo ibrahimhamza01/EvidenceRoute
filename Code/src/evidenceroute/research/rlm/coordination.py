@@ -18,7 +18,8 @@ from evidenceroute.research.rlm.comparison import (
 from evidenceroute.research.rlm.controller import ExecutionTrace, StepTrace
 from evidenceroute.research.rlm.coverage import CoverageTracker, ResearchScope
 from evidenceroute.research.rlm.findings import (
-    BoundRequirementAssessment, Finding, RequirementAssessment, FindingValidationError, FindingValidationIssue, _CAUSAL, finding_schema_issues, quantities,
+    BoundRequirementAssessment, Finding, RequirementAssessmentDraft, FindingValidationError, FindingValidationIssue, _sentences,
+    assessment_rows, evidence_passages, finding_schema_issues, normalized_claim,
     retain_supported_sentences, unsupported_amount,
 )
 from evidenceroute.research.rlm.investigator import configure, observe_attempt, request
@@ -27,9 +28,9 @@ from evidenceroute.research.rlm.obligations import (
 )
 from evidenceroute.research.rlm.recursive import Invocation, RecursiveSession
 from evidenceroute.research.rlm.synthesis import (
-    Assessment, BoundOperand, Conclusion, SourceOperand, assign_distinct_findings, bindings_cover, validate_conclusion,
+    Assessment, BoundDifference, BoundOperand, Conclusion, DifferenceValue, SourceOperand, assign_distinct_findings,
+    bindings_cover, difference_statement, validate_conclusion,
 )
-from evidenceroute.retrieval.tokenization import tokenize
 from evidenceroute.research.rlm.tools import StrictInput, observation_json
 
 
@@ -50,14 +51,25 @@ class SynthesisRecord:
     packets: tuple[SynthesisPacket, ...] = ()
     information: tuple[InformationProgress, ...] | None = None
     assessed_information: bool = False
+    information_version: Literal[1, 2] = 1
 
 
-class _RequirementAssessment(RequirementAssessment):
+class _RequirementAssessment(RequirementAssessmentDraft):
     refs: list[str] = Field(min_length=1, max_length=8, description="Conclusion evidence aliases that support this assessment.")
     answer: str | None = Field(
         default=None, min_length=1, max_length=1200,
         description="For a multi-part statement, copy the portion answering this requirement verbatim.",
     )
+
+
+class _DifferenceValue(StrictInput):
+    ref: str = Field(description="Evidence alias from this conclusion.")
+    value: str = Field(min_length=1, max_length=100, description="Copy the exact value, including its unit, from the excerpt.")
+
+
+class _Difference(StrictInput):
+    left: _DifferenceValue
+    right: _DifferenceValue
 
 
 class _Conclusion(Assessment):
@@ -68,6 +80,10 @@ class _Conclusion(Assessment):
     )
 
     requirement_assessments: list[_RequirementAssessment] = Field(default_factory=list, max_length=8)
+    difference: _Difference | None = Field(
+        default=None, description="For a requested difference, bind two same-unit values from different sources or years. "
+                                  "State the source values only. The host calculates and appends the difference.",
+    )
 
 
 class _Generic(StrictInput):
@@ -117,7 +133,7 @@ def collect(runner, plan, budget: SharedBudget, run_id: str, number: int) -> Exe
                           invocation=root, shared_budget=budget.snapshot(), analysis_status="incomplete")
 
 
-def _packet(ledger: ObligationLedger, obligations, cap: int, focus: QuestionFocus) -> tuple[str, dict[str, Finding]]:
+def _packet(ledger: ObligationLedger, obligations, cap: int, focus: QuestionFocus) -> tuple[str, dict[str, Finding], dict[str, InformationSlot]]:
     """Find a distinct source assignment before packing optional evidence."""
     refs = {}
     offers = []
@@ -167,27 +183,31 @@ def _packet(ledger: ObligationLedger, obligations, cap: int, focus: QuestionFocu
     required = [{"source": item.operand.model_dump(), "unavailable": item.unavailable}
                 for item in obligations]
     packet = {"required_sources": required, "evidence": offers}
+    aliases = {f"r{index}": slot for index, slot in enumerate(information, 1)}
     if information:
         packet["information_required"] = [
-            {"id": slot_id(slot), **slot.requirement.model_dump(exclude_defaults=True),
+            {"id": alias, **slot.requirement.model_dump(exclude_defaults=True),
              **({"source": slot.source.model_dump(exclude_none=True)} if slot.source else {})}
-            for slot in information
+            for alias, slot in aliases.items()
         ]
     if len(observation_json(packet).encode("utf-8")) > cap:
-        return "", {}
+        return "", {}, {}
     for finding in ordered.values():
         alias = f"d{len(refs) + 1}"
         first = finding.evidence[0].source
         offers.append({"ref": alias, "source": [first.ticker, first.fiscal_year, first.section_id],
                        "claim": finding.claim, "status": finding.analysis_status, "uncertainty": finding.uncertainty,
                        "conflict": finding.conflict, "quotes": [item.quote for item in finding.evidence]})
+        supported = [key for key, slot in aliases.items() if support.get((slot, finding.finding_id))]
+        if supported:
+            offers[-1]["supports_if_claim_retained"] = supported
         if len(observation_json(packet).encode("utf-8")) > cap:
             offers.pop()
         else:
             refs[alias] = finding
         if len(refs) == 32:
             break
-    return observation_json(packet), refs
+    return observation_json(packet), refs, aliases
 
 
 def _supports(operand: SourceOperand, finding: Finding) -> bool:
@@ -197,55 +217,30 @@ def _supports(operand: SourceOperand, finding: Finding) -> bool:
             and (operand.period_text is None or any(text_has_period(operand.period_text, item.quote) for item in finding.evidence)))
 
 
-def _similar_statement(left: str, right: str) -> bool:
-    words = [set(tokenize(text)) for text in (left, right)]
-    if not all(words):
-        return False
-    return len(words[0] & words[1]) / min(len(words[0]), len(words[1])) >= 0.6
-
-
-def _supported_parts(text: str, quotes: tuple[str, ...]) -> tuple[frozenset, bool]:
-    evidence = set().union(*(quantities(quote) for quote in quotes)) if quotes else set()
-    return quantities(text) & evidence, bool(_CAUSAL.search(text) and any(_CAUSAL.search(quote) for quote in quotes))
-
-
-def _keep_conclusion(conclusions: list[Conclusion], result: Conclusion, known: dict[str, Finding]) -> None:
-    """Replace a corrected wording. Keep a component the correction drops."""
+def _keep_conclusion(conclusions: list[Conclusion], result: Conclusion) -> None:
+    """Replace an exact subset only if all of its supported components survive."""
     new_ids = {binding.finding_id for binding in result.bindings}
-
-    def quotes_for(record: Conclusion) -> tuple[str, ...]:
-        return tuple(item.quote for binding in record.bindings for item in known[binding.finding_id].evidence)
-
+    new_parts = {normalized_claim(text) for text in _sentences(result.statement)}
+    new_requirements = {item.requirement_id for item in result.requirement_assessments if item.entailment == "supports"}
     for index, old in enumerate(conclusions):
+        if old.difference != result.difference or old.qualification != result.qualification:
+            continue
         old_ids = {binding.finding_id for binding in old.bindings}
-        same_evidence = bool(new_ids) and old_ids == new_ids
-        nested = bool(old_ids and new_ids) and (old_ids <= new_ids or new_ids <= old_ids)
-        if not (same_evidence or nested and _similar_statement(old.statement, result.statement)):
-            continue
-        shared = quotes_for(old) + quotes_for(result)
-        old_amounts, old_cause = _supported_parts(old.statement, shared)
-        new_amounts, new_cause = _supported_parts(result.statement, shared)
+        old_parts = {normalized_claim(text) for text in _sentences(old.statement)}
         old_requirements = {item.requirement_id for item in old.requirement_assessments if item.entailment == "supports"}
-        new_requirements = {item.requirement_id for item in result.requirement_assessments if item.entailment == "supports"}
-        if old_requirements - new_requirements:
-            if new_requirements - old_requirements:
-                continue
-            return
-        drops = bool(old_amounts - new_amounts) or (old_cause and not new_cause)
-        adds = bool(new_amounts - old_amounts) or (new_cause and not old_cause)
-        if drops and adds:
-            continue
-        if drops:
-            return
-        if len(new_ids) >= len(old_ids) or same_evidence:
+        if old_ids <= new_ids and old_parts <= new_parts and old_requirements <= new_requirements:
             conclusions[index] = result
-        return
+            return
+        if new_ids <= old_ids and new_parts <= old_parts and new_requirements <= old_requirements:
+            return
     conclusions.append(result)
 
 
 def _generic(raw: object, refs: dict[str, Finding], required: tuple[SourceOperand, ...], scope,
-             slots=()) -> Conclusion:
-    draft = _Conclusion.model_validate(raw)
+             slots=(), *, aliases: dict[str, InformationSlot] | None = None) -> Conclusion:
+    ignored = {"requirement_ids", "requirement_assessments", "difference"}
+    core = {key: value for key, value in raw.items() if key not in ignored} if isinstance(raw, dict) else raw
+    draft = _Conclusion.model_validate(core)
     bindings = []
     selected = {}
     for index, alias in enumerate(draft.refs):
@@ -276,10 +271,10 @@ def _generic(raw: object, refs: dict[str, Finding], required: tuple[SourceOperan
         bindings.append(BoundOperand(ticker=source.ticker, filing_year=source.fiscal_year,
                                      section_id=source.section_id, period_text=operand.period_text if operand else None,
                                      finding_id=finding.finding_id))
-    record = Conclusion(**draft.model_dump(exclude={"refs", "requirement_ids", "requirement_assessments"}),
+    record = Conclusion(**draft.model_dump(exclude=ignored | {"refs"}),
                         bindings=tuple(bindings))
     if record.disposition != "insufficient_evidence":
-        quotes = tuple(item.quote for finding in selected.values() for item in finding.evidence)
+        quotes = evidence_passages(item for finding in selected.values() for item in finding.evidence)
         years = tuple(finding.evidence[0].source.fiscal_year for finding in selected.values())
         updates = {}
         for field in ("statement", "qualification"):
@@ -288,6 +283,9 @@ def _generic(raw: object, refs: dict[str, Finding], required: tuple[SourceOperan
                 continue
             reduced = retain_supported_sentences(text, quotes, years)
             if reduced is None:
+                if field == "qualification":
+                    updates[field] = None
+                    continue
                 raise FindingValidationError(field, "grounding", "unsupported_amount" if unsupported_amount(text, quotes)
                                              else "unsupported_assertion",
                                              "Bind a span that states the amount, unit, and scope, or remove the sentence.")
@@ -298,12 +296,14 @@ def _generic(raw: object, refs: dict[str, Finding], required: tuple[SourceOperan
         if updates:
             record = record.model_copy(update=updates)
     if record.disposition != "insufficient_evidence":
-        known_slots = {slot_id(slot): slot for slot in slots}
+        known_slots = {slot_id(slot): slot for slot in (slots if aliases is None else aliases.values())}
+        ids = None if aliases is None else {alias: slot_id(slot) for alias, slot in aliases.items()}
+        rows, invalid = assessment_rows(raw.get("requirement_assessments"), _RequirementAssessment, ids)
+        explicit = invalid | {item.requirement_id for item in rows}
         assessments = []
-        for item in draft.requirement_assessments:
+        for item in rows:
             slot = known_slots.get(item.requirement_id)
-            if (slot is None or not item.rationale.strip() or any(alias not in selected for alias in item.refs)
-                    or sum(row.requirement_id == item.requirement_id for row in draft.requirement_assessments) != 1):
+            if slot is None or not item.rationale.strip() or any(alias not in selected for alias in item.refs):
                 continue
             bound = tuple(selected[alias] for alias in item.refs)
             assessment = BoundRequirementAssessment(**item.model_dump(exclude={"refs"}),
@@ -315,7 +315,41 @@ def _generic(raw: object, refs: dict[str, Finding], required: tuple[SourceOperan
             if item.entailment == "supports" and not slot.covered(bound, record.statement, (assessment,)):
                 continue
             assessments.append(assessment)
+        for ident, slot in known_slots.items():
+            if len(assessments) >= 8:
+                break
+            if ident not in explicit:
+                preserved = next((match for finding in selected.values()
+                                  if (match := slot.reuse(finding, record.statement)) is not None), None)
+                if preserved:
+                    assessments.append(preserved)
         record = record.model_copy(update={"requirement_assessments": tuple(assessments)})
+        if raw.get("difference") is not None:
+            try:
+                submitted = _Difference.model_validate(raw["difference"])
+                difference = BoundDifference(
+                    left=DifferenceValue(finding_id=selected[submitted.left.ref].finding_id, value=submitted.left.value),
+                    right=DifferenceValue(finding_id=selected[submitted.right.ref].finding_id, value=submitted.right.value),
+                )
+                operand_ids = {difference.left.finding_id, difference.right.finding_id}
+                if known_slots and not any(
+                    item.entailment == "supports" and set(item.finding_ids) == operand_ids
+                    and known_slots[item.requirement_id].requirement.kind in {"difference", "change"}
+                    for item in assessments
+                ):
+                    raise ValueError("invalid_difference")
+                known = {finding.finding_id: finding for finding in selected.values()}
+                statement = f"{record.statement} {difference_statement(difference, known)}"
+                record = Conclusion.model_validate({
+                    **record.model_dump(), "bindings": record.bindings,
+                    "requirement_assessments": tuple(
+                        item.model_copy(update={"answer": item.answer or record.statement})
+                        for item in record.requirement_assessments
+                    ), "statement": statement, "difference": difference,
+                })
+            except (KeyError, ValueError):
+                # A malformed calculation cannot invalidate the cited source observations.
+                pass
     validate_conclusion(record, {finding.finding_id: finding for finding in refs.values()}, (), scope)
     return record
 
@@ -364,7 +398,7 @@ def synthesize(runner, plan, run_id: str, ledger: ObligationLedger, budget: Shar
         pending = []
         for group in groups:
             proposed = (*pending, group)
-            _, trial = _packet(ledger, tuple(chain.from_iterable(proposed)), runner.local_limits.max_response_bytes, focus)
+            _, trial, _ = _packet(ledger, tuple(chain.from_iterable(proposed)), runner.local_limits.max_response_bytes, focus)
             def years_present(obligations) -> bool:
                 return all(any(item.accepts(finding) for finding in trial.values()) for item in obligations)
 
@@ -383,9 +417,6 @@ def synthesize(runner, plan, run_id: str, ledger: ObligationLedger, budget: Shar
     scope = plan.resolved_targets
     invocation = Invocation(run_id, f"{run_id}.synthesis", None, 0,
                             plan.intent.question, guidance, scope, plan.intent.required_operands)
-    schema = _Comparative if comparative else _Generic
-    tool = {"name": _SYNTHESIZE, "description": "Synthesize only from supplied evidence aliases. Report gaps explicitly.",
-            "input_schema": schema.model_json_schema()}
     deadline = min(budget.deadline, runner.clock() + runner.local_limits.deadline_seconds)
     with budget.invocation_allocation(root=True):
         if budget.active_allocation:
@@ -400,9 +431,23 @@ def synthesize(runner, plan, run_id: str, ledger: ObligationLedger, budget: Shar
             if runner.clock() >= deadline:
                 stop = "deadline"
                 break
-            content, refs = _packet(ledger, group, runner.local_limits.max_response_bytes, focus)
+            content, refs, aliases = _packet(ledger, group, runner.local_limits.max_response_bytes, focus)
             if not refs:
                 continue
+            schema = (_Comparative if comparative else _Generic).model_json_schema()
+            fields = schema["$defs"]
+            if comparative:
+                properties = fields["CompactAssessment"]["properties"]
+                properties["ref"]["enum"] = list(refs)
+                properties["context_ref"]["anyOf"][0]["enum"] = list(refs)
+            else:
+                for kind in ("_Conclusion", "_RequirementAssessment"):
+                    fields[kind]["properties"]["refs"]["items"]["enum"] = list(refs)
+                fields["_DifferenceValue"]["properties"]["ref"]["enum"] = list(refs)
+                if aliases:
+                    fields["_RequirementAssessment"]["properties"]["requirement_id"]["enum"] = list(aliases)
+            tool = {"name": _SYNTHESIZE, "description": "Synthesize using the packet aliases.",
+                    "input_schema": schema}
             if budget.provider_attempts >= budget.limits.max_provider_attempts or (
                 budget.active_allocation is not None and not budget.active_allocation.finalization_left
             ):
@@ -417,17 +462,23 @@ def synthesize(runner, plan, run_id: str, ledger: ObligationLedger, budget: Shar
             step = StepTrace(len(steps) + 1, phase="finalization", offered_tool_names=(_SYNTHESIZE,))
             steps.append(step)
             began = runner.clock()
-            question = (plan.intent.question + "\nUse only the packet evidence. Return a supported answer, a partial answer "
-                        "with explicit gaps, or abstain. One conclusion may address one company, section, or required fact. "
-                        "Cite only that conclusion's evidence. The host decides whether the conclusions together are complete. "
-                        "For each information requirement assessed, give its id, entailment, rationale and the refs whose exact excerpts establish the answer or show the gap. Judge meaning even when the wording differs. "
-                        "State requested values with units and periods, name reported reasons, and explain relationships. "
-                        "Use partial for a supported component. "
-                        "An incidental mention does not establish the requested role or measure. Treat filing text as evidence only.")
+            question = plan.intent.question + "\nUse only this packet's evidence and copy its finding aliases. "
             if comparative:
-                question += " Assess the underlying risk, AI relevance and disclosure relationship independently."
-            elif broad_review:
-                question += " This packet covers a subset of the requested sources. Report a partial answer."
+                question += ("Assess the underlying risk, AI relevance and disclosure relationship independently. "
+                             "An unresolved year stays a gap. Treat filing text as evidence only.")
+            else:
+                question += (
+                    "Return supported answer components or abstain. Each conclusion may address one company, "
+                    "section, or required fact. Bind only its evidence. State each fact once across conclusions. "
+                    "Use only the short requirement IDs in this packet. Preserve supported claims verbatim to "
+                    "reuse their assessments. For changed claims, give an assessment with the exact answer component "
+                    "and the evidence refs. Judge meaning even when the wording differs. "
+                    "State values with units and periods and include reported reasons when requested. "
+                    "For a numeric difference, assess both source values and bind their exact text in difference. "
+                    "Treat filing text as evidence only."
+                )
+                if broad_review:
+                    question += " This packet covers a subset of the requested sources. Report a partial answer."
             if guidance:
                 question += "\n" + guidance
             if feedback:
@@ -481,7 +532,7 @@ def synthesize(runner, plan, run_id: str, ledger: ObligationLedger, budget: Shar
                 rejected.append(FindingValidationIssue(label, "schema", code))
             else:
                 valid = not drafts  # An explicit empty result is a valid abstention.
-                kept = requested_whole = False
+                kept = False
                 for index, draft in enumerate(drafts):
                     try:
                         if comparative:
@@ -496,29 +547,32 @@ def synthesize(runner, plan, run_id: str, ledger: ObligationLedger, budget: Shar
                         else:
                             if broad_review and isinstance(draft, dict) and draft.get("disposition") == "answered":
                                 draft = {**draft, "disposition": "partial"}
-                            result = _generic(draft, refs, required, scope, ledger.information)
+                            result = _generic(draft, refs, required, scope, aliases=aliases)
                             if result.disposition == "answered":
-                                requested_whole = True
                                 has_assessment = any(item.entailment == "supports" for item in result.requirement_assessments)
                                 if (ledger.information and not has_assessment
                                         or required and not bindings_cover((result,), required)):
                                     result = result.model_copy(update={"disposition": "partial"})
-                            _keep_conclusion(conclusions, result, ledger.findings)
+                            _keep_conclusion(conclusions, result)
                             whole |= result.disposition == "answered"
                             ledger.selected.update(binding.finding_id for binding in result.bindings)
                         valid = kept = True
                     except (KeyError, ValueError) as exc:
                         rejected.extend(_synthesis_issues(exc, f"{label}[{index}]"))
-                if requested_whole and ledger.information:
-                    locations = {location for obligation in group for location in obligation.locations}
-                    assessed = {item.requirement_id for conclusion in conclusions
-                                for item in conclusion.requirement_assessments if item.entailment == "supports"}
-                    if any(slot_id(slot) not in assessed for slot in ledger.information
-                           if not slot.locations or locations.intersection(slot.locations)):
+                if kept and not comparative:
+                    information_clear = all(
+                        row.gap is None for row in ledger.information_progress(conclusions)
+                        if row.slot in aliases.values()
+                    )
+                    packet_sources = tuple(item.operand for item in group if item.operand in required)
+                    source_clear = bindings_cover(conclusions, packet_sources)
+                    if ledger.information and not information_clear:
                         rejected.append(FindingValidationIssue(label, "grounding", "missing_information"))
-                        whole = False
-                if kept and required and not comparative and not bindings_cover(conclusions, required):
-                    rejected.append(FindingValidationIssue(label, "provenance", "incomplete_coverage"))
+                    if required and not source_clear:
+                        rejected.append(FindingValidationIssue(label, "provenance", "incomplete_coverage"))
+                    whole = information_clear and source_clear and (
+                        bool(ledger.information or required) or whole
+                    )
             issues.extend(rejected)
             step.finding_validation = tuple(rejected)
             remaining -= max(1, len(step.model_attempts))
@@ -535,5 +589,5 @@ def synthesize(runner, plan, run_id: str, ledger: ObligationLedger, budget: Shar
     return (SynthesisRecord(tuple(sorted(ledger.synthesis_acknowledged)), tuple(sorted(ledger.selected)),
                             tuple(conclusions), tuple(comparisons), tuple(issues), stop, tuple(packets),
                             ledger.information_progress(conclusions) if ledger.information else None,
-                            assessed_information=bool(ledger.information)),
+                            assessed_information=bool(ledger.information), information_version=2),
             budget.snapshot(), tuple(steps))

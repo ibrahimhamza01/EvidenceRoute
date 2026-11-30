@@ -13,10 +13,10 @@ from evidenceroute.research.rlm.comparison import Comparison, ResolvedReferenceA
 from evidenceroute.research.rlm.corpus_research import CorpusUsage
 from evidenceroute.research.rlm.coverage import SectionTarget
 from evidenceroute.research.rlm.environment import CorpusEnvironment
-from evidenceroute.research.rlm.findings import MAX_FINDINGS, Finding, FindingEvidence, unsupported_amount
+from evidenceroute.research.rlm.findings import MAX_FINDINGS, Finding, FindingEvidence, evidence_passages, unsupported_amount
 from evidenceroute.research.rlm.planning import ResearchPlan, resolve_research_plan
 from evidenceroute.research.rlm.research_coverage import InvocationOutcome, _Access, _target_coverage
-from evidenceroute.research.rlm.synthesis import validate_conclusion
+from evidenceroute.research.rlm.synthesis import conclusion_base_statement, validate_conclusion
 from evidenceroute.research.rlm.spans import passage_spans
 from evidenceroute.research.rlm.tools import EvidenceRef
 from evidenceroute.research.rlm.verification_records import comparison_id, validate_review_evidence
@@ -378,13 +378,13 @@ def _validate_coordinated(run, plan, canonical, known: dict[str, Finding]) -> No
              "Checkpoint omits assessed information progress.")
     if record.information is not None:
         obligations = tuple(row.obligation for row in run.obligations)
-        information = compile_information(plan, obligations)
+        information = compile_information(plan, obligations, legacy=record.information_version == 1)
         ledger = ObligationLedger(obligations, findings=known, synthesis_acknowledged=acknowledged,
                                   selected=selected, information=information)
         expected = ledger.information_progress(record.conclusions)
         _require(tuple(row.slot for row in record.information) == information,
                  "Checkpoint information requirements differ from its canonical plan.")
-        if record.assessed_information:
+        if record.assessed_information and record.information_version == 2:
             _require(all(
                 a.gap == b.gap and set(a.validated_findings) == set(b.validated_findings)
                 and set(a.synthesis_acknowledged) == set(b.synthesis_acknowledged)
@@ -413,14 +413,20 @@ def _validate_coordinated(run, plan, canonical, known: dict[str, Finding]) -> No
                          and (item.entailment != "supports" or slot.covered(
                              tuple(bound.values()), conclusion.statement, assessments
                          )), "Checkpoint requirement assessment lacks its cited evidence.")
+            if conclusion.difference is not None and information:
+                operands = {conclusion.difference.left.finding_id, conclusion.difference.right.finding_id}
+                _require(any(item.entailment == "supports" and set(item.finding_ids) == operands
+                             and slots[item.requirement_id].requirement.kind in {"change", "difference"}
+                             for item in assessments), "Checkpoint difference lacks a supported measurement comparison.")
             if record.assessed_information and information and conclusion.disposition == "answered":
                 _require(any(item.entailment == "supports" for item in assessments),
                          "Checkpoint whole answer lacks a supported requirement assessment.")
         for conclusion in record.conclusions:
             if conclusion.disposition != "insufficient_evidence":
-                quotes = tuple(item.quote for binding in conclusion.bindings for item in known[binding.finding_id].evidence)
+                quotes = evidence_passages(item for binding in conclusion.bindings
+                                           for item in known[binding.finding_id].evidence)
                 _require(not any(unsupported_amount(text, quotes) for text in
-                                 (conclusion.statement, conclusion.qualification) if text),
+                                 (conclusion_base_statement(conclusion, known), conclusion.qualification) if text),
                          "Checkpoint conclusion asserts an unsupported quantity.")
     for row in run.obligations:
         permitted = set(row.obligation.locations)

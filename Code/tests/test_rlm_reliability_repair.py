@@ -219,10 +219,10 @@ def test_correction_keeps_an_independently_supported_cause():
     )
     shortened = full.model_copy(update={"statement": "Berth revenue was $4.2 million."})
     kept = [full]
-    _keep_conclusion(kept, shortened, {"f1": finding})
+    _keep_conclusion(kept, shortened)
     assert kept == [full]
     reworded = full.model_copy(update={"statement": "Berth revenue was $4.2 million. The decrease was due to lower pilot fees."})
-    _keep_conclusion(kept, reworded, {"f1": finding})
+    _keep_conclusion(kept, reworded)
     assert kept == [reworded]
 
 
@@ -377,3 +377,118 @@ def test_discovery_reserves_a_lexical_match_and_skips_a_covered_follow_up_query(
     assert occupancy.chunk_id not in {hit.chunk_id for hit in chosen}
     assert len(retriever.filters) == 2
     assert all(call[1] is not None and call[1].document_ids == (filing.document_id,) for call in retriever.filters)
+
+
+def test_packet_assessment_is_reused_only_with_the_unchanged_claim_and_reference():
+    slot = _slot("description", "harbor access policy")
+    finding = _finding("f1", "The harbor now admits overnight operators.")
+    assessed = RequirementAssessment(requirement_id=slot_id(slot), entailment="supports",
+                                    rationale="The cited sentence describes the new access policy.")
+    finding = replace(finding, requirement_assessments=(assessed,))
+    refs = {"d1": finding}
+    kwargs = {"aliases": {"r1": slot}}
+    draft = {"statement": finding.claim, "disposition": "partial", "refs": ["d1"]}
+    unchanged = _generic(draft, refs, (), None, **kwargs)
+    assert slot.covered((finding,), unchanged.statement, unchanged.requirement_assessments)
+    assert unchanged.semantic_status == "unverified"
+
+    changed = _generic({**draft, "statement": "The harbor now admits overnight visitors."}, refs, (), None, **kwargs)
+    assert not changed.requirement_assessments
+
+    for metadata in (
+        [{"requirement_id": "r1", "entailment": "supports", "rationale": "Matched.", "refs": []}],
+        [{"requirement_id": "r1", "entailment": "supports", "rationale": "Matched.", "refs": ["d99"]}],
+    ):
+        kept = _generic({**draft, "requirement_assessments": metadata}, refs, (), None, **kwargs)
+        assert kept.statement == finding.claim
+        assert kept.bindings == unchanged.bindings
+        assert not kept.requirement_assessments
+    with pytest.raises(FindingValidationError, match="Select only aliases"):
+        _generic({**draft, "refs": ["d99"]}, refs, (), None, **kwargs)
+
+
+def test_numeric_difference_is_calculated_from_literal_compatible_source_values():
+    from evidenceroute.research.rlm.obligations import ObligationLedger
+    from evidenceroute.research.rlm.synthesis import validate_conclusion
+
+    earlier = _finding("first", "The harbor reported approximately 46,500 employees at December 31, 2023.", 2023)
+    later = _finding("second", "The harbor reported 47,700 employees at December 31, 2024.", 2024)
+    slot = _slot("difference", "number of employees")
+    refs = {"d1": earlier, "d2": later}
+    args = {
+        "statement": earlier.claim + " " + later.claim, "disposition": "partial", "refs": list(refs),
+        "requirement_assessments": [{"requirement_id": "r1", "entailment": "supports",
+                                     "rationale": "Both source values measure headcount.", "refs": list(refs)}],
+    }
+    difference = {"left": {"ref": "d1", "value": "46,500 employees"},
+                  "right": {"ref": "d2", "value": "47,700 employees"}}
+    known = {finding.finding_id: finding for finding in refs.values()}
+    ledger = ObligationLedger((), findings=known, information=(slot,))
+
+    result = _generic({**args, "difference": difference}, refs, (), None, aliases={"r1": slot})
+    assert "FY2024) was about 1,200 employees higher" in result.statement
+    assert ledger.information_progress((result,))[0].gap is None
+    with pytest.raises(ValueError, match="invalid_difference"):
+        validate_conclusion(result.model_copy(update={"statement": result.statement.replace("1,200", "1,299")}),
+                            known, (), None)
+
+    for replacement in ({"ref": "d9", "value": "47,700 employees"},
+                        {"ref": "d2", "value": "47,700"},
+                        {"ref": "d2", "value": "47,799 employees"}):
+        kept = _generic({**args, "difference": {**difference, "right": replacement}},
+                        refs, (), None, aliases={"r1": slot})
+        assert kept.statement == args["statement"] and kept.difference is None
+        assert ledger.information_progress((kept,))[0].gap is not None
+
+
+def test_adjacent_exact_spans_supply_units_and_a_causal_continuation():
+    from evidenceroute.research.rlm.findings import evidence_passages
+
+    source = _ref(2024)
+    start = "Berth revenue was $4.2"
+    end = "million in FY2024. The decrease was due to lower pilot fees."
+    parts = (FindingEvidence(source, start, f"0:{len(start)}"),
+             FindingEvidence(source, end, f"{len(start)+1}:{len(start)+1+len(end)}"))
+    finding = replace(_finding("split", start), evidence=parts)
+    statement = "Berth revenue was $4.2 million in FY2024 due to lower pilot fees."
+    assert retain_supported_sentences(statement, (start, end), (2024,)) is None
+    assert retain_supported_sentences(statement, evidence_passages(parts), (2024,)) == statement
+    assert not unsupported_assertion("Berth revenue was lower compared with FY2023.",
+                                     ("Berth revenue was $4.2 million in FY2024.",
+                                      "Berth revenue was $5 million in FY2023."), (2023, 2024))
+    assert unsupported_assertion("The company stopped disclosing berth revenue in FY2024.",
+                                 evidence_passages(finding.evidence), (2024,))
+
+
+def test_information_compilation_distinguishes_structure_from_requested_amounts():
+    from evidenceroute.research.rlm.obligations import Obligation, compile_information
+    from evidenceroute.research.rlm.synthesis import SourceOperand
+
+    pair = SectionTarget("northwind-doc", "item_7")
+    obligation = Obligation(SourceOperand(ticker="NWRD", filing_year=2024, section_id="item_7"), (pair,))
+    intent = ResearchIntent(
+        company_selection="explicit", companies=("NWRD",), fiscal_years=(2024,), section_ids=("item_7",),
+        objective="review", topic="Port operations", comprehensive=False, inferred_fields=(),
+        question="How did Northwind's operating structure change after the harbor transfer?",
+        information_requirements=(
+            InformationRequirement(kind="description", subject="operating structure after harbor transfer"),
+            InformationRequirement(kind="description", subject="harbor transfer transaction"),
+            InformationRequirement(kind="change", subject="operating structure", related="harbor transfer"),
+        ),
+    )
+    plan = ResearchPlan(intent, ("NWRD",), (CompanyPartition("NWRD", intent.question, (pair,)),), ())
+    slot, = compile_information(plan, (obligation,))
+    assert slot.requirement.kind == "description"
+    assert slot.grounded(_finding("f1", "The harbor offices now report to operations."))
+
+    intent = intent.model_copy(update={
+        "question": "How did berth revenue change from 2023 to 2024, and what reason did Northwind give?",
+        "information_requirements": (
+            InformationRequirement(kind="value", subject="berth revenue", per_source=True),
+            InformationRequirement(kind="change", subject="berth revenue"),
+            InformationRequirement(kind="explanation", subject="berth revenue change"),
+        ),
+    })
+    slots = compile_information(replace(plan, intent=intent), (obligation,))
+    assert [slot.requirement.kind for slot in slots] == ["change", "explanation"]
+    assert slots[0].requirement.periods == ("2023", "2024")

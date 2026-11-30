@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from evidenceroute.research.rlm.coverage import SectionTarget
 from evidenceroute.research.rlm.discovery import _MEASURE_QUALIFIERS, _SECTION_ALIASES
 from evidenceroute.research.rlm.environment import CorpusEnvironment
-from evidenceroute.research.rlm.findings import BoundRequirementAssessment, Finding, _CAUSAL, finding_signature, quantities
+from evidenceroute.research.rlm.findings import BoundRequirementAssessment, Finding, _CAUSAL, evidence_passages, finding_signature, normalized_claim, quantities
 from evidenceroute.research.rlm.planning import InformationRequirement, ResearchPlan
 from evidenceroute.research.rlm.synthesis import SourceOperand, distinct_operand_support
 from evidenceroute.research.rlm.tools import EvidenceRef
@@ -26,6 +26,10 @@ _RELATION = re.compile(r"\b(?:use[sd]?|using|rely|relies|reliance|depend\w*|supp
                        r"responsib\w*|partner\w*|manufactur\w*|work\w* with|role in)\b", re.I)
 _METRIC = re.compile(r"\b(?:revenue|sales|income|profit|loss|margin|cost|spending|expense|"
                      r"units?|volume|headcount|capacity|cash flow|debt|assets?|share|rate)s?\b", re.I)
+_QUALITATIVE = re.compile(
+    r"\b(?:polic(?:y|ies)|governance|restructur\w*|(?:organizational|business|reporting|segment) structure)\b", re.I,
+)
+_SIZE_REQUEST = re.compile(r"\b(?:how (?:many|much)|by what (?:amount|percentage)|percentage change)\b", re.I)
 _BETWEEN_YEARS = re.compile(r"\b(?:from|between)\s+((?:FY\s*)?(?:19|20)\d{2})\s+"
                             r"(?:to|and)\s+((?:FY\s*)?(?:19|20)\d{2})\b", re.I)
 _STOP = frozenset({"the", "a", "an", "in", "of", "on", "and", "as", "to", "for", "by", "s", "its",
@@ -113,6 +117,11 @@ def _year_mentions(text: str, year: str) -> list[tuple[str, bool]]:
 
 
 def _period_in(period: str, text: str, *, reporting_only: bool = False) -> bool:
+    year_end = re.fullmatch(r"(?:at )?(?:the )?(?:end of|year[- ]end) ((?:19|20)\d{2})", period, re.I)
+    if year_end:
+        year = year_end[1]
+        return bool(re.search(rf"\b(?:December\s+31,?\s+{year}|{year}[- ]year[- ]end|"
+                              rf"year[- ]end(?: of)? {year}|end of {year})\b", text, re.I))
     label = _period_label(period)
     if label is None:
         pattern = r"\b" + r"\W+".join(map(re.escape, tokenize(period, remove_stopwords=False))) + r"\b"
@@ -195,6 +204,7 @@ _COMPATIBLE_KINDS = {
     "relationship": frozenset({"description", "relationship"}),
     "value": frozenset({"value"}),
     "change": frozenset({"change"}),
+    "difference": frozenset({"difference"}),
     "explanation": frozenset({"explanation"}),
 }
 
@@ -225,7 +235,7 @@ def slot_id(slot: "InformationSlot") -> str:
     return "r" + hashlib.sha256(raw.encode()).hexdigest()[:10]
 
 
-def _fallback_requirements(plan: ResearchPlan) -> tuple[InformationRequirement, ...]:
+def _fallback_requirements(plan: ResearchPlan, *, legacy: bool = False) -> tuple[InformationRequirement, ...]:
     """Handle explicit quantitative and multi-part requests in older intents."""
     clauses = re.split(r"\s*,?\s+and\s+(?=(?:what|why|how|whether)\b)|[;?]\s*",
                        plan.intent.question.strip(), flags=re.I)
@@ -239,7 +249,8 @@ def _fallback_requirements(plan: ResearchPlan) -> tuple[InformationRequirement, 
                            r"(?:\s+(?:chang\w*|increas\w*|decreas\w*|declin\w*|from|between|in|during)\b|$)",
                            clause, re.I)
         periods = _BETWEEN_YEARS.search(clause)
-        if metric and periods and _METRIC.search(metric[1]):
+        if (metric and periods and _METRIC.search(metric[1])
+                and (legacy or not (_QUALITATIVE.search(metric[1]) or re.match(r"\s*why\b", clause, re.I)))):
             subject = re.sub(r"^.*?['’]s\s+", "", metric[1])
             if len(subject) <= 100:
                 last_metric = subject
@@ -347,7 +358,8 @@ class InformationSlot:
             years = {str(year) for _, year in passages} | set(_EXPLICIT_YEAR.findall(" ".join(text for text, _ in passages)))
             if set(_EXPLICIT_YEAR.findall(answer)) - years:
                 return False
-        evidence_values = set().union(*(quantities(text, include_counts=True) for text, _ in passages))
+        evidence_values = set().union(*(quantities(text, include_counts=True)
+                                        for text in evidence_passages(part for f in findings for part in f.evidence)))
         if answer is None:
             return bool(evidence_values)
         values = quantities(answer, include_counts=True)
@@ -371,6 +383,8 @@ class InformationSlot:
     def responsive_clauses(self, text: str, *, require_change: bool = False) -> tuple[str, ...]:
         item = self.requirement
         subject, related = _words(item.subject), _words(item.related or "")
+        if item.kind == "explanation":
+            subject -= {"change"}
         if not subject:
             return ()
         direct = []
@@ -421,6 +435,32 @@ class InformationSlot:
         assessments = [item for item in finding.requirement_assessments if item.requirement_id == ident]
         return (len(assessments) == 1 and assessments[0].entailment == "supports"
                 and bool(assessments[0].rationale.strip()) and self.grounded_binding((finding,), finding.claim))
+
+    def reuse(self, finding: Finding, statement: str) -> BoundRequirementAssessment | None:
+        """Carry an assessment only with the complete assessed wording and its original finding."""
+        if self.requirement.kind == "difference" or not self.support(finding):
+            return None
+        candidates = [statement, *re.split(r"(?<=[.!?])\s+|\n+", statement)]
+        for sentence in candidates:
+            if normalized_claim(sentence) == normalized_claim(finding.claim):
+                component = sentence
+            else:
+                # Permit a positive attribution around an otherwise verbatim claim.
+                attribution = re.match(
+                    r"^(?:(?:In|According to) [^,.;]+, )?(?:[\w&.-]+ ){1,6}(?:states?|reports?|said) that ",
+                    sentence,
+                )
+                ordinal = re.match(r"^(?:First|Second|Third), ", sentence)
+                prefix = attribution or ordinal
+                if not prefix:
+                    continue
+                component = sentence[prefix.end():]
+                if normalized_claim(component) != normalized_claim(finding.claim):
+                    continue
+            assessed = next(item for item in finding.requirement_assessments if item.requirement_id == slot_id(self))
+            return BoundRequirementAssessment(**assessed.model_dump(), finding_ids=(finding.finding_id,),
+                                              answer=component)
+        return None
 
     def evidence_periods(self, findings: tuple[Finding, ...]) -> set[str]:
         """Use local ranking signals to prioritize retrieval of missing periods."""
@@ -508,11 +548,40 @@ def compile_obligations(plan: ResearchPlan, corpus: CorpusEnvironment) -> tuple[
     return tuple(result)
 
 
-def compile_information(plan: ResearchPlan, obligations: tuple[Obligation, ...]) -> tuple[InformationSlot, ...]:
+def _interpreted_components(plan: ResearchPlan) -> list[InformationRequirement]:
+    """Normalize dependencies in simple question shapes before adding fallback requirements."""
+    question = plan.intent.question
+    requirements = list(dict.fromkeys(plan.intent.information_requirements))
+    event = re.fullmatch(r"How (?:did|has|have) (.+?) chang\w* (?:after|following|since) ([^?;]+)\?",
+                         question.strip(), re.I)
+    if (event and not _METRIC.search(event[1]) and not re.search(r"\bnumber of\b|\bcounts?\b", event[1], re.I)
+            and not re.search(r"[,;]|\band (?:what|why|how|whether)\b", event[2], re.I)):
+        contextual = _words(event[2]) | {"event", "transaction", "process"}
+        main = _words(event[1])
+        descriptions = [item for item in requirements if item.kind == "description"
+                        and _words(item.subject).intersection(main)]
+        requirements = [
+            item.model_copy(update={"kind": "description"}) if item.kind == "change" else item
+            for item in requirements
+            if not (item.kind == "description" and _words(item.subject) <= contextual)
+            and not (item.kind == "change" and any(_words(item.subject).intersection(main) and
+                                                  _words(desc.subject).intersection(_words(item.subject)) - contextual
+                                                  for desc in descriptions))
+        ]
+        if not requirements and len(event[1]) <= 100:
+            requirements.append(InformationRequirement(kind="description", subject=event[1], related=event[2][:100]))
+    return list(dict.fromkeys(
+        item.model_copy(update={"kind": "description"})
+        if item.kind == "change" and _QUALITATIVE.search(item.subject) and not _SIZE_REQUEST.search(question)
+        else item for item in requirements
+    ))
+
+
+def compile_information(plan: ResearchPlan, obligations: tuple[Obligation, ...], *, legacy: bool = False) -> tuple[InformationSlot, ...]:
     if plan.intent.objective != "review":
         return ()
-    requirements = list(plan.intent.information_requirements)
-    for explicit in _fallback_requirements(plan):
+    requirements = list(plan.intent.information_requirements) if legacy else _interpreted_components(plan)
+    for explicit in _fallback_requirements(plan, legacy=legacy):
         match = next((index for index, item in enumerate(requirements) if _same_component(item, explicit)), None)
         if match is None:
             requirements.append(explicit)
@@ -524,14 +593,32 @@ def compile_information(plan: ResearchPlan, obligations: tuple[Obligation, ...])
                 "related": explicit.related or item.related,
                 "per_source": explicit.per_source or item.per_source,
             })
+    if not legacy and not re.search(r"\band\s+(?:what (?:was|were)|how (?:many|much))\b|\blevels? in each\b",
+                     plan.intent.question, re.I):
+        changes = [item for item in requirements if item.kind == "change" and len(item.periods) > 1]
+        requirements = [item for item in requirements if not (
+            item.kind == "value" and any(item.section_id in (None, change.section_id)
+                                         and change.related == item.related
+                                         and _words(item.subject) == _words(change.subject)
+                                         and (item.per_source or len(item.periods) > 1)
+                                         for change in changes)
+        )]
+    values = [item for item in requirements if item.kind == "value" and item.per_source]
+    if (not legacy and len(values) == 1 and len(obligations) > 1 and not any(item.kind == "difference" for item in requirements)
+            and re.search(r"\bby (?:roughly |about |approximately )?how (?:many|much)\b", plan.intent.question, re.I)):
+        requirements.append(values[0].model_copy(update={"kind": "difference", "per_source": False}))
     slots = []
     for item in requirements:
-        sources = [obligation for obligation in obligations
-                   if item.section_id in (None, obligation.operand.section_id)]
+        sources = [obligation for obligation in obligations if
+                   (item.section_id in (None, obligation.operand.section_id) if legacy else
+                    item.section_id is None or obligation.operand.section_id in (None, item.section_id))]
         if item.per_source and sources:
-            slots.extend(InformationSlot(item, source.locations, source.operand) for source in sources)
+            slots.extend(InformationSlot(item, tuple(pair for pair in source.locations
+                                                     if item.section_id in (None, pair.section_id)), source.operand)
+                         for source in sources)
         else:
-            locations = tuple(dict.fromkeys(pair for source in sources for pair in source.locations))
+            locations = tuple(dict.fromkeys(pair for source in sources for pair in source.locations
+                                            if item.section_id in (None, pair.section_id)))
             slots.append(InformationSlot(item, locations))
     return tuple(dict.fromkeys(slots))
 
@@ -563,7 +650,8 @@ class ObligationLedger:
 
     def unresolved(self, partitions: tuple[SectionTarget, ...], findings: tuple[Finding, ...]) -> tuple[InformationSlot, ...]:
         scope = set(partitions)
-        return tuple(item for item in self.information if scope.intersection(item.locations) and not item.covered(findings))
+        return tuple(item for item in self.information if item.requirement.kind != "difference"
+                     and scope.intersection(item.locations) and not item.covered(findings))
 
     def next_locations(self, slot: InformationSlot) -> tuple[SectionTarget, ...]:
         """For a multi-period gap, prefer the authorized filings for missing years."""
@@ -599,10 +687,18 @@ class ObligationLedger:
             validated = tuple(finding.finding_id for finding in in_scope if slot.grounded(finding))
             offered = tuple(fid for fid in validated if fid in self.synthesis_acknowledged)
             selected = tuple(fid for fid in offered if fid in self.selected)
-            answered = any(slot.covered(
-                tuple(self.findings[binding.finding_id] for binding in conclusion.bindings),
-                conclusion.statement, conclusion.requirement_assessments,
-            ) for conclusion in conclusions if conclusion.disposition != "insufficient_evidence")
+            answered = any(
+                (slot.requirement.kind != "difference" or (
+                    conclusion.difference is not None and any(
+                        assessment.requirement_id == slot_id(slot) and set(assessment.finding_ids) == {
+                            conclusion.difference.left.finding_id, conclusion.difference.right.finding_id,
+                        } for assessment in conclusion.requirement_assessments
+                    )
+                ))
+                and slot.covered(tuple(self.findings[binding.finding_id] for binding in conclusion.bindings),
+                                 conclusion.statement, conclusion.requirement_assessments)
+                for conclusion in conclusions if conclusion.disposition != "insufficient_evidence"
+            )
             gap = (None if answered else "unavailable_source" if not slot.locations
                    else "no_responsive_evidence" if not in_scope
                    else "semantic_match_unresolved" if not validated or selected

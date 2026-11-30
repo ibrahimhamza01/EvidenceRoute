@@ -10,7 +10,11 @@ from typing import Literal
 from evidenceroute.research.citations import CITATION_PATTERN
 from evidenceroute.research.rlm.coverage import SectionTarget
 from evidenceroute.research.rlm.environment import CorpusEnvironment
-from evidenceroute.research.rlm.findings import Finding, grounded_finding, present_supported_text, render_findings
+from evidenceroute.research.rlm.findings import (
+    Finding, _PASSAGE_LIMIT, _sentences, evidence_gap_sentence, evidence_passages, grounded_finding, normalized_claim,
+    present_supported_text, render_findings,
+)
+from evidenceroute.research.rlm.obligations import ObligationLedger
 from evidenceroute.research.rlm.planning import ResearchPlan
 from evidenceroute.research.rlm.research_coverage import InvocationOutcome
 from evidenceroute.research.rlm.synthesis import (
@@ -217,48 +221,99 @@ def publish_coordinated(record, findings: Iterable[Finding], plan: ResearchPlan,
     cited: dict[str, EvidenceRef] = {}
     conclusions = []
     public = []
-    rendered = []
     dispositions = []
+    locations = {}
+    paragraphs: list[tuple[str, set[EvidenceRef]]] = []
+    all_quotes = evidence_passages(item for conclusion in record.conclusions
+                                   if conclusion.disposition != "insufficient_evidence"
+                                   for binding in conclusion.bindings
+                                   for item in known[binding.finding_id].evidence)
     for conclusion in record.conclusions:
         sources = tuple(dict.fromkeys(item.source for binding in conclusion.bindings
                                       for item in known[binding.finding_id].evidence))
         disposition = assessed_disposition(conclusion, known)
-        statement = ABSTENTION if disposition == "insufficient_evidence" else conclusion.statement
-        if disposition != "insufficient_evidence":
-            notes = [note for binding in conclusion.bindings
-                     for note in (known[binding.finding_id].uncertainty, known[binding.finding_id].conflict) if note]
-            if conclusion.qualification:
-                notes.append(conclusion.qualification)
-            quotes = tuple(item.quote for binding in conclusion.bindings for item in known[binding.finding_id].evidence)
-            statement, notes = present_supported_text(statement, notes, quotes)
-            public.append(_annotated(" ".join((statement, *notes)), sources))
-        rendered.append(render_conclusion(conclusion, known))
         dispositions.append(disposition)
         conclusions.append(PublishedConclusion("corpus_synthesis", conclusion, sources))
-        if disposition != "insufficient_evidence":
+        if disposition == "insufficient_evidence":
+            continue
+        notes = [note for binding in conclusion.bindings
+                 for note in (known[binding.finding_id].uncertainty, known[binding.finding_id].conflict) if note]
+        if conclusion.qualification:
+            notes.append(conclusion.qualification)
+        statement, notes = present_supported_text(conclusion.statement, notes, all_quotes)
+        sentences = []
+        for text in (statement, *notes):
+            for sentence in _sentences(text):
+                key = normalized_claim(sentence)
+                if evidence_gap_sentence(sentence) and (_PASSAGE_LIMIT.search(sentence)
+                                                       or text in notes and record.information):
+                    continue
+                previous = locations.get(key)
+                if previous is None:
+                    locations[key] = len(paragraphs)
+                    sentences.append(sentence)
+                elif previous < len(paragraphs):
+                    paragraphs[previous][1].update(sources)
+        if sentences:
+            paragraphs.append((" ".join(sentences), set(sources)))
+        if sentences or any(locations.get(normalized_claim(sentence)) is not None for sentence in _sentences(statement)):
             cited.update((source.chunk_id, source) for source in sources)
+    public.extend(_annotated(text, (source for source in cited.values() if source in sources))
+                  for text, sources in paragraphs)
     if record.comparisons:
         from evidenceroute.research.rlm.comparison import render_comparisons
 
-        rendered.append(render_comparisons(record.comparisons))
-        rendered.append("Filing-wide novelty remains unverified.")
-        for finding_id in record.selected:
-            finding = known[finding_id]
-            sources = tuple(item.source for item in finding.evidence)
-            public.append(_annotated(finding.claim, sources))
+        for comparison in record.comparisons:
+            sources = tuple(dict.fromkeys(item.source for fid in comparison.finding_ids for item in known[fid].evidence))
+            public.append(_annotated(render_comparisons((comparison,), public=True), sources))
             cited.update((source.chunk_id, source) for source in sources)
+        represented = {comparison.ticker for comparison in record.comparisons}
+        missing = [ticker for ticker in plan.requested_companies if ticker not in represented]
+        if missing:
+            public.append("The available evidence leaves the comparison unresolved for " + ", ".join(missing) + ".")
     disposition = None
+    gaps = []
     if plan.intent.objective != "year_over_year":
-        useful = any(item != "insufficient_evidence" for item in dispositions)
-        information_clear = record.information is None or all(row.gap is None for row in record.information)
-        sources_complete = bindings_cover(record.conclusions, required) if required else "answered" in dispositions
-        if useful and information_clear and sources_complete and not plan.missing_requirements:
+        useful = bool(public)
+        slots = tuple(row.slot for row in record.information or ())
+        ledger = ObligationLedger((), findings=known, synthesis_acknowledged=allowed,
+                                  selected=set(record.selected), information=slots)
+        information = ledger.information_progress(record.conclusions)
+        missing_information = []
+        for row in information:
+            if row.gap is None:
+                continue
+            slot = row.slot
+            requirement = slot.requirement
+            label = requirement.subject
+            if requirement.kind == "explanation":
+                label = "reason for " + label
+            elif requirement.kind == "difference":
+                label = "difference in " + label
+            if requirement.related:
+                label += " involving " + requirement.related
+            if requirement.periods:
+                label += " (" + " and ".join(requirement.periods) + ")"
+            if slot.source:
+                label += f" for {slot.source.ticker} FY{slot.source.filing_year}"
+            missing_information.append(label)
+        missing_sources = [f"{operand.ticker} FY{operand.filing_year}"
+                           + (f", {operand.section_id.replace('item_', 'item ').title()}" if operand.section_id else "")
+                           + (f" ({operand.period_text})" if operand.period_text else "")
+                           for operand in required if not bindings_cover(record.conclusions, (operand,))]
+        missing_sources.extend(f"{item.company} FY{item.fiscal_year}" for item in plan.missing_requirements)
+        sources_complete = bindings_cover(record.conclusions, required) and not plan.missing_requirements
+        if useful and sources_complete and not missing_information and (slots or required or "answered" in dispositions):
             disposition = "answered"
         elif useful:
             disposition = "partial"
         else:
             disposition = "insufficient_evidence"
-    summary = rendered or [ABSTENTION]
+        gaps = list(dict.fromkeys((*missing_information, *missing_sources)))
+        if useful and gaps:
+            public.append("Still unresolved—" + "; ".join(gaps) + ".")
+        elif useful and disposition == "partial":
+            public.append("The available evidence leaves part of the question unresolved.")
     fallback = False
     if not public and (record.stop_reason not in {"finished", "no_evidence"} or record.issues and not record.conclusions):
         # A failed synthesis cannot authorize a paraphrase or imply that a
@@ -275,12 +330,14 @@ def publish_coordinated(record, findings: Iterable[Finding], plan: ResearchPlan,
             excerpts = list(by_source.values())[:8]
             lines = [_annotated(item.quote, (item.source,)) for item in excerpts]
             cited.update((item.source.chunk_id, item.source) for item in excerpts)
-            block = "Retained filing excerpts for review. No answer was validated.\n" + "\n\n".join(lines)
-            summary.append(block)
+            block = "Relevant filing excerpts.\n" + "\n\n".join(lines)
             public.extend((ABSTENTION, block))
             fallback = True
-    if disposition == "partial":
-        public.insert(0, "The reviewed evidence supports a partial answer.")
+    if disposition == "insufficient_evidence" and gaps:
+        if not public:
+            public.append(ABSTENTION)
+        public.append("Still unresolved—" + "; ".join(gaps) + ".")
     state: PublicationState = "partial_evidence" if fallback else "selected_evidence" if cited else "insufficient_evidence"
-    return ResearchPublication("\n\n".join(summary), tuple(cited.values()), state, disposition,
-                               tuple(conclusions), "\n\n".join(public) or ABSTENTION, tuple(cited.values()))
+    answer = "\n\n".join(public) or ABSTENTION
+    return ResearchPublication(answer, tuple(cited.values()), state, disposition,
+                               tuple(conclusions), answer, tuple(cited.values()))

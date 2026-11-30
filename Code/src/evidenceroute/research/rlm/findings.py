@@ -39,7 +39,7 @@ _REPORTING_HISTORY = re.compile(
 _YEAR = re.compile(r"\b(?:19|20)\d{2}\b")
 _RELATIVE_PERIOD = re.compile(
     r"\b(?:past|last|previous|prior|preceding) (?:\w+ ){0,2}(?:years?|quarters?|months?)\b"
-    r"|\ba year earlier\b|\byear[- ]over[- ]year\b|\byoy\b|\bcompared (?:with|to|against)\b|\bversus\b|\bvs\.?\b",
+    r"|\ba year earlier\b|\byear[- ]over[- ]year\b|\byoy\b",
     re.I,
 )
 _NEGATION_STEMS = ("disclos", "report", "provid", "contain", "mention", "includ")
@@ -131,25 +131,19 @@ def _token_sets(text: str) -> set[str]:
     return set(re.findall(r"[a-z0-9]+", text.casefold()))
 
 
-def _near_duplicate(left: str, right: str) -> bool:
-    words = [_token_sets(left), _token_sets(right)]
-    if not all(words):
-        return False
-    return len(words[0] & words[1]) / min(len(words[0]), len(words[1])) >= 0.72
-
-
-def _gap_sentence(sentence: str) -> bool:
+def evidence_gap_sentence(sentence: str) -> bool:
     return bool(_NONDISCLOSURE.search(sentence) or re.search(
         r"\b(?:not (?:present|included|stated|provided)|"
         r"not in the (?:reviewed|cited|retrieved|examined|available) (?:\w+\s+){0,2}(?:passages?|excerpts?|evidence|text)|"
-        r"no stated|do(?:es)? not (?:state|provide|contain))\b",
+        r"no stated|do(?:es)? not (?:state|provide|contain)|"
+        r"(?:evidence|excerpts?|passages?)\b[^.!?]{0,100}\blacks? (?:the |an? )?(?:reason|explanation|value))\b",
         sentence, re.I,
     ))
 
 
 def gap_contradicted(sentence: str, quotes: Iterable[str]) -> bool:
     """A missing-evidence sentence that the excerpts already state."""
-    if not _gap_sentence(sentence):
+    if not evidence_gap_sentence(sentence):
         return False
     excerpts = tuple(quotes)
     asked = quantities(sentence)
@@ -173,22 +167,38 @@ def present_supported_text(statement: str, notes: Iterable[str], quotes: Iterabl
     excerpts = tuple(quotes)
     kept: list[str] = []
     for sentence in _sentences(statement):
-        if gap_contradicted(sentence, excerpts) or any(_near_duplicate(sentence, prior) for prior in kept):
+        if gap_contradicted(sentence, excerpts) or any(normalized_claim(sentence) == normalized_claim(prior) for prior in kept):
             continue
         kept.append(sentence)
     text = " ".join(kept) if kept else statement
     surviving = []
     for note in notes:
-        if not note or _near_duplicate(note, text) or gap_contradicted(note, excerpts):
+        if not note or any(normalized_claim(note) == normalized_claim(part) for part in kept) or gap_contradicted(note, excerpts):
             continue
-        if any(_near_duplicate(note, prior) for prior in surviving):
+        if any(normalized_claim(note) == normalized_claim(prior) for prior in surviving):
             continue
         surviving.append(note)
     return text, tuple(surviving)
 
 
+def evidence_passages(evidence: Iterable["FindingEvidence"]) -> tuple[str, ...]:
+    """Reassemble acknowledged adjacent spans from the same canonical chunk."""
+    passages = []
+    previous = None
+    for item in sorted(set(evidence), key=lambda item: (
+        item.source.chunk_id, int(item.span_id.split(":")[0]) if item.span_id else -1,
+    )):
+        if (previous and item.source == previous.source and item.span_id and previous.span_id
+                and 0 <= int(item.span_id.split(":")[0]) - int(previous.span_id.split(":")[1]) <= 8):
+            passages[-1] += " " + item.quote
+        else:
+            passages.append(item.quote)
+        previous = item
+    return tuple(passages)
+
+
 def grounded_finding(finding: "Finding") -> bool:
-    return not any(unsupported_assertion(text, (item.quote for item in finding.evidence),
+    return not any(unsupported_assertion(text, evidence_passages(finding.evidence),
                                          (item.source.fiscal_year for item in finding.evidence))
                    for text in (finding.claim, finding.uncertainty, finding.conflict) if text)
 
@@ -216,10 +226,37 @@ class FindingDraft(StrictInput):
     conflict: str | None = Field(default=None, max_length=400)
 
 
-class RequirementAssessment(StrictInput):
-    requirement_id: str = Field(pattern=r"^r[0-9a-f]{10}$")
+class RequirementAssessmentDraft(StrictInput):
+    requirement_id: str = Field(min_length=1, max_length=32, description="Use the requirement alias from this packet.")
     entailment: Literal["supports", "does_not_support", "uncertain"]
     rationale: str = Field(min_length=1, max_length=250)
+
+
+class RequirementAssessment(RequirementAssessmentDraft):
+    requirement_id: str = Field(pattern=r"^r[0-9a-f]{10}$")
+
+
+def assessment_rows(raw: object, model, aliases: dict[str, str] | None):
+    """Validate metadata independently and block duplicate or malformed rows for known slots."""
+    if not isinstance(raw, list) or len(raw) > 8:
+        return (), set((aliases or {}).values()) if raw is not None else set()
+    rows = []
+    seen = set()
+    invalid = set()
+    for row in raw:
+        token = row.get("requirement_id") if isinstance(row, dict) else None
+        ident = (aliases.get(token) if aliases is not None else token) if isinstance(token, str) else None
+        if ident is None:
+            continue
+        if ident in seen:
+            invalid.add(ident)
+            continue
+        seen.add(ident)
+        try:
+            rows.append(model.model_validate({**row, "requirement_id": ident}))
+        except ValidationError:
+            invalid.add(ident)
+    return tuple(row for row in rows if row.requirement_id not in invalid), invalid
 
 
 class BoundRequirementAssessment(RequirementAssessment):
@@ -235,7 +272,7 @@ class SpanFindingDraft(FindingDraft):
         description="Legacy field. Use requirement_assessments for semantic support.",
     )
 
-    requirement_assessments: list[RequirementAssessment] = Field(
+    requirement_assessments: list[RequirementAssessmentDraft] = Field(
         default_factory=list, max_length=8,
         description="Assess whether the exact spans in this finding support its claim as an answer to each named requirement.",
     )

@@ -26,9 +26,9 @@ from evidenceroute.research.rlm.findings import Finding, FindingEvidence
 from evidenceroute.research.rlm.interpretation import InterpretationLimits
 from evidenceroute.research.rlm.natural_language import QuestionResearchResult
 from evidenceroute.research.rlm.publication import ResearchPublication, publish_coordinated, publish_research_findings
-from evidenceroute.research.rlm.coordination import SynthesisRecord
+from evidenceroute.research.rlm.coordination import SynthesisRecord, _keep_conclusion
 from evidenceroute.research.rlm.obligations import (
-    ObligationLedger, ObligationProgress, compile_information, required_for_answer,
+    ObligationLedger, ObligationProgress, compile_information, required_for_answer, slot_id,
 )
 from evidenceroute.research.rlm.coverage import SectionTarget
 from evidenceroute.research.rlm.planning import CompanyPartition, ResearchPlan
@@ -148,7 +148,7 @@ class ResearchCheckpoint(_CheckpointModel):
 
     def _coordinated_record(self, run: CheckpointRun) -> SynthesisRecord:
         record = run.synthesis
-        if record.assessed_information:
+        if record.assessed_information and record.information_version == 2:
             return record
         obligations = tuple(row.obligation for row in run.obligations)
         information = compile_information(self.plan, obligations)
@@ -160,15 +160,24 @@ class ResearchCheckpoint(_CheckpointModel):
         ledger = ObligationLedger(obligations, findings={fid: f for fid, f in findings.items() if fid in recorded_ids},
                                   synthesis_acknowledged=set(record.acknowledged), selected=set(record.selected),
                                   information=information)
-        conclusions = tuple(
-            item.model_copy(update={"disposition": "partial"})
-            if item.disposition == "answered" and any(
-                not slot.covered(tuple(findings[b.finding_id] for b in item.bindings), item.statement,
-                                 item.requirement_assessments)
-                for slot in information
-            ) else item for item in record.conclusions
-        )
-        return replace(record, conclusions=conclusions, information=ledger.information_progress(conclusions))
+        conclusions = []
+        for item in record.conclusions:
+            bound = tuple(findings[binding.finding_id] for binding in item.bindings)
+            current = {assessment.requirement_id: assessment for assessment in item.requirement_assessments}
+            assessments = []
+            for slot in information:
+                assessment = current.get(slot_id(slot))
+                if assessment:
+                    assessments.append(assessment)
+                elif item.disposition != "insufficient_evidence":
+                    carried = next((match for finding in bound
+                                    if (match := slot.reuse(finding, item.statement)) is not None), None)
+                    if carried:
+                        assessments.append(carried)
+            if not assessments and any(assessment.entailment == "supports" for assessment in current.values()):
+                continue
+            conclusions.append(item.model_copy(update={"requirement_assessments": tuple(assessments[:8])}))
+        return replace(record, conclusions=tuple(conclusions), information=ledger.information_progress(conclusions))
 
     @property
     def publication(self) -> ResearchPublication:
@@ -193,23 +202,19 @@ class ResearchCheckpoint(_CheckpointModel):
                 targeted = set(self.runs[-1].work_targets or ())
                 if self.runs[-1].work_targets is not None:
                     merged = list(record.conclusions)
-                    seen = [{binding.finding_id for binding in item.bindings} for item in merged]
                     known = {finding.finding_id: finding for finding in self.findings}
                     for earlier in coordinated[:-1]:
                         for conclusion in earlier.conclusions:
                             if conclusion.disposition == "insufficient_evidence":
                                 continue
                             ids = {binding.finding_id for binding in conclusion.bindings}
-                            if any(ids and (ids <= current or current <= ids) for current in seen):
-                                continue
                             locations = {SectionTarget(known[fid].evidence[0].source.document_id,
                                                        known[fid].evidence[0].source.section_id)
                                          for fid in ids if fid in known and known[fid].evidence}
                             if locations & targeted:
                                 continue
-                            merged.append(conclusion)
-                            seen.append(ids)
-                    if len(merged) != len(record.conclusions):
+                            _keep_conclusion(merged, conclusion)
+                    if tuple(merged) != record.conclusions:
                         cited = {binding.finding_id for item in merged for binding in item.bindings}
                         record = replace(
                             record, conclusions=tuple(merged),

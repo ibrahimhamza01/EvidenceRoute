@@ -47,8 +47,11 @@ For ready modes submit a topic, useful lexical discovery phrases, and any inferr
 scope assumptions from those fields. Do not send scope notes.
 For review and generic_synthesis, list the distinct information_requirements the answer must cover. Use a short
 subject or metric without issuer, filing, action or question words. Use related for a second entity or metric
-when the question asks how they are connected. Use value for a requested quantity, change for a quantitative
-comparison, explanation for a stated reason, relationship for a connection, and description for other facts.
+when the question asks how they are connected. Use value for a requested level, change for a quantitative
+change across periods, difference for a requested numeric gap between sources, explanation for a stated reason,
+relationship for a connection, and description for qualitative changes (such as restructuring or policy changes).
+An event introduced as context is not a separate question about the event. A change includes the values needed
+to describe it. List them separately only if the question independently asks for them.
 Use periods only for reporting periods explicitly attached to that fact, copying their text from the question.
 Separate a requested change from its explanation. Set per_source for facts requested from each filing or issuer.
 Set section_id only if the question assigns this part to an explicitly named section. Do not guess answer values.

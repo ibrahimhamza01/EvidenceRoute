@@ -291,7 +291,7 @@ def merge_comparison(items: list[Comparison], result: Comparison) -> None:
     items.append(result)
 
 
-def render_comparisons(comparisons: tuple[Comparison, ...] | list[Comparison]) -> str:
+def render_comparisons(comparisons: tuple[Comparison, ...] | list[Comparison], *, public: bool = False) -> str:
     """Render conclusions from validated outcomes without adopting model-drafted prose."""
     lines = []
     for item in comparisons:
@@ -320,8 +320,12 @@ def render_comparisons(comparisons: tuple[Comparison, ...] | list[Comparison]) -
         if not ai:
             ai.append("The assessments leave an AI-specific connection unestablished.")
         risk = " ".join(item.risk.split())
-        lines.append(f'{item.ticker} ({earlier} and {later}), risk label “{risk}” [{item.outcome}]. '
-                     f'{conclusion} {" ".join(ai)} Evidence chunks {", ".join(item.assessed_chunk_ids)}.')
+        if public:
+            ai_text = " ".join(ai).replace("The model identified", "The cited disclosures show")
+            lines.append(f"{item.ticker} ({earlier} and {later}) — {risk}. {conclusion} {ai_text}")
+        else:
+            lines.append(f'{item.ticker} ({earlier} and {later}), risk label “{risk}” [{item.outcome}]. '
+                         f'{conclusion} {" ".join(ai)} Evidence chunks {", ".join(item.assessed_chunk_ids)}.')
     return "\n".join(lines) if lines else "No validated structured comparison was produced."
 
 

@@ -703,7 +703,7 @@ def execute_corpus_research(
             synthesis, tuple(ledger.findings.values()), plan,
             required=required_for_answer(plan, ledger.obligations),
         )
-        answer += "\n\n" + publication.answer
+        answer = publication.answer
         answer_citations = publication.answer_citations
         publication_state = publication.publication_state
         disposition = publication.answer_disposition

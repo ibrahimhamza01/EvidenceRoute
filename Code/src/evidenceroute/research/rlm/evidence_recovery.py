@@ -119,7 +119,7 @@ def information_read(
                         continue
                     primary = chunk.text[start:end].lstrip()
                     needs_context = primary[:1] in "([\"“" or bool(
-                        re.match(r"(?:which|that|this|these|those|it)\b", primary, re.I)
+                        re.match(r"(?:which|that|this|these|those|it|the (?:increase|decrease|change|decline|reduction|growth))\b", primary, re.I)
                     )
                     # One strong requirement match outranks a passage that only touches several loosely.
                     # Keep the adjacent span when the selected sentence depends on it for its antecedent.

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Mapping, Sequence
+from decimal import Decimal
 from typing import Annotated, Literal
 
 from pydantic import ConfigDict, Field, ValidationError
@@ -10,7 +12,8 @@ from pydantic import ConfigDict, Field, ValidationError
 from evidenceroute.research.rlm.coverage import CoverageReport, SectionTarget
 from evidenceroute.research.rlm.findings import (
     BoundRequirementAssessment,
-    Finding, FindingValidationIssue, finding_schema_issues, present_supported_text, unsupported_assertion,
+    Finding, FindingValidationIssue, _MONEY_SCALE, evidence_passages, finding_schema_issues, present_supported_text, quantities,
+    unsupported_amount, unsupported_assertion,
 )
 from evidenceroute.research.rlm.tools import FiscalYear, Identifier, StrictInput
 
@@ -64,9 +67,88 @@ class ConclusionDraft(Assessment):
     )
 
 
+class DifferenceValue(StrictInput):
+    finding_id: Identifier
+    value: Annotated[str, Field(min_length=1, max_length=100)]
+
+
+class BoundDifference(StrictInput):
+    left: DifferenceValue
+    right: DifferenceValue
+
+
+def difference_statement(difference: BoundDifference, available: Mapping[str, Finding]) -> str:
+    """Subtract two explicitly cited, compatible measurements using Decimal."""
+    def measurement(operand: DifferenceValue):
+        finding = available.get(operand.finding_id)
+        if (not finding or finding.analysis_status != "analyzed" or finding.conflict
+                or not finding.evidence or any(not item.span_id for item in finding.evidence)):
+            raise ValueError("invalid_difference")
+        literal = operand.value
+        pattern = (r"(?<![\w.,$+(−-])(?P<approx>(?:approximately|about|roughly)\s+)?"
+                   + re.escape(literal) + r"(?![\w]|[.,]\d|\s+(?:thousand|million|billion|trillion)\b)")
+        matches = [match for excerpt in evidence_passages(finding.evidence)
+                   for match in re.finditer(pattern, excerpt, re.I) if match[0].endswith(literal)]
+        if not matches:
+            raise ValueError("invalid_difference")
+        typed = re.fullmatch(
+            r"(?:US\$|\$|USD)\s*[\d,.]+(?:\s+(?:thousand|million|billion|trillion))?"
+            r"|[\d,.]+\s*(?:%|percent|percentage points?)", literal, re.I,
+        )
+        unit = ""
+        if typed:
+            values = quantities(literal)
+            if len(values) != 1:
+                raise ValueError("invalid_difference")
+            kind, value = next(iter(values))
+        else:
+            count = re.fullmatch(
+                r"(\d[\d,]*(?:\.\d+)?) (?:(thousand|million|billion|trillion) )?([a-z][a-z -]*)",
+                literal, re.I,
+            )
+            if not count:
+                raise ValueError("invalid_difference")
+            kind, unit = "count", count[3].casefold()
+            value = Decimal(count[1].replace(",", "")) * _MONEY_SCALE.get((count[2] or "").casefold(), 1)
+        source = finding.evidence[0].source
+        return (kind, unit), value, (source.ticker, source.fiscal_year), any(match["approx"] for match in matches)
+
+    unit, left, first, left_approx = measurement(difference.left)
+    other_unit, right, second, right_approx = measurement(difference.right)
+    if first == second or unit != other_unit:
+        raise ValueError("invalid_difference")
+    kind, count_unit = unit
+    amount = f"{abs(left - right):,f}"
+    if "." in amount:
+        amount = amount.rstrip("0").rstrip(".")
+    label = {"currency": f"${amount}", "rate": f"{amount} percentage points",
+             "points": f"{amount} percentage points", "count": f"{amount} {count_unit}"}[kind]
+    higher, lower = (first, second) if left >= right else (second, first)
+    approximate = left_approx or right_approx
+    if left == right:
+        equality = "approximately equal" if approximate else "equal"
+        return f"The reported values for {first[0]} (FY{first[1]}) and {second[0]} (FY{second[1]}) were {equality}."
+    prefix = "about " if approximate else ""
+    return (f"The reported value for {higher[0]} (FY{higher[1]}) was {prefix}{label} higher "
+            f"than for {lower[0]} (FY{lower[1]}).")
+
+
+def conclusion_base_statement(record: "Conclusion", available: Mapping[str, Finding]) -> str:
+    if record.difference is None:
+        return record.statement
+    ids = {binding.finding_id for binding in record.bindings}
+    if {record.difference.left.finding_id, record.difference.right.finding_id} - ids:
+        raise ValueError("invalid_difference")
+    suffix = " " + difference_statement(record.difference, available)
+    if not record.statement.endswith(suffix) or len(record.statement) <= len(suffix):
+        raise ValueError("invalid_difference")
+    return record.statement[:-len(suffix)]
+
+
 class Conclusion(Assessment):
     semantic_status: Literal["unverified"] = "unverified"
     bindings: tuple[BoundOperand, ...] = Field(max_length=8)
+    difference: BoundDifference | None = None
     requirement_ids: tuple[str, ...] = ()
     requirement_assessments: tuple[BoundRequirementAssessment, ...] = Field(default=(), max_length=8)
 
@@ -147,9 +229,14 @@ def validate_conclusion(record: Conclusion, available: Mapping[str, Finding], re
         not record.bindings or not distinct_operand_support(required, matches)
     ):
         raise ValueError("missing_operand")
+    statement = conclusion_base_statement(record, available)
+    passages = evidence_passages(evidence)
+    if record.difference and any(unsupported_amount(text, passages)
+                                 for text in (statement, record.qualification) if text):
+        raise ValueError("unsupported_amount")
     if check_assertions and record.bindings and any(
-        unsupported_assertion(text, (item.quote for item in evidence), (item.source.fiscal_year for item in evidence))
-        for text in (record.statement, record.qualification) if text
+        unsupported_assertion(text, passages, (item.source.fiscal_year for item in evidence))
+        for text in (statement, record.qualification) if text
     ):
         raise ValueError("unsupported_assertion")
 

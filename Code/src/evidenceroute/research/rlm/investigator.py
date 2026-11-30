@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 from enum import Enum, auto
 from itertools import zip_longest
 
@@ -82,16 +83,19 @@ def _packet(pending: list[ToolTrace], session, candidates, missing=(), repair_dr
                 packet["acknowledged_spans"].pop()
             else:
                 included.add(locator)
+    session.requirement_aliases = {}
     if missing:
         packet["unresolved_information"] = []
         for slot in missing:
-            row = {"id": slot_id(slot), **slot.requirement.model_dump(exclude_defaults=True)}
+            alias = f"r{len(session.requirement_aliases) + 1}"
+            row = {"id": alias, **slot.requirement.model_dump(exclude_defaults=True)}
             if slot.source is not None:
                 row["source"] = slot.source.model_dump(exclude_none=True)
             packet["unresolved_information"].append(row)
             if len(observation_json(packet).encode("utf-8")) > cap:
                 packet["unresolved_information"].pop()
                 break
+            session.requirement_aliases[alias] = slot_id(slot)
         if not packet["unresolved_information"]:
             packet.pop("unresolved_information")
     if repair_draft:
@@ -155,6 +159,10 @@ def run_investigator(controller, question, scope, session) -> ExecutionTrace:
     unresolved_now = ledger.for_scope(session.invocation.partitions or ())
     capture_reserve = min(len(unresolved_now), max(1, limits.max_tool_calls // 3)) if unresolved_now else 1
     initial_capacity = max(0, min(limits.max_tool_calls, budget.corpus_slots) - capture_reserve)
+    # Hold a read and capture for an authorized alternative where the existing allocation permits it.
+    gaps = session.information_gaps()
+    if any(len(set(slot.locations).intersection(session.invocation.partitions or ())) > 1 for slot in gaps):
+        initial_capacity = max(min(len(requested), initial_capacity), initial_capacity - 2)
     initial = session.initial_reads(requested, initial_capacity)
     if initial and limits.max_iterations and budget.provider_attempts < budget.limits.max_provider_attempts:
         read_host(initial, 0, "investigation")
@@ -199,7 +207,8 @@ def run_investigator(controller, question, scope, session) -> ExecutionTrace:
         if not candidates and slots >= 2 and iteration > 1:
             read = session.recovery_read(pending, urgent=True, exclude=attempted_recovery)
             supplementary = read is not None and read.pair not in open_sources
-            if supplementary and slots <= len(open_sources) + 1:
+            open_obligations = sum(not any(item.accepts(finding) for finding in retained) for item in requested)
+            if supplementary and slots < open_obligations + 2:
                 read = None
             if read is not None:
                 attempted_recovery.add(read.pair)
@@ -234,7 +243,11 @@ def run_investigator(controller, question, scope, session) -> ExecutionTrace:
             if not candidates:
                 pending = [op for op in pending if not op.delivery_error]
                 continue
-        exposed = [finding_tool] if capture else tools
+        packet_tool = deepcopy(finding_tool)
+        if session.requirement_aliases:
+            assessment_fields = packet_tool["input_schema"]["$defs"]["RequirementAssessmentDraft"]["properties"]
+            assessment_fields["requirement_id"]["enum"] = list(session.requirement_aliases)
+        exposed = [packet_tool] if capture else [packet_tool if tool is finding_tool else tool for tool in tools]
         configure(model, "set_required_tool", SUBMIT_FINDINGS if capture else None)
         configure(model, "set_finish_allowed", False)
         configure(model, "set_research_budget_notice",
@@ -288,6 +301,8 @@ def run_investigator(controller, question, scope, session) -> ExecutionTrace:
                 repair = session.capture_candidates(())
             continue
         if not capture and isinstance(action, _ToolAction) and action.name == YIELD and not action.arguments:
+            if missing and slots >= 2 and provider_left >= 2 and session.unexplored_information_locations(missing):
+                continue
             break
         if capture and (not isinstance(action, _ToolAction) or action.name != SUBMIT_FINDINGS):
             step.error = {"code": "capture_only"}

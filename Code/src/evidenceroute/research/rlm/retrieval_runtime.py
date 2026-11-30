@@ -289,6 +289,7 @@ def requirement_query(requirement) -> str:
         "description": "Describe",
         "value": "What amount was reported for",
         "change": "How did this change:",
+        "difference": "What is the difference in",
         "explanation": "Why did this change:",
         "relationship": "What relationship involves",
     }[requirement.kind]

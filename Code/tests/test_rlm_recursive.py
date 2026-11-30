@@ -20,7 +20,6 @@ from evidenceroute.research.rlm.claude import ClaudeConfig, ClaudeRootClient, Pr
 from evidenceroute.research.rlm.controller import RootLimits, ScriptedModelClient
 from evidenceroute.research.rlm.coverage import SectionTarget
 from evidenceroute.research.rlm.discovery import CorpusScan
-from evidenceroute.research.rlm.obligations import compile_information, compile_obligations, slot_id
 from evidenceroute.research.rlm.planned_research import execute_research_plan
 from evidenceroute.research.rlm.planning import interpret_intent, resolve_research_plan
 from evidenceroute.research.rlm.recursive import RecursiveResearch as ResearchRunner
@@ -3100,13 +3099,12 @@ def test_coordinated_information_requires_values_and_repairs_exact_support(snaps
             "disposition": "answered", "refs": ["d2", "d3"]}
     full = {"statement": value["claim"] + " " + weak["statement"],
             "disposition": "answered", "refs": ["d1", "d2", "d3"]}
-    slots = compile_information(plan, compile_obligations(plan, corpus))
     drafts = (value, prior_reason, reason)
     rationales = ("The passage gives both reported levels and the percent change.",
                   "The earlier passage attributes the decline to lower orders.",
                   "The later passage attributes the decline to weaker demand.")
-    for draft, slot, rationale in zip(drafts, slots, rationales):
-        draft["requirement_assessments"] = [{"requirement_id": slot_id(slot), "entailment": "supports",
+    for index, (draft, rationale) in enumerate(zip(drafts, rationales), 1):
+        draft["requirement_assessments"] = [{"requirement_id": f"r{index}", "entailment": "supports",
                                              "rationale": rationale}]
     full["requirement_assessments"] = [
         {**draft["requirement_assessments"][0], "refs": [f"d{index}"],
@@ -3163,8 +3161,7 @@ def test_planned_claim_repair_retrieves_and_binds_unread_excerpt(snapshot, monke
     chunk = corpus.read_chunks(document_id, BUSINESS).items[0]
     wrong, exact = passage_spans(chunk.text)
     claim = "Storage revenue was $80 million in 2024."
-    slot, = compile_information(plan, compile_obligations(plan, corpus))
-    assessment = {"requirement_id": slot_id(slot), "entailment": "supports",
+    assessment = {"requirement_id": "r1", "entailment": "supports",
                   "rationale": "The cited sentence states the requested total for 2024."}
     repaired = {**_span_draft(chunk, span=exact, claim=claim), "requirement_assessments": [assessment]}
     sessions = stub_bedrock(monkeypatch, [
