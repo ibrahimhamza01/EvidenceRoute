@@ -1,0 +1,1770 @@
+{
+  "experiment": "follow-up: routing train + dev, fixed epochs",
+  "success_bar": "mean heldout errors <= 3/21 (LogReg trained on the 44 dev questions, #18)",
+  "counts": {
+    "train": 331,
+    "dev_selection": 0,
+    "routing_test": 112,
+    "heldout": 21
+  },
+  "notes": [
+    "Dev is used only to choose DistilBERT's epoch; its scores are not results.",
+    "Baselines use the fixed #6/#18 settings with no tuning.",
+    "Heldout has 21 questions: use error counts, not calibration, there."
+  ],
+  "baselines": {
+    "logreg": {
+      "train_seconds": 0.014,
+      "routing_test": {
+        "accuracy": 0.7053571428571429,
+        "macro_f1": 0.6842153118748864,
+        "per_class": {
+          "simple": {
+            "precision": 0.7647058823529411,
+            "recall": 0.37142857142857144,
+            "f1": 0.5,
+            "support": 35
+          },
+          "multi_source": {
+            "precision": 0.6153846153846154,
+            "recall": 0.7619047619047619,
+            "f1": 0.6808510638297872,
+            "support": 42
+          },
+          "corpus_wide": {
+            "precision": 0.7906976744186046,
+            "recall": 0.9714285714285714,
+            "f1": 0.8717948717948718,
+            "support": 35
+          }
+        },
+        "confusion_matrix": [
+          [
+            13,
+            19,
+            3
+          ],
+          [
+            4,
+            32,
+            6
+          ],
+          [
+            0,
+            1,
+            34
+          ]
+        ],
+        "inference_ms_per_question": 0.008,
+        "errors": "33/112",
+        "misrouted": [
+          {
+            "question_id": "r0029",
+            "question": "Summarize the MD&A of Goldman Sachs's fiscal 2023 filing.",
+            "true": "simple",
+            "predicted": "multi_source",
+            "confidence": 0.576
+          },
+          {
+            "question_id": "r0030",
+            "question": "Summarize the MD&A of Meta's fiscal 2024 filing.",
+            "true": "simple",
+            "predicted": "multi_source",
+            "confidence": 0.55
+          },
+          {
+            "question_id": "r0031",
+            "question": "Summarize the business overview of AMD's FY2023 filing.",
+            "true": "simple",
+            "predicted": "multi_source",
+            "confidence": 0.416
+          },
+          {
+            "question_id": "r0032",
+            "question": "Summarize the MD&A of Home Depot's 2023 filing.",
+            "true": "simple",
+            "predicted": "multi_source",
+            "confidence": 0.647
+          },
+          {
+            "question_id": "r0033",
+            "question": "Summarize the risk factors section of JPMorgan Chase's FY2023 filing.",
+            "true": "simple",
+            "predicted": "multi_source",
+            "confidence": 0.51
+          },
+          {
+            "question_id": "r0034",
+            "question": "Summarize the risk factors section of AMD's fiscal year 2023 filing.",
+            "true": "simple",
+            "predicted": "multi_source",
+            "confidence": 0.402
+          },
+          {
+            "question_id": "r0035",
+            "question": "Summarize the risk factors section of Procter & Gamble's 2023 filing.",
+            "true": "simple",
+            "predicted": "multi_source",
+            "confidence": 0.474
+          },
+          {
+            "question_id": "r0037",
+            "question": "According to Apple's 2024 annual report, how did its total revenue change from the prior year?",
+            "true": "simple",
+            "predicted": "multi_source",
+            "confidence": 0.469
+          },
+          {
+            "question_id": "r0039",
+            "question": "According to ConocoPhillips's 2024 annual report, how did its long-term debt change from the prior year?",
+            "true": "simple",
+            "predicted": "multi_source",
+            "confidence": 0.494
+          },
+          {
+            "question_id": "r0041",
+            "question": "According to Walmart's fiscal year 2022 annual report, how did its net income change from the prior year?",
+            "true": "simple",
+            "predicted": "multi_source",
+            "confidence": 0.443
+          },
+          {
+            "question_id": "r0064",
+            "question": "Walmart, FY2024: supply chain risks?",
+            "true": "simple",
+            "predicted": "multi_source",
+            "confidence": 0.42
+          },
+          {
+            "question_id": "r0065",
+            "question": "Walmart, fiscal year 2022: regulatory risks?",
+            "true": "simple",
+            "predicted": "multi_source",
+            "confidence": 0.44
+          },
+          {
+            "question_id": "r0066",
+            "question": "Meta, 2023: climate-related risks?",
+            "true": "simple",
+            "predicted": "multi_source",
+            "confidence": 0.439
+          },
+          {
+            "question_id": "r0068",
+            "question": "Pfizer, FY2022: regulatory risks?",
+            "true": "simple",
+            "predicted": "corpus_wide",
+            "confidence": 0.405
+          },
+          {
+            "question_id": "r0070",
+            "question": "ConocoPhillips, FY2024: inflation risks?",
+            "true": "simple",
+            "predicted": "multi_source",
+            "confidence": 0.43
+          },
+          {
+            "question_id": "r0087",
+            "question": "Give the figure Cisco reported for research and development spending in fiscal 2022.",
+            "true": "simple",
+            "predicted": "multi_source",
+            "confidence": 0.428
+          },
+          {
+            "question_id": "r0092",
+            "question": "Is export control risks discussed in Cisco's Item 1C cybersecurity section for fiscal 2024?",
+            "true": "simple",
+            "predicted": "corpus_wide",
+            "confidence": 0.468
+          },
+          {
+            "question_id": "r0093",
+            "question": "Is litigation risks discussed in Pfizer's MD&A for 2023?",
+            "true": "simple",
+            "predicted": "multi_source",
+            "confidence": 0.371
+          },
+          {
+            "question_id": "r0094",
+            "question": "Is capital allocation priorities discussed in Home Depot's risk factors section for fiscal year 2023?",
+            "true": "simple",
+            "predicted": "multi_source",
+            "confidence": 0.51
+          },
+          {
+            "question_id": "r0095",
+            "question": "Is sustainability goals discussed in Deere's financial statements for 2022?",
+            "true": "simple",
+            "predicted": "multi_source",
+            "confidence": 0.422
+          },
+          {
+            "question_id": "r0096",
+            "question": "Is human capital programs discussed in Bank of America's Item 1C cybersecurity section for fiscal year 2024?",
+            "true": "simple",
+            "predicted": "multi_source",
+            "confidence": 0.485
+          },
+          {
+            "question_id": "r0098",
+            "question": "Is competitive risks discussed in AMD's business overview for FY2024?",
+            "true": "simple",
+            "predicted": "corpus_wide",
+            "confidence": 0.366
+          },
+          {
+            "question_id": "r0197",
+            "question": "Track Caterpillar's reportable segments over the three years in the corpus.",
+            "true": "multi_source",
+            "predicted": "corpus_wide",
+            "confidence": 0.489
+          },
+          {
+            "question_id": "r0198",
+            "question": "Track Walmart's sustainability goals over the three years in the corpus.",
+            "true": "multi_source",
+            "predicted": "corpus_wide",
+            "confidence": 0.443
+          },
+          {
+            "question_id": "r0199",
+            "question": "Track Alphabet's human capital programs over the three years in the corpus.",
+            "true": "multi_source",
+            "predicted": "corpus_wide",
+            "confidence": 0.501
+          },
+          {
+            "question_id": "r0201",
+            "question": "Track Intel's reportable segments over the three years in the corpus.",
+            "true": "multi_source",
+            "predicted": "corpus_wide",
+            "confidence": 0.484
+          },
+          {
+            "question_id": "r0202",
+            "question": "Track UnitedHealth's competitive risks over the three years in the corpus.",
+            "true": "multi_source",
+            "predicted": "corpus_wide",
+            "confidence": 0.517
+          },
+          {
+            "question_id": "r0203",
+            "question": "Track Intel's competitive risks over the three years in the corpus.",
+            "true": "multi_source",
+            "predicted": "corpus_wide",
+            "confidence": 0.515
+          },
+          {
+            "question_id": "r0232",
+            "question": "How do Goldman Sachs's risk factors on export control risks relate to what its MD&A says in 2024?",
+            "true": "multi_source",
+            "predicted": "simple",
+            "confidence": 0.461
+          },
+          {
+            "question_id": "r0240",
+            "question": "Rank ConocoPhillips, Apple and NVIDIA by inventory in FY2022.",
+            "true": "multi_source",
+            "predicted": "simple",
+            "confidence": 0.479
+          },
+          {
+            "question_id": "r0244",
+            "question": "Rank UnitedHealth, Procter & Gamble and Pfizer by share repurchases in FY2023.",
+            "true": "multi_source",
+            "predicted": "simple",
+            "confidence": 0.493
+          },
+          {
+            "question_id": "r0245",
+            "question": "Rank Apple, Cisco and Walmart by share repurchases in FY2024.",
+            "true": "multi_source",
+            "predicted": "simple",
+            "confidence": 0.557
+          },
+          {
+            "question_id": "r0346",
+            "question": "Which of the chipmakers reported the highest total revenue in FY2024?",
+            "true": "corpus_wide",
+            "predicted": "multi_source",
+            "confidence": 0.417
+          }
+        ],
+        "calibration": {
+          "ece": 0.2076,
+          "mean_confidence_correct": 0.5092,
+          "mean_confidence_wrong": 0.4704
+        }
+      },
+      "heldout": {
+        "accuracy": 0.7619047619047619,
+        "macro_f1": 0.7800055694792537,
+        "per_class": {
+          "simple": {
+            "precision": 0.7,
+            "recall": 0.7777777777777778,
+            "f1": 0.7368421052631579,
+            "support": 9
+          },
+          "multi_source": {
+            "precision": 0.7142857142857143,
+            "recall": 0.7142857142857143,
+            "f1": 0.7142857142857143,
+            "support": 7
+          },
+          "corpus_wide": {
+            "precision": 1.0,
+            "recall": 0.8,
+            "f1": 0.8888888888888888,
+            "support": 5
+          }
+        },
+        "confusion_matrix": [
+          [
+            7,
+            2,
+            0
+          ],
+          [
+            2,
+            5,
+            0
+          ],
+          [
+            1,
+            0,
+            4
+          ]
+        ],
+        "inference_ms_per_question": 0.019,
+        "errors": "5/21",
+        "misrouted": [
+          {
+            "question_id": "q008",
+            "question": "How many people did Microsoft employ full time as of June 30, 2024, and how were they split between the U.S. and other countries?",
+            "true": "simple",
+            "predicted": "multi_source",
+            "confidence": 0.436
+          },
+          {
+            "question_id": "q012",
+            "question": "How many people made up Intel's workforce at the end of 2024?",
+            "true": "simple",
+            "predicted": "multi_source",
+            "confidence": 0.383
+          },
+          {
+            "question_id": "q026",
+            "question": "Which AMD products did the October 2023 BIS export rules block from shipping to China according to the FY2023 10-K, and how did AMD describe the affected products in its FY2024 10-K?",
+            "true": "multi_source",
+            "predicted": "simple",
+            "confidence": 0.579
+          },
+          {
+            "question_id": "q031",
+            "question": "Who is responsible for managing cybersecurity risk at NVIDIA and at AMD, according to their FY2024 10-Ks?",
+            "true": "multi_source",
+            "predicted": "simple",
+            "confidence": 0.452
+          },
+          {
+            "question_id": "q050",
+            "question": "Does anyone in these filings describe a manufacturing relationship with UMC, and what is it?",
+            "true": "corpus_wide",
+            "predicted": "simple",
+            "confidence": 0.394
+          }
+        ]
+      }
+    },
+    "naive_bayes": {
+      "train_seconds": 0.004,
+      "routing_test": {
+        "accuracy": 0.6517857142857143,
+        "macro_f1": 0.6358428805237316,
+        "per_class": {
+          "simple": {
+            "precision": 0.7647058823529411,
+            "recall": 0.37142857142857144,
+            "f1": 0.5,
+            "support": 35
+          },
+          "multi_source": {
+            "precision": 0.5769230769230769,
+            "recall": 0.7142857142857143,
+            "f1": 0.6382978723404256,
+            "support": 42
+          },
+          "corpus_wide": {
+            "precision": 0.6976744186046512,
+            "recall": 0.8571428571428571,
+            "f1": 0.7692307692307693,
+            "support": 35
+          }
+        },
+        "confusion_matrix": [
+          [
+            13,
+            17,
+            5
+          ],
+          [
+            4,
+            30,
+            8
+          ],
+          [
+            0,
+            5,
+            30
+          ]
+        ],
+        "inference_ms_per_question": 0.009,
+        "errors": "39/112",
+        "misrouted": [
+          {
+            "question_id": "r0029",
+            "question": "Summarize the MD&A of Goldman Sachs's fiscal 2023 filing.",
+            "true": "simple",
+            "predicted": "multi_source",
+            "confidence": 0.628
+          },
+          {
+            "question_id": "r0030",
+            "question": "Summarize the MD&A of Meta's fiscal 2024 filing.",
+            "true": "simple",
+            "predicted": "multi_source",
+            "confidence": 0.543
+          },
+          {
+            "question_id": "r0032",
+            "question": "Summarize the MD&A of Home Depot's 2023 filing.",
+            "true": "simple",
+            "predicted": "multi_source",
+            "confidence": 0.703
+          },
+          {
+            "question_id": "r0033",
+            "question": "Summarize the risk factors section of JPMorgan Chase's FY2023 filing.",
+            "true": "simple",
+            "predicted": "multi_source",
+            "confidence": 0.548
+          },
+          {
+            "question_id": "r0034",
+            "question": "Summarize the risk factors section of AMD's fiscal year 2023 filing.",
+            "true": "simple",
+            "predicted": "multi_source",
+            "confidence": 0.431
+          },
+          {
+            "question_id": "r0035",
+            "question": "Summarize the risk factors section of Procter & Gamble's 2023 filing.",
+            "true": "simple",
+            "predicted": "multi_source",
+            "confidence": 0.527
+          },
+          {
+            "question_id": "r0037",
+            "question": "According to Apple's 2024 annual report, how did its total revenue change from the prior year?",
+            "true": "simple",
+            "predicted": "multi_source",
+            "confidence": 0.537
+          },
+          {
+            "question_id": "r0038",
+            "question": "According to Microsoft's fiscal year 2022 annual report, how did its inventory change from the prior year?",
+            "true": "simple",
+            "predicted": "multi_source",
+            "confidence": 0.475
+          },
+          {
+            "question_id": "r0039",
+            "question": "According to ConocoPhillips's 2024 annual report, how did its long-term debt change from the prior year?",
+            "true": "simple",
+            "predicted": "multi_source",
+            "confidence": 0.565
+          },
+          {
+            "question_id": "r0041",
+            "question": "According to Walmart's fiscal year 2022 annual report, how did its net income change from the prior year?",
+            "true": "simple",
+            "predicted": "multi_source",
+            "confidence": 0.468
+          },
+          {
+            "question_id": "r0064",
+            "question": "Walmart, FY2024: supply chain risks?",
+            "true": "simple",
+            "predicted": "corpus_wide",
+            "confidence": 0.414
+          },
+          {
+            "question_id": "r0065",
+            "question": "Walmart, fiscal year 2022: regulatory risks?",
+            "true": "simple",
+            "predicted": "multi_source",
+            "confidence": 0.435
+          },
+          {
+            "question_id": "r0066",
+            "question": "Meta, 2023: climate-related risks?",
+            "true": "simple",
+            "predicted": "multi_source",
+            "confidence": 0.443
+          },
+          {
+            "question_id": "r0068",
+            "question": "Pfizer, FY2022: regulatory risks?",
+            "true": "simple",
+            "predicted": "corpus_wide",
+            "confidence": 0.434
+          },
+          {
+            "question_id": "r0070",
+            "question": "ConocoPhillips, FY2024: inflation risks?",
+            "true": "simple",
+            "predicted": "multi_source",
+            "confidence": 0.402
+          },
+          {
+            "question_id": "r0092",
+            "question": "Is export control risks discussed in Cisco's Item 1C cybersecurity section for fiscal 2024?",
+            "true": "simple",
+            "predicted": "corpus_wide",
+            "confidence": 0.608
+          },
+          {
+            "question_id": "r0093",
+            "question": "Is litigation risks discussed in Pfizer's MD&A for 2023?",
+            "true": "simple",
+            "predicted": "corpus_wide",
+            "confidence": 0.397
+          },
+          {
+            "question_id": "r0094",
+            "question": "Is capital allocation priorities discussed in Home Depot's risk factors section for fiscal year 2023?",
+            "true": "simple",
+            "predicted": "multi_source",
+            "confidence": 0.662
+          },
+          {
+            "question_id": "r0095",
+            "question": "Is sustainability goals discussed in Deere's financial statements for 2022?",
+            "true": "simple",
+            "predicted": "multi_source",
+            "confidence": 0.413
+          },
+          {
+            "question_id": "r0096",
+            "question": "Is human capital programs discussed in Bank of America's Item 1C cybersecurity section for fiscal year 2024?",
+            "true": "simple",
+            "predicted": "multi_source",
+            "confidence": 0.514
+          },
+          {
+            "question_id": "r0097",
+            "question": "Is climate-related risks discussed in UnitedHealth's risk factors section for 2024?",
+            "true": "simple",
+            "predicted": "multi_source",
+            "confidence": 0.353
+          },
+          {
+            "question_id": "r0098",
+            "question": "Is competitive risks discussed in AMD's business overview for FY2024?",
+            "true": "simple",
+            "predicted": "corpus_wide",
+            "confidence": 0.458
+          },
+          {
+            "question_id": "r0197",
+            "question": "Track Caterpillar's reportable segments over the three years in the corpus.",
+            "true": "multi_source",
+            "predicted": "corpus_wide",
+            "confidence": 0.462
+          },
+          {
+            "question_id": "r0198",
+            "question": "Track Walmart's sustainability goals over the three years in the corpus.",
+            "true": "multi_source",
+            "predicted": "corpus_wide",
+            "confidence": 0.415
+          },
+          {
+            "question_id": "r0199",
+            "question": "Track Alphabet's human capital programs over the three years in the corpus.",
+            "true": "multi_source",
+            "predicted": "corpus_wide",
+            "confidence": 0.489
+          },
+          {
+            "question_id": "r0201",
+            "question": "Track Intel's reportable segments over the three years in the corpus.",
+            "true": "multi_source",
+            "predicted": "corpus_wide",
+            "confidence": 0.46
+          },
+          {
+            "question_id": "r0202",
+            "question": "Track UnitedHealth's competitive risks over the three years in the corpus.",
+            "true": "multi_source",
+            "predicted": "corpus_wide",
+            "confidence": 0.47
+          },
+          {
+            "question_id": "r0203",
+            "question": "Track Intel's competitive risks over the three years in the corpus.",
+            "true": "multi_source",
+            "predicted": "corpus_wide",
+            "confidence": 0.473
+          },
+          {
+            "question_id": "r0204",
+            "question": "Do Chevron and Visa face similar export control risks?",
+            "true": "multi_source",
+            "predicted": "corpus_wide",
+            "confidence": 0.388
+          },
+          {
+            "question_id": "r0210",
+            "question": "Do Deere and Walmart face similar export control risks?",
+            "true": "multi_source",
+            "predicted": "corpus_wide",
+            "confidence": 0.387
+          },
+          {
+            "question_id": "r0239",
+            "question": "Rank Intel, Visa and Goldman Sachs by net income in 2023.",
+            "true": "multi_source",
+            "predicted": "simple",
+            "confidence": 0.469
+          },
+          {
+            "question_id": "r0240",
+            "question": "Rank ConocoPhillips, Apple and NVIDIA by inventory in FY2022.",
+            "true": "multi_source",
+            "predicted": "simple",
+            "confidence": 0.527
+          },
+          {
+            "question_id": "r0244",
+            "question": "Rank UnitedHealth, Procter & Gamble and Pfizer by share repurchases in FY2023.",
+            "true": "multi_source",
+            "predicted": "simple",
+            "confidence": 0.551
+          },
+          {
+            "question_id": "r0245",
+            "question": "Rank Apple, Cisco and Walmart by share repurchases in FY2024.",
+            "true": "multi_source",
+            "predicted": "simple",
+            "confidence": 0.625
+          },
+          {
+            "question_id": "r0344",
+            "question": "Which of the chipmakers reported the highest dividend payments in fiscal 2023?",
+            "true": "corpus_wide",
+            "predicted": "multi_source",
+            "confidence": 0.409
+          },
+          {
+            "question_id": "r0346",
+            "question": "Which of the chipmakers reported the highest total revenue in FY2024?",
+            "true": "corpus_wide",
+            "predicted": "multi_source",
+            "confidence": 0.512
+          },
+          {
+            "question_id": "r0347",
+            "question": "Which of the chipmakers reported the highest capital expenditures in FY2022?",
+            "true": "corpus_wide",
+            "predicted": "multi_source",
+            "confidence": 0.467
+          },
+          {
+            "question_id": "r0348",
+            "question": "Which of the industrial manufacturers reported the highest share repurchases in 2022?",
+            "true": "corpus_wide",
+            "predicted": "multi_source",
+            "confidence": 0.391
+          },
+          {
+            "question_id": "r0349",
+            "question": "Which of the banks reported the highest operating income in FY2024?",
+            "true": "corpus_wide",
+            "predicted": "multi_source",
+            "confidence": 0.363
+          }
+        ],
+        "calibration": {
+          "ece": 0.1568,
+          "mean_confidence_correct": 0.5825,
+          "mean_confidence_wrong": 0.4824
+        }
+      },
+      "heldout": {
+        "accuracy": 0.7142857142857143,
+        "macro_f1": 0.75,
+        "per_class": {
+          "simple": {
+            "precision": 0.7142857142857143,
+            "recall": 0.5555555555555556,
+            "f1": 0.625,
+            "support": 9
+          },
+          "multi_source": {
+            "precision": 0.5555555555555556,
+            "recall": 0.7142857142857143,
+            "f1": 0.625,
+            "support": 7
+          },
+          "corpus_wide": {
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0,
+            "support": 5
+          }
+        },
+        "confusion_matrix": [
+          [
+            5,
+            4,
+            0
+          ],
+          [
+            2,
+            5,
+            0
+          ],
+          [
+            0,
+            0,
+            5
+          ]
+        ],
+        "inference_ms_per_question": 0.019,
+        "errors": "6/21",
+        "misrouted": [
+          {
+            "question_id": "q008",
+            "question": "How many people did Microsoft employ full time as of June 30, 2024, and how were they split between the U.S. and other countries?",
+            "true": "simple",
+            "predicted": "multi_source",
+            "confidence": 0.4
+          },
+          {
+            "question_id": "q009",
+            "question": "How many associates did Home Depot employ at the end of the fiscal year covered by its 10-K for the year ended January 28, 2024, and how many were salaried?",
+            "true": "simple",
+            "predicted": "multi_source",
+            "confidence": 0.403
+          },
+          {
+            "question_id": "q012",
+            "question": "How many people made up Intel's workforce at the end of 2024?",
+            "true": "simple",
+            "predicted": "multi_source",
+            "confidence": 0.393
+          },
+          {
+            "question_id": "q013",
+            "question": "Into which segments has Amazon organized its operations?",
+            "true": "simple",
+            "predicted": "multi_source",
+            "confidence": 0.43
+          },
+          {
+            "question_id": "q026",
+            "question": "Which AMD products did the October 2023 BIS export rules block from shipping to China according to the FY2023 10-K, and how did AMD describe the affected products in its FY2024 10-K?",
+            "true": "multi_source",
+            "predicted": "simple",
+            "confidence": 0.599
+          },
+          {
+            "question_id": "q031",
+            "question": "Who is responsible for managing cybersecurity risk at NVIDIA and at AMD, according to their FY2024 10-Ks?",
+            "true": "multi_source",
+            "predicted": "simple",
+            "confidence": 0.486
+          }
+        ]
+      }
+    }
+  },
+  "distilbert": {
+    "config": {
+      "model_name": "distilbert-base-uncased",
+      "max_length": 64,
+      "learning_rate": 2e-05,
+      "epochs": 5,
+      "batch_size": 16
+    },
+    "seeds": {
+      "42": {
+        "best_epoch": 5,
+        "epoch_history_dev_selection": [],
+        "train_seconds": 16.9,
+        "device": "mps",
+        "routing_test": {
+          "accuracy": 0.7589285714285714,
+          "macro_f1": 0.763428719287722,
+          "per_class": {
+            "simple": {
+              "precision": 0.6875,
+              "recall": 0.6285714285714286,
+              "f1": 0.6567164179104478,
+              "support": 35
+            },
+            "multi_source": {
+              "precision": 0.6730769230769231,
+              "recall": 0.8333333333333334,
+              "f1": 0.7446808510638298,
+              "support": 42
+            },
+            "corpus_wide": {
+              "precision": 1.0,
+              "recall": 0.8,
+              "f1": 0.8888888888888888,
+              "support": 35
+            }
+          },
+          "confusion_matrix": [
+            [
+              22,
+              13,
+              0
+            ],
+            [
+              7,
+              35,
+              0
+            ],
+            [
+              3,
+              4,
+              28
+            ]
+          ],
+          "inference_ms_per_question": 1.19,
+          "errors": "27/112",
+          "misrouted": [
+            {
+              "question_id": "r0029",
+              "question": "Summarize the MD&A of Goldman Sachs's fiscal 2023 filing.",
+              "true": "simple",
+              "predicted": "multi_source",
+              "confidence": 0.933
+            },
+            {
+              "question_id": "r0030",
+              "question": "Summarize the MD&A of Meta's fiscal 2024 filing.",
+              "true": "simple",
+              "predicted": "multi_source",
+              "confidence": 0.932
+            },
+            {
+              "question_id": "r0031",
+              "question": "Summarize the business overview of AMD's FY2023 filing.",
+              "true": "simple",
+              "predicted": "multi_source",
+              "confidence": 0.92
+            },
+            {
+              "question_id": "r0032",
+              "question": "Summarize the MD&A of Home Depot's 2023 filing.",
+              "true": "simple",
+              "predicted": "multi_source",
+              "confidence": 0.941
+            },
+            {
+              "question_id": "r0033",
+              "question": "Summarize the risk factors section of JPMorgan Chase's FY2023 filing.",
+              "true": "simple",
+              "predicted": "multi_source",
+              "confidence": 0.909
+            },
+            {
+              "question_id": "r0034",
+              "question": "Summarize the risk factors section of AMD's fiscal year 2023 filing.",
+              "true": "simple",
+              "predicted": "multi_source",
+              "confidence": 0.878
+            },
+            {
+              "question_id": "r0035",
+              "question": "Summarize the risk factors section of Procter & Gamble's 2023 filing.",
+              "true": "simple",
+              "predicted": "multi_source",
+              "confidence": 0.897
+            },
+            {
+              "question_id": "r0036",
+              "question": "According to Meta's fiscal year 2023 annual report, how did its cash and cash equivalents change from the prior year?",
+              "true": "simple",
+              "predicted": "multi_source",
+              "confidence": 0.771
+            },
+            {
+              "question_id": "r0038",
+              "question": "According to Microsoft's fiscal year 2022 annual report, how did its inventory change from the prior year?",
+              "true": "simple",
+              "predicted": "multi_source",
+              "confidence": 0.539
+            },
+            {
+              "question_id": "r0039",
+              "question": "According to ConocoPhillips's 2024 annual report, how did its long-term debt change from the prior year?",
+              "true": "simple",
+              "predicted": "multi_source",
+              "confidence": 0.649
+            },
+            {
+              "question_id": "r0040",
+              "question": "According to NVIDIA's 2023 annual report, how did its dividend payments change from the prior year?",
+              "true": "simple",
+              "predicted": "multi_source",
+              "confidence": 0.788
+            },
+            {
+              "question_id": "r0041",
+              "question": "According to Walmart's fiscal year 2022 annual report, how did its net income change from the prior year?",
+              "true": "simple",
+              "predicted": "multi_source",
+              "confidence": 0.771
+            },
+            {
+              "question_id": "r0042",
+              "question": "According to AMD's FY2023 annual report, how did its dividend payments change from the prior year?",
+              "true": "simple",
+              "predicted": "multi_source",
+              "confidence": 0.815
+            },
+            {
+              "question_id": "r0148",
+              "question": "What do Walmart, Intel and AMD say about artificial intelligence strategy in their 2023 filings?",
+              "true": "multi_source",
+              "predicted": "simple",
+              "confidence": 0.908
+            },
+            {
+              "question_id": "r0149",
+              "question": "What do Walmart, Home Depot and Deere say about inflation risks in their fiscal year 2022 filings?",
+              "true": "multi_source",
+              "predicted": "simple",
+              "confidence": 0.742
+            },
+            {
+              "question_id": "r0150",
+              "question": "What do Costco, Meta and Goldman Sachs say about sustainability goals in their fiscal year 2024 filings?",
+              "true": "multi_source",
+              "predicted": "simple",
+              "confidence": 0.92
+            },
+            {
+              "question_id": "r0151",
+              "question": "What do UnitedHealth, Meta and Johnson & Johnson say about regulatory risks in their fiscal year 2022 filings?",
+              "true": "multi_source",
+              "predicted": "simple",
+              "confidence": 0.943
+            },
+            {
+              "question_id": "r0152",
+              "question": "What do ConocoPhillips, JPMorgan Chase and Meta say about sustainability goals in their fiscal 2023 filings?",
+              "true": "multi_source",
+              "predicted": "simple",
+              "confidence": 0.681
+            },
+            {
+              "question_id": "r0153",
+              "question": "What do Microsoft, Chevron and ExxonMobil say about major customers in their FY2024 filings?",
+              "true": "multi_source",
+              "predicted": "simple",
+              "confidence": 0.703
+            },
+            {
+              "question_id": "r0154",
+              "question": "What do AMD, Alphabet and Microsoft say about sustainability goals in their fiscal 2023 filings?",
+              "true": "multi_source",
+              "predicted": "simple",
+              "confidence": 0.95
+            },
+            {
+              "question_id": "r0344",
+              "question": "Which of the chipmakers reported the highest dividend payments in fiscal 2023?",
+              "true": "corpus_wide",
+              "predicted": "simple",
+              "confidence": 0.785
+            },
+            {
+              "question_id": "r0345",
+              "question": "Which of the technology firms reported the highest inventory in fiscal 2023?",
+              "true": "corpus_wide",
+              "predicted": "simple",
+              "confidence": 0.546
+            },
+            {
+              "question_id": "r0346",
+              "question": "Which of the chipmakers reported the highest total revenue in FY2024?",
+              "true": "corpus_wide",
+              "predicted": "simple",
+              "confidence": 0.779
+            },
+            {
+              "question_id": "r0347",
+              "question": "Which of the chipmakers reported the highest capital expenditures in FY2022?",
+              "true": "corpus_wide",
+              "predicted": "multi_source",
+              "confidence": 0.486
+            },
+            {
+              "question_id": "r0348",
+              "question": "Which of the industrial manufacturers reported the highest share repurchases in 2022?",
+              "true": "corpus_wide",
+              "predicted": "multi_source",
+              "confidence": 0.799
+            },
+            {
+              "question_id": "r0349",
+              "question": "Which of the banks reported the highest operating income in FY2024?",
+              "true": "corpus_wide",
+              "predicted": "multi_source",
+              "confidence": 0.663
+            },
+            {
+              "question_id": "r0350",
+              "question": "Which of the oil and gas producers reported the highest goodwill in fiscal year 2024?",
+              "true": "corpus_wide",
+              "predicted": "multi_source",
+              "confidence": 0.587
+            }
+          ],
+          "calibration": {
+            "ece": 0.1275,
+            "mean_confidence_correct": 0.8506,
+            "mean_confidence_wrong": 0.7865
+          }
+        },
+        "heldout": {
+          "accuracy": 0.8095238095238095,
+          "macro_f1": 0.806060606060606,
+          "per_class": {
+            "simple": {
+              "precision": 0.6923076923076923,
+              "recall": 1.0,
+              "f1": 0.8181818181818182,
+              "support": 9
+            },
+            "multi_source": {
+              "precision": 1.0,
+              "recall": 0.42857142857142855,
+              "f1": 0.6,
+              "support": 7
+            },
+            "corpus_wide": {
+              "precision": 1.0,
+              "recall": 1.0,
+              "f1": 1.0,
+              "support": 5
+            }
+          },
+          "confusion_matrix": [
+            [
+              9,
+              0,
+              0
+            ],
+            [
+              4,
+              3,
+              0
+            ],
+            [
+              0,
+              0,
+              5
+            ]
+          ],
+          "inference_ms_per_question": 2.113,
+          "errors": "4/21",
+          "misrouted": [
+            {
+              "question_id": "q026",
+              "question": "Which AMD products did the October 2023 BIS export rules block from shipping to China according to the FY2023 10-K, and how did AMD describe the affected products in its FY2024 10-K?",
+              "true": "multi_source",
+              "predicted": "simple",
+              "confidence": 0.958
+            },
+            {
+              "question_id": "q030",
+              "question": "What reportable or operating segments do NVIDIA and AMD each use, according to their FY2024 10-Ks?",
+              "true": "multi_source",
+              "predicted": "simple",
+              "confidence": 0.935
+            },
+            {
+              "question_id": "q031",
+              "question": "Who is responsible for managing cybersecurity risk at NVIDIA and at AMD, according to their FY2024 10-Ks?",
+              "true": "multi_source",
+              "predicted": "simple",
+              "confidence": 0.958
+            },
+            {
+              "question_id": "q040",
+              "question": "What segments do Alphabet and Meta each report in 2024?",
+              "true": "multi_source",
+              "predicted": "simple",
+              "confidence": 0.657
+            }
+          ]
+        }
+      },
+      "43": {
+        "best_epoch": 5,
+        "epoch_history_dev_selection": [],
+        "train_seconds": 13.7,
+        "device": "mps",
+        "routing_test": {
+          "accuracy": 0.8482142857142857,
+          "macro_f1": 0.8397306397306398,
+          "per_class": {
+            "simple": {
+              "precision": 0.95,
+              "recall": 0.5428571428571428,
+              "f1": 0.6909090909090909,
+              "support": 35
+            },
+            "multi_source": {
+              "precision": 0.7192982456140351,
+              "recall": 0.9761904761904762,
+              "f1": 0.8282828282828283,
+              "support": 42
+            },
+            "corpus_wide": {
+              "precision": 1.0,
+              "recall": 1.0,
+              "f1": 1.0,
+              "support": 35
+            }
+          },
+          "confusion_matrix": [
+            [
+              19,
+              16,
+              0
+            ],
+            [
+              1,
+              41,
+              0
+            ],
+            [
+              0,
+              0,
+              35
+            ]
+          ],
+          "inference_ms_per_question": 1.188,
+          "errors": "17/112",
+          "misrouted": [
+            {
+              "question_id": "r0029",
+              "question": "Summarize the MD&A of Goldman Sachs's fiscal 2023 filing.",
+              "true": "simple",
+              "predicted": "multi_source",
+              "confidence": 0.974
+            },
+            {
+              "question_id": "r0030",
+              "question": "Summarize the MD&A of Meta's fiscal 2024 filing.",
+              "true": "simple",
+              "predicted": "multi_source",
+              "confidence": 0.97
+            },
+            {
+              "question_id": "r0031",
+              "question": "Summarize the business overview of AMD's FY2023 filing.",
+              "true": "simple",
+              "predicted": "multi_source",
+              "confidence": 0.968
+            },
+            {
+              "question_id": "r0032",
+              "question": "Summarize the MD&A of Home Depot's 2023 filing.",
+              "true": "simple",
+              "predicted": "multi_source",
+              "confidence": 0.976
+            },
+            {
+              "question_id": "r0033",
+              "question": "Summarize the risk factors section of JPMorgan Chase's FY2023 filing.",
+              "true": "simple",
+              "predicted": "multi_source",
+              "confidence": 0.972
+            },
+            {
+              "question_id": "r0034",
+              "question": "Summarize the risk factors section of AMD's fiscal year 2023 filing.",
+              "true": "simple",
+              "predicted": "multi_source",
+              "confidence": 0.944
+            },
+            {
+              "question_id": "r0035",
+              "question": "Summarize the risk factors section of Procter & Gamble's 2023 filing.",
+              "true": "simple",
+              "predicted": "multi_source",
+              "confidence": 0.962
+            },
+            {
+              "question_id": "r0039",
+              "question": "According to ConocoPhillips's 2024 annual report, how did its long-term debt change from the prior year?",
+              "true": "simple",
+              "predicted": "multi_source",
+              "confidence": 0.6
+            },
+            {
+              "question_id": "r0064",
+              "question": "Walmart, FY2024: supply chain risks?",
+              "true": "simple",
+              "predicted": "multi_source",
+              "confidence": 0.691
+            },
+            {
+              "question_id": "r0065",
+              "question": "Walmart, fiscal year 2022: regulatory risks?",
+              "true": "simple",
+              "predicted": "multi_source",
+              "confidence": 0.562
+            },
+            {
+              "question_id": "r0066",
+              "question": "Meta, 2023: climate-related risks?",
+              "true": "simple",
+              "predicted": "multi_source",
+              "confidence": 0.461
+            },
+            {
+              "question_id": "r0067",
+              "question": "Pfizer, FY2024: reportable segments?",
+              "true": "simple",
+              "predicted": "multi_source",
+              "confidence": 0.792
+            },
+            {
+              "question_id": "r0068",
+              "question": "Pfizer, FY2022: regulatory risks?",
+              "true": "simple",
+              "predicted": "multi_source",
+              "confidence": 0.839
+            },
+            {
+              "question_id": "r0070",
+              "question": "ConocoPhillips, FY2024: inflation risks?",
+              "true": "simple",
+              "predicted": "multi_source",
+              "confidence": 0.882
+            },
+            {
+              "question_id": "r0091",
+              "question": "Give the figure Pfizer reported for cash and cash equivalents in 2024.",
+              "true": "simple",
+              "predicted": "multi_source",
+              "confidence": 0.757
+            },
+            {
+              "question_id": "r0096",
+              "question": "Is human capital programs discussed in Bank of America's Item 1C cybersecurity section for fiscal year 2024?",
+              "true": "simple",
+              "predicted": "multi_source",
+              "confidence": 0.769
+            },
+            {
+              "question_id": "r0245",
+              "question": "Rank Apple, Cisco and Walmart by share repurchases in FY2024.",
+              "true": "multi_source",
+              "predicted": "simple",
+              "confidence": 0.755
+            }
+          ],
+          "calibration": {
+            "ece": 0.0616,
+            "mean_confidence_correct": 0.9066,
+            "mean_confidence_wrong": 0.8162
+          }
+        },
+        "heldout": {
+          "accuracy": 0.9047619047619048,
+          "macro_f1": 0.9111111111111111,
+          "per_class": {
+            "simple": {
+              "precision": 0.8181818181818182,
+              "recall": 1.0,
+              "f1": 0.9,
+              "support": 9
+            },
+            "multi_source": {
+              "precision": 1.0,
+              "recall": 0.7142857142857143,
+              "f1": 0.8333333333333334,
+              "support": 7
+            },
+            "corpus_wide": {
+              "precision": 1.0,
+              "recall": 1.0,
+              "f1": 1.0,
+              "support": 5
+            }
+          },
+          "confusion_matrix": [
+            [
+              9,
+              0,
+              0
+            ],
+            [
+              2,
+              5,
+              0
+            ],
+            [
+              0,
+              0,
+              5
+            ]
+          ],
+          "inference_ms_per_question": 2.101,
+          "errors": "2/21",
+          "misrouted": [
+            {
+              "question_id": "q026",
+              "question": "Which AMD products did the October 2023 BIS export rules block from shipping to China according to the FY2023 10-K, and how did AMD describe the affected products in its FY2024 10-K?",
+              "true": "multi_source",
+              "predicted": "simple",
+              "confidence": 0.639
+            },
+            {
+              "question_id": "q031",
+              "question": "Who is responsible for managing cybersecurity risk at NVIDIA and at AMD, according to their FY2024 10-Ks?",
+              "true": "multi_source",
+              "predicted": "simple",
+              "confidence": 0.831
+            }
+          ]
+        }
+      },
+      "44": {
+        "best_epoch": 5,
+        "epoch_history_dev_selection": [],
+        "train_seconds": 14.1,
+        "device": "mps",
+        "routing_test": {
+          "accuracy": 0.6875,
+          "macro_f1": 0.623280983838132,
+          "per_class": {
+            "simple": {
+              "precision": 1.0,
+              "recall": 0.14285714285714285,
+              "f1": 0.25,
+              "support": 35
+            },
+            "multi_source": {
+              "precision": 0.5492957746478874,
+              "recall": 0.9285714285714286,
+              "f1": 0.6902654867256637,
+              "support": 42
+            },
+            "corpus_wide": {
+              "precision": 0.9166666666666666,
+              "recall": 0.9428571428571428,
+              "f1": 0.9295774647887324,
+              "support": 35
+            }
+          },
+          "confusion_matrix": [
+            [
+              5,
+              30,
+              0
+            ],
+            [
+              0,
+              39,
+              3
+            ],
+            [
+              0,
+              2,
+              33
+            ]
+          ],
+          "inference_ms_per_question": 1.194,
+          "errors": "35/112",
+          "misrouted": [
+            {
+              "question_id": "r0029",
+              "question": "Summarize the MD&A of Goldman Sachs's fiscal 2023 filing.",
+              "true": "simple",
+              "predicted": "multi_source",
+              "confidence": 0.976
+            },
+            {
+              "question_id": "r0030",
+              "question": "Summarize the MD&A of Meta's fiscal 2024 filing.",
+              "true": "simple",
+              "predicted": "multi_source",
+              "confidence": 0.975
+            },
+            {
+              "question_id": "r0031",
+              "question": "Summarize the business overview of AMD's FY2023 filing.",
+              "true": "simple",
+              "predicted": "multi_source",
+              "confidence": 0.964
+            },
+            {
+              "question_id": "r0032",
+              "question": "Summarize the MD&A of Home Depot's 2023 filing.",
+              "true": "simple",
+              "predicted": "multi_source",
+              "confidence": 0.976
+            },
+            {
+              "question_id": "r0033",
+              "question": "Summarize the risk factors section of JPMorgan Chase's FY2023 filing.",
+              "true": "simple",
+              "predicted": "multi_source",
+              "confidence": 0.97
+            },
+            {
+              "question_id": "r0034",
+              "question": "Summarize the risk factors section of AMD's fiscal year 2023 filing.",
+              "true": "simple",
+              "predicted": "multi_source",
+              "confidence": 0.952
+            },
+            {
+              "question_id": "r0035",
+              "question": "Summarize the risk factors section of Procter & Gamble's 2023 filing.",
+              "true": "simple",
+              "predicted": "multi_source",
+              "confidence": 0.962
+            },
+            {
+              "question_id": "r0036",
+              "question": "According to Meta's fiscal year 2023 annual report, how did its cash and cash equivalents change from the prior year?",
+              "true": "simple",
+              "predicted": "multi_source",
+              "confidence": 0.871
+            },
+            {
+              "question_id": "r0037",
+              "question": "According to Apple's 2024 annual report, how did its total revenue change from the prior year?",
+              "true": "simple",
+              "predicted": "multi_source",
+              "confidence": 0.494
+            },
+            {
+              "question_id": "r0038",
+              "question": "According to Microsoft's fiscal year 2022 annual report, how did its inventory change from the prior year?",
+              "true": "simple",
+              "predicted": "multi_source",
+              "confidence": 0.672
+            },
+            {
+              "question_id": "r0039",
+              "question": "According to ConocoPhillips's 2024 annual report, how did its long-term debt change from the prior year?",
+              "true": "simple",
+              "predicted": "multi_source",
+              "confidence": 0.842
+            },
+            {
+              "question_id": "r0040",
+              "question": "According to NVIDIA's 2023 annual report, how did its dividend payments change from the prior year?",
+              "true": "simple",
+              "predicted": "multi_source",
+              "confidence": 0.793
+            },
+            {
+              "question_id": "r0041",
+              "question": "According to Walmart's fiscal year 2022 annual report, how did its net income change from the prior year?",
+              "true": "simple",
+              "predicted": "multi_source",
+              "confidence": 0.836
+            },
+            {
+              "question_id": "r0042",
+              "question": "According to AMD's FY2023 annual report, how did its dividend payments change from the prior year?",
+              "true": "simple",
+              "predicted": "multi_source",
+              "confidence": 0.808
+            },
+            {
+              "question_id": "r0064",
+              "question": "Walmart, FY2024: supply chain risks?",
+              "true": "simple",
+              "predicted": "multi_source",
+              "confidence": 0.621
+            },
+            {
+              "question_id": "r0065",
+              "question": "Walmart, fiscal year 2022: regulatory risks?",
+              "true": "simple",
+              "predicted": "multi_source",
+              "confidence": 0.719
+            },
+            {
+              "question_id": "r0066",
+              "question": "Meta, 2023: climate-related risks?",
+              "true": "simple",
+              "predicted": "multi_source",
+              "confidence": 0.673
+            },
+            {
+              "question_id": "r0067",
+              "question": "Pfizer, FY2024: reportable segments?",
+              "true": "simple",
+              "predicted": "multi_source",
+              "confidence": 0.904
+            },
+            {
+              "question_id": "r0068",
+              "question": "Pfizer, FY2022: regulatory risks?",
+              "true": "simple",
+              "predicted": "multi_source",
+              "confidence": 0.898
+            },
+            {
+              "question_id": "r0070",
+              "question": "ConocoPhillips, FY2024: inflation risks?",
+              "true": "simple",
+              "predicted": "multi_source",
+              "confidence": 0.879
+            },
+            {
+              "question_id": "r0085",
+              "question": "Give the figure UnitedHealth reported for number of employees in fiscal 2024.",
+              "true": "simple",
+              "predicted": "multi_source",
+              "confidence": 0.744
+            },
+            {
+              "question_id": "r0086",
+              "question": "Give the figure Meta reported for share repurchases in fiscal year 2022.",
+              "true": "simple",
+              "predicted": "multi_source",
+              "confidence": 0.516
+            },
+            {
+              "question_id": "r0087",
+              "question": "Give the figure Cisco reported for research and development spending in fiscal 2022.",
+              "true": "simple",
+              "predicted": "multi_source",
+              "confidence": 0.703
+            },
+            {
+              "question_id": "r0088",
+              "question": "Give the figure Alphabet reported for dividend payments in fiscal 2023.",
+              "true": "simple",
+              "predicted": "multi_source",
+              "confidence": 0.745
+            },
+            {
+              "question_id": "r0090",
+              "question": "Give the figure Goldman Sachs reported for cash and cash equivalents in fiscal year 2023.",
+              "true": "simple",
+              "predicted": "multi_source",
+              "confidence": 0.874
+            },
+            {
+              "question_id": "r0091",
+              "question": "Give the figure Pfizer reported for cash and cash equivalents in 2024.",
+              "true": "simple",
+              "predicted": "multi_source",
+              "confidence": 0.924
+            },
+            {
+              "question_id": "r0092",
+              "question": "Is export control risks discussed in Cisco's Item 1C cybersecurity section for fiscal 2024?",
+              "true": "simple",
+              "predicted": "multi_source",
+              "confidence": 0.841
+            },
+            {
+              "question_id": "r0094",
+              "question": "Is capital allocation priorities discussed in Home Depot's risk factors section for fiscal year 2023?",
+              "true": "simple",
+              "predicted": "multi_source",
+              "confidence": 0.701
+            },
+            {
+              "question_id": "r0096",
+              "question": "Is human capital programs discussed in Bank of America's Item 1C cybersecurity section for fiscal year 2024?",
+              "true": "simple",
+              "predicted": "multi_source",
+              "confidence": 0.935
+            },
+            {
+              "question_id": "r0098",
+              "question": "Is competitive risks discussed in AMD's business overview for FY2024?",
+              "true": "simple",
+              "predicted": "multi_source",
+              "confidence": 0.777
+            },
+            {
+              "question_id": "r0197",
+              "question": "Track Caterpillar's reportable segments over the three years in the corpus.",
+              "true": "multi_source",
+              "predicted": "corpus_wide",
+              "confidence": 0.816
+            },
+            {
+              "question_id": "r0199",
+              "question": "Track Alphabet's human capital programs over the three years in the corpus.",
+              "true": "multi_source",
+              "predicted": "corpus_wide",
+              "confidence": 0.705
+            },
+            {
+              "question_id": "r0201",
+              "question": "Track Intel's reportable segments over the three years in the corpus.",
+              "true": "multi_source",
+              "predicted": "corpus_wide",
+              "confidence": 0.86
+            },
+            {
+              "question_id": "r0346",
+              "question": "Which of the chipmakers reported the highest total revenue in FY2024?",
+              "true": "corpus_wide",
+              "predicted": "multi_source",
+              "confidence": 0.772
+            },
+            {
+              "question_id": "r0347",
+              "question": "Which of the chipmakers reported the highest capital expenditures in FY2022?",
+              "true": "corpus_wide",
+              "predicted": "multi_source",
+              "confidence": 0.571
+            }
+          ],
+          "calibration": {
+            "ece": 0.1973,
+            "mean_confidence_correct": 0.9055,
+            "mean_confidence_wrong": 0.8077
+          }
+        },
+        "heldout": {
+          "accuracy": 0.8095238095238095,
+          "macro_f1": 0.8086978381096029,
+          "per_class": {
+            "simple": {
+              "precision": 0.875,
+              "recall": 0.7777777777777778,
+              "f1": 0.8235294117647058,
+              "support": 9
+            },
+            "multi_source": {
+              "precision": 0.8333333333333334,
+              "recall": 0.7142857142857143,
+              "f1": 0.7692307692307693,
+              "support": 7
+            },
+            "corpus_wide": {
+              "precision": 0.7142857142857143,
+              "recall": 1.0,
+              "f1": 0.8333333333333334,
+              "support": 5
+            }
+          },
+          "confusion_matrix": [
+            [
+              7,
+              1,
+              1
+            ],
+            [
+              1,
+              5,
+              1
+            ],
+            [
+              0,
+              0,
+              5
+            ]
+          ],
+          "inference_ms_per_question": 2.385,
+          "errors": "4/21",
+          "misrouted": [
+            {
+              "question_id": "q008",
+              "question": "How many people did Microsoft employ full time as of June 30, 2024, and how were they split between the U.S. and other countries?",
+              "true": "simple",
+              "predicted": "multi_source",
+              "confidence": 0.733
+            },
+            {
+              "question_id": "q013",
+              "question": "Into which segments has Amazon organized its operations?",
+              "true": "simple",
+              "predicted": "corpus_wide",
+              "confidence": 0.967
+            },
+            {
+              "question_id": "q031",
+              "question": "Who is responsible for managing cybersecurity risk at NVIDIA and at AMD, according to their FY2024 10-Ks?",
+              "true": "multi_source",
+              "predicted": "simple",
+              "confidence": 0.511
+            },
+            {
+              "question_id": "q040",
+              "question": "What segments do Alphabet and Meta each report in 2024?",
+              "true": "multi_source",
+              "predicted": "corpus_wide",
+              "confidence": 0.821
+            }
+          ]
+        }
+      }
+    },
+    "summary": {
+      "best_epoch_per_seed": [
+        5,
+        5,
+        5
+      ],
+      "routing_test": {
+        "accuracy": {
+          "mean": 0.7649,
+          "std": 0.0805
+        },
+        "macro_f1": {
+          "mean": 0.7421,
+          "std": 0.1098
+        },
+        "errors_per_seed": [
+          "27/112",
+          "17/112",
+          "35/112"
+        ]
+      },
+      "heldout": {
+        "accuracy": {
+          "mean": 0.8413,
+          "std": 0.055
+        },
+        "macro_f1": {
+          "mean": 0.842,
+          "std": 0.0599
+        },
+        "errors_per_seed": [
+          "4/21",
+          "2/21",
+          "4/21"
+        ]
+      }
+    }
+  },
+  "success_bar_met": false,
+  "mean_heldout_errors": 3.33
+}

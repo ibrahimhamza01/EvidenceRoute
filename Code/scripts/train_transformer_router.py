@@ -170,13 +170,13 @@ def main() -> None:
            for name in sets},
     }
 
-    with (OUT_DIR / "metrics.json").open("w", encoding="utf-8") as f:
-        json.dump(report, f, indent=2)
-        f.write("\n")
     if args.add_dev:
         mean_errors = statistics.mean(int(e.split("/")[0]) for e in report["distilbert"]["summary"]["heldout"]["errors_per_seed"])
         report["success_bar_met"] = mean_errors <= 3
         report["mean_heldout_errors"] = round(mean_errors, 2)
+    with (OUT_DIR / "metrics.json").open("w", encoding="utf-8") as f:
+        json.dump(report, f, indent=2)
+        f.write("\n")
     s = report["distilbert"]["summary"]
     print(f"\ndistilbert heldout acc={s['heldout']['accuracy']['mean']:.3f} "
           f"± {s['heldout']['accuracy']['std']:.3f}  errors per seed {s['heldout']['errors_per_seed']}")
