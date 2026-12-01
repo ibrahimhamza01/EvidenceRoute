@@ -24,6 +24,7 @@ _STRONG_SCOPE = re.compile(
 _EACH_COMPANY = re.compile(r"\beach company\b", re.IGNORECASE)
 _WEAK_SCOPE = re.compile(r"\b(?:which|what) companies\b", re.IGNORECASE)
 _YEAR = re.compile(r"\b(?:fy\s*)?(20\d{2})\b", re.IGNORECASE)
+_YEAR_RANGE = re.compile(r"\b(?:fy\s*)?(20\d{2})\s*(?:[-–—]|to|through)\s*(?:fy\s*)?(20\d{2})\b", re.IGNORECASE)
 _ITEM = re.compile(
     r"\bitems?[\s_]+(\d{1,2}[a-z]?\b(?:(?:\s*,\s*(?:(?:and|or)\s+)?|\s+(?:and|or)\s+)"
     r"\d{1,2}[a-z]?\b)*)",
@@ -113,7 +114,9 @@ def resolve_scope(
         year = int(match.group(1))
         if year not in mentioned_years:
             mentioned_years.append(year)
-    explicit_years = [year for year in mentioned_years if year in known_years]
+    explicit_years = {year for year in mentioned_years if year in known_years}
+    for start, end in _YEAR_RANGE.findall(question):
+        explicit_years.update(year for year in known_years if int(start) <= year <= int(end))
 
     model_tickers = _clean_tickers(normalized["tickers"])
     model_years = _clean_years(normalized["fiscal_years"])

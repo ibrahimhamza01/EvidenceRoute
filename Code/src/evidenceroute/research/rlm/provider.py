@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import dataclass
 from time import perf_counter
 from typing import Any, Protocol
 
-from evidenceroute.research.rlm.limits import Budget
+from evidenceroute.research.rlm.limits import Budget, BudgetExceeded
 
 
 class ProviderTransportError(RuntimeError):
@@ -95,7 +96,7 @@ _SECRET_RE = re.compile(
 def estimate_input_tokens(system: str, user: str) -> int:
     """Conservative input estimate. Characters divided by three overstates a typical tokenizer."""
 
-    return max(1, (len(system) + len(user) + 2) // 3)
+    return 32 + (len(system.encode("utf-8")) + len(user.encode("utf-8")) + 2) // 3
 
 
 def sanitize_trace_text(text: str) -> str:
@@ -121,36 +122,31 @@ def _message_text(response: dict) -> tuple[str, str]:
     return "".join(parts), stop if isinstance(stop, str) else "end_turn"
 
 
-def _usage(response: dict, system: str, user: str, text: str) -> tuple[int, int, bool]:
+def _usage(response: dict) -> tuple[int, int] | None:
     usage = response.get("usage") if isinstance(response, dict) else None
     if isinstance(usage, dict):
         incoming = usage.get("inputTokens", usage.get("input_tokens"))
         outgoing = usage.get("outputTokens", usage.get("output_tokens"))
-        if isinstance(incoming, int) and isinstance(outgoing, int) and incoming >= 0 and outgoing >= 0:
-            return incoming, outgoing, False
-    return max(1, (len(system) + len(user)) // 4), max(1, len(text) // 4), True
+        if type(incoming) is int and type(outgoing) is int and incoming >= 0 and outgoing >= 0:
+            return incoming, outgoing
+    return None
 
 
 def parse_json_object(text: str) -> dict:
-    """Parse one JSON object, ignoring a surrounding fence or a short preamble."""
+    """Parse a complete JSON object, allowing a surrounding code fence."""
 
-    cleaned = text.strip()
-    cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
+    cleaned = re.sub(r"^```(?:json)?\s*", "", text.strip())
     cleaned = re.sub(r"\s*```$", "", cleaned)
-    try:
-        value = json.loads(cleaned)
-    except json.JSONDecodeError:
-        start = cleaned.find("{")
-        end = cleaned.rfind("}")
-        if start < 0 or end <= start:
-            raise ValueError("model output is not a JSON object")
-        try:
-            value = json.loads(cleaned[start:end + 1])
-        except json.JSONDecodeError as exc:
-            raise ValueError("model output is not a JSON object") from exc
+    value = json.loads(cleaned)
     if not isinstance(value, dict):
         raise ValueError("model output is not a JSON object")
     return value
+
+
+@dataclass(frozen=True)
+class TextCompletion:
+    text: str
+    truncated: bool = False
 
 
 class JsonClient:
@@ -163,7 +159,7 @@ class JsonClient:
     def complete_json(self, **kwargs) -> dict | None:
         return self._complete(as_json=True, **kwargs)
 
-    def complete_text(self, **kwargs) -> str | None:
+    def complete_text(self, **kwargs) -> TextCompletion | None:
         return self._complete(as_json=False, **kwargs)
 
     def _complete(
@@ -177,15 +173,22 @@ class JsonClient:
         task_id: str | None,
         max_output_tokens: int,
         as_json: bool,
-        reserve_final: bool = False,
-    ) -> dict | str | None:
-        retries_left = budget.limits.max_retries
+        timeout_cap: float | None = None,
+        retries: int | None = None,
+        retry_prompt: tuple[str, str] | None = None,
+    ) -> dict | TextCompletion | None:
+        retries_left = budget.limits.max_retries if retries is None else min(retries, budget.limits.max_retries)
         current_user = user
+        partial: TextCompletion | None = None
         while True:
             estimated_input = estimate_input_tokens(system, current_user)
-            timeout = budget.begin_provider_attempt(
-                estimated_input, max_output_tokens, reserve_final=reserve_final,
-            )
+            try:
+                timeout = budget.begin_provider_attempt(estimated_input, max_output_tokens, timeout_cap=timeout_cap)
+            except BudgetExceeded as exc:
+                if partial is not None:
+                    budget.errors.append(exc.code)
+                    return partial
+                raise
             started = perf_counter()
             request = _trace_request(self.model_name, system, current_user, max_output_tokens)
             try:
@@ -194,6 +197,7 @@ class JsonClient:
                     timeout_seconds=timeout,
                 )
             except ProviderTransportError as exc:
+                budget.add_unknown_usage(estimated_input, max_output_tokens)
                 trace.append({
                     "event": "provider",
                     "stage": stage,
@@ -201,6 +205,7 @@ class JsonClient:
                     "accepted": False,
                     "error": exc.code,
                     "retryable": exc.retryable,
+                    "usage_unknown": True,
                     "request": request,
                     "estimated_input_tokens": estimated_input,
                     "reserved_output_tokens": max_output_tokens,
@@ -208,27 +213,28 @@ class JsonClient:
                 })
                 if exc.retryable and retries_left > 0:
                     retries_left -= 1
+                    if retry_prompt is not None:
+                        system, current_user = retry_prompt
                     continue
                 budget.errors.append(exc.code)
-                return None
+                return partial
             text, stop = _message_text(response if isinstance(response, dict) else {})
-            incoming, outgoing, estimated = _usage(
-                response if isinstance(response, dict) else {}, system, current_user, text,
-            )
-            overrun = budget.add_usage(
-                incoming,
-                outgoing,
-                estimated=estimated,
-                estimated_input=estimated_input,
-                reserved_output=max_output_tokens,
-            )
+            usage = _usage(response)
+            if usage is None:
+                budget.add_unknown_usage(estimated_input, max_output_tokens)
+            else:
+                overrun = budget.add_usage(*usage, estimated_input=estimated_input, reserved_output=max_output_tokens)
             if as_json:
                 try:
-                    parsed = parse_json_object(text)
+                    parsed = parse_json_object(text) if stop == "end_turn" else None
+                    if parsed is not None and stage in {"investigate", "aggregate"} and not isinstance(parsed.get("findings"), list):
+                        parsed = None
                 except ValueError:
                     parsed = None
             else:
-                parsed = text.strip() if text.strip() and stop != "max_tokens" else None
+                parsed = TextCompletion(text.strip()) if text.strip() and stop == "end_turn" else None
+                if stop == "max_tokens" and text.strip() and (partial is None or len(text.strip()) > len(partial.text)):
+                    partial = TextCompletion(text.strip(), truncated=True)
             accepted = parsed is not None
             trace.append({
                 "event": "provider",
@@ -236,14 +242,12 @@ class JsonClient:
                 "task_id": task_id,
                 "accepted": accepted,
                 "stop_reason": stop,
-                "input_tokens": incoming,
-                "output_tokens": outgoing,
-                "usage_estimated": estimated,
+                "input_tokens": usage[0] if usage is not None else None,
+                "output_tokens": usage[1] if usage is not None else None,
+                "usage_unknown": usage is None,
                 "estimated_input_tokens": estimated_input,
                 "reserved_output_tokens": max_output_tokens,
-                "input_over_estimate": overrun["input_over_estimate"],
-                "output_over_reserve": overrun["output_over_reserve"],
-                "cap_overrun": overrun["cap_overrun"],
+                **(overrun if usage is not None else {}),
                 "request": request,
                 "response_text": sanitize_trace_text(text),
                 "latency_seconds": round(perf_counter() - started, 6),
@@ -252,17 +256,20 @@ class JsonClient:
                 return parsed
             if retries_left > 0:
                 retries_left -= 1
+                if retry_prompt is not None:
+                    system, current_user = retry_prompt
+                    continue
                 if not as_json:
-                    note = "Return a short, complete, cited Markdown answer."
+                    note = "Rewrite a complete answer within this output limit. Prioritize the direct comparison and representative cited examples. Use shorter bullets."
                 elif stop == "max_tokens":
-                    note = "The previous response was cut off. Return one complete JSON object only, shorter if needed."
+                    note = "The previous response was cut off. Return one complete JSON object. Use fewer findings, shorter claims, and only one essential follow-up."
                 else:
                     note = "The previous response was not a JSON object. Return one JSON object and nothing else."
                 current_user = user + "\n\n" + note
                 continue
             error = "invalid_model_json" if as_json else "empty_model_text"
             budget.errors.append("truncated_model_output" if stop == "max_tokens" else error)
-            return None
+            return partial
 
 
 def _trace_request(model_name: str, system: str, user: str, max_output_tokens: int) -> dict:
@@ -342,8 +349,8 @@ class BedrockConverseTransport:
         body = dict(payload)
         body["modelId"] = self.model_id
         config = Config(
-            connect_timeout=timeout_seconds,
-            read_timeout=timeout_seconds,
+            connect_timeout=min(5.0, timeout_seconds / 4),
+            read_timeout=timeout_seconds - min(5.0, timeout_seconds / 4),
             retries={"mode": "standard", "total_max_attempts": 1},
         )
         try:

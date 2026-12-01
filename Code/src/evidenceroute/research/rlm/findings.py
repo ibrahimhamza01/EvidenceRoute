@@ -15,6 +15,7 @@ from evidenceroute.schemas import Chunk
 
 _OPS = {"add", "subtract", "multiply", "divide"}
 _EVIDENCE_ID = re.compile(r"(?:\[chunk:([^\[\]\s]+)\]|chunk:([^\[\]\s]+)|([^\[\]\s:]+))", re.IGNORECASE)
+_ALIAS_MENTION = re.compile(r"\[(?:chunk:)?(E\d+)\]|\b(E\d+)\b")
 REJECTED_CALCULATION = "Omitted a finding with a rejected calculation"
 
 
@@ -73,7 +74,7 @@ def findings_from_payload(
     payload: ModelPayload, allowed: dict[str, Chunk], *,
     aliases: dict[str, str] | None = None,
     rejected_results: dict[str, set[float]] | None = None,
-    require_all_evidence: bool = False,
+    corrections: dict[str, list[set[str]]] | None = None,
 ) -> tuple[list[Finding], list[str]]:
     """Accept claims whose evidence was delivered. Invalid references are reported, not silently dropped."""
 
@@ -84,7 +85,9 @@ def findings_from_payload(
             continue
         claim = " ".join(str(item.get("claim") or "").split())
         raw_uncertainty = item.get("uncertainty")
-        uncertainty = " ".join(str(raw_uncertainty).split()) if raw_uncertainty else None
+        uncertainty = (" ".join(str(raw_uncertainty).split()) or None) if raw_uncertainty else None
+        if uncertainty and aliases:
+            uncertainty = _label_uncertainty_sources(uncertainty, aliases, allowed)
         evidence: dict[str, Chunk] = {}
         invalid: list[str] = []
         raw_ids = item.get("evidence_ids")
@@ -125,19 +128,35 @@ def findings_from_payload(
             for operand in calculation["operands"]:
                 ident = operand["evidence_id"]
                 evidence[ident] = allowed[ident]
-        if not evidence:
-            if invalid:
-                problems.append(f"Omitted a finding whose evidence was not delivered: {claim[:160]}")
-            continue
         if invalid:
-            if require_all_evidence:
-                problems.append("Omitted a summary citing unavailable evidence IDs: " + ", ".join(invalid))
-                continue
-            note = "Some cited evidence was not in the delivered passages."
-            uncertainty = f"{uncertainty} {note}".strip() if uncertainty else note
-            problems.append("Qualified a finding after removing unavailable evidence ids: " + ", ".join(invalid))
+            problems.append("Omitted a claim citing unavailable evidence: " + ", ".join(invalid))
+            continue
+        if not evidence:
+            problems.append(f"Omitted an uncited claim: {claim[:160]}")
+            continue
         findings.append(Finding(claim, tuple(evidence.values()), uncertainty or None, calculation))
+        replacements = item.get("replaces")
+        if corrections is not None and not uncertainty and isinstance(replacements, list):
+            for ref in replacements:
+                if isinstance(ref, str):
+                    corrections.setdefault(ref, []).append(set(evidence))
     return dedupe(findings), problems
+
+
+def _label_uncertainty_sources(note: str, aliases: dict[str, str], allowed: dict[str, Chunk]) -> str:
+    def label(match: re.Match) -> str:
+        chunk = allowed.get(aliases.get(match[1] or match[2], ""))
+        if chunk is None:
+            return match[0]
+        return f"the {chunk.ticker} FY{chunk.fiscal_year} {chunk.section_id} excerpt"
+
+    return _ALIAS_MENTION.sub(label, note)
+
+
+def working_text(finding: Finding) -> str:
+    """Carry a flagged uncertainty forward without passing along the draft assertion."""
+
+    return f"Evidence limitation (draft claim withheld): {finding.uncertainty}" if finding.uncertainty else finding.claim
 
 
 def dedupe(findings: list[Finding]) -> list[Finding]:

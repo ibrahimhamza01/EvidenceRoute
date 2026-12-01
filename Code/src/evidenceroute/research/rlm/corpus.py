@@ -46,6 +46,7 @@ class CorpusView:
             self._check_chunk(chunk, by_document, section_index if sections is not None else None)
         self._filings = ordered
         self._by_document = by_document
+        self._stored = stored
         self._chunks = stored.chunks
         self._by_chunk = {chunk.chunk_id: chunk for chunk in self._chunks}
         self._chunks_by_document: dict[str, list[Chunk]] = defaultdict(list)
@@ -54,13 +55,9 @@ class CorpusView:
         self._by_position = {
             (chunk.document_id, chunk.section_id, chunk.chunk_index): chunk for chunk in self._chunks
         }
-        self._sections = tuple(section_index[key] for key in sorted(section_index))
-        self._section_ids = tuple(sorted({section.section_id for section in self._sections}
+        self._sections = section_index
+        self._section_ids = tuple(sorted({section_id for _, section_id in self._sections}
                                          or {chunk.section_id for chunk in self._chunks}))
-        if retriever is None:
-            from evidenceroute.retrieval import BM25Retriever
-
-            retriever = BM25Retriever(stored)
         self._retriever = retriever
 
     @staticmethod
@@ -132,6 +129,9 @@ class CorpusView:
     def filing(self, document_id: str) -> Filing | None:
         return self._by_document.get(document_id)
 
+    def section(self, document_id: str, section_id: str) -> Section | None:
+        return self._sections.get((document_id, section_id.lower()))
+
     def get_chunk(self, chunk_id: str) -> Chunk | None:
         return self._by_chunk.get(chunk_id)
 
@@ -182,6 +182,10 @@ class CorpusView:
         return "\n".join(lines)
 
     def search(self, query: str, document_ids: Sequence[str], section_ids: Sequence[str], top_k: int):
+        if self._retriever is None:
+            from evidenceroute.retrieval import BM25Retriever
+
+            self._retriever = BM25Retriever(self._stored)
         filters = None
         if document_ids or section_ids:
             filters = ChunkFilter(

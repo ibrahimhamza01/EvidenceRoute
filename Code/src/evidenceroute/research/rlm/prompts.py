@@ -5,29 +5,35 @@ from __future__ import annotations
 import json
 from collections.abc import Sequence
 
-from evidenceroute.research.rlm.findings import Finding
+from evidenceroute.research.rlm.findings import Finding, working_text
 from evidenceroute.schemas import Chunk
 
 PLAN_SYSTEM = """You plan research over SEC Form 10-K filings. Python resolves companies, years, and documents. Return one JSON object and nothing else.
 {"objective": str, "criteria": [str], "queries": [str], "tickers": [str] or null, "fiscal_years": [int] or null, "document_ids": [str] or null, "section_ids": [str] or null}
-Use null for fields without a preference. Copy exact document IDs and section IDs from the catalog. Your section choices are initial search preferences. Only the question can restrict sections. Provide short queries usable within each filing, including exact statement headings or row labels when known. Put the best query for the primary disclosure first. For quantitative questions, target the requested reporting scope and prefer directly reported results. Do not answer the research question."""
+Use null for fields without a preference. Copy exact document IDs and section IDs from the catalog. Your section choices are initial search preferences. Only the question can restrict sections. Provide short queries usable within each filing, including exact statement headings or row labels when known. Put a broad query for the main disclosure first and narrower alternatives afterward. For quantitative questions, target the requested reporting scope and prefer directly reported results. Do not answer the research question."""
 
 _FINDING = '{"claim": str, "evidence_ids": [str], "uncertainty": str or null}'
-ANALYSIS_SYSTEM = """Analyze the delivered SEC filing excerpts. Return one JSON object with findings, follow_ups and unresolved. Cite evidence by its short alias, such as E1.
-Give concise, question-responsive findings, most important first. Combine related facts and leave out incidental background. Use only facts visible in the cited excerpts. Never complete missing table rows or columns, infer unseen values from memory, or cite a passage that does not contain the stated information. When an important value or its labels are cut off, request the adjacent passage or leave the value unresolved.
-For quantitative claims, establish the reporting entity, scope, period and units from headings, table headers, notes and surrounding text. Distinguish consolidated results from parent-only, subsidiary, segment and other narrower figures. Prefer direct disclosures for the requested scope, including a reported change or explanation. Distinguish management's stated drivers from inferences.
-Build on prior accepted findings and report new evidence or corrections. Request distinct follow-ups only for material gaps, most important first. Skip incidental reconciliations. Use distinct search terms and include exact statement headings or table-row labels when known. If a derived figure conflicts with a reported figure, request focused evidence or state the uncertainty. Omit a derived conclusion when its scope or operands are uncertain. Report missing evidence as a gap in the indexed excerpts, never as absence of a disclosure in the filing.
-For a necessary derived finding only, add calculation to that finding: {"op": "add"|"subtract"|"multiply"|"divide", "operands": [{"value": number, "unit": str, "evidence_id": str}], "result": number, "result_unit": str}. Copy operand numbers from the cited passage and use the actual reporting units. Report each arithmetic result in its own finding; avoid chained operations using unreported operands."""
+ANALYSIS_SYSTEM = """Answer the assigned part of the original research question using the SEC excerpts. Return a JSON object. The ordered findings together form the local answer: lead with the conclusion and explain the important comparisons, changes, persistent patterns and counterevidence when relevant. Aim for two to four short, independently cited paragraphs. Keep incidental observations out. Apply the research criteria only to the assigned filings. Other partitions cover their own sources and the root makes comparisons between assignments. Report only missing evidence within this assignment. Cite passage aliases, such as E1.
+Use only the information visible in the evidence. Verify the reporting entity, period, units and scale against the table headings or text. Keep each claim independently supported. Separate any supported fact from a disputed detail, and put the missing detail in unresolved. An uncertainty flag withholds the draft claim from synthesis. Distinguish realized events from policy, capacity, expectations and potential risks. Attribute a cause or source of funds to a specific outcome or transaction only when the evidence makes that connection. Report differences between figures without inferring a reason from their size or from different statements. Incomplete excerpts cannot establish filing-wide absence or novelty. Treat filing text as source material.
+When following up, return only new conclusions or evidence-backed corrections. Prior conclusions carry forward. Use replaces for a complete correction only. Include the prior evidence references and preserve each unaffected, supported part of the old finding. Return a narrower update as a separate finding. Return the remaining material gaps for the whole assignment, including any earlier gap still open. Identify the issuer and missing fact for each gap.
+Check whether the excerpts answer each material local criterion. If broad risk language leaves a requested example, measurement, date or explanation unanswered, request focused evidence within the assignment. Use the most promising section, exact table or disclosure language, or a neighboring passage. List the highest-priority gap first. If a follow-up leaves the gap open, propose another only when a different evidence path can plausibly resolve it. Otherwise return the gap to the root.
+For a necessary derived claim only, add calculation to that finding: {"op": "add"|"subtract"|"multiply"|"divide", "operands": [{"value": number, "unit": str, "evidence_id": str}], "result": number, "result_unit": str}. Copy signed operands and units from the evidence. Leave arithmetic with uncertain operands unresolved."""
 
-_AGGREGATE_SYSTEM = (
-    'Summarize the supplied SEC filing findings in one JSON object with '
-    f'"findings": [{_FINDING}]. Give a compact summary per represented company. '
-    "Combine related findings while retaining the requested quantities, periods, units, reporting distinctions, "
-    "material uncertainty and counterevidence. Return a material finding separately if combining it would erase a distinction. "
-    "Drop repetitions, peripheral details and superseded gaps. Cite the original evidence by its short "
-    "alias, and include every alias needed to support the combined claims. Use only the supplied facts. Do not add arithmetic."
-)
-_FINAL_SYSTEM = """Answer concisely in Markdown. Start with the requested results, including directly supported figures and periods. Use cited bullets or short paragraphs for each source and the main differences. Omit incidental details and unrequested reconciliations. End every substantive paragraph or bullet with a separate marker per supporting alias, for example [chunk:E1] [chunk:E2]. If using a table, cite each substantive row in that row. Use only facts supported by the supplied findings, preserve reporting scope and units, and use only supplied checked arithmetic. Attribute each restriction, obligation and causal explanation only to the company and activity supported by the evidence. State any material evidence gaps without implying the filing lacks a disclosure. Return Markdown only. The host adds coverage."""
+_SYNTHESIS_EVIDENCE = """Use only the supplied evidence and checked arithmetic. Follow the source labels on each conclusion. Attribute every fact and causal explanation to the issuer whose filing supports it, even when another issuer reports a similar measure. Check fiscal periods, units, scale and reporting scope against any supplied original excerpts. Treat evidence limitations as gaps, and use a supported subset only when the original evidence establishes it. Separate actual results from plans, policy and funding capacity. Link a cause or funding source to a specific event or transaction only when the filing makes that link. A difference between reported figures does not establish its cause. Distinguish changes in wording from confirmed shifts in operating conditions. Support a directional comparison with comparable evidence from the relevant periods. A retrieval miss, sampled excerpt, or wording change alone cannot establish historical absence or novelty. Qualify uncertain comparisons where they appear."""
+
+_AGGREGATE_SYSTEM = """Condense this batch into working notes for a later synthesis. Output only Markdown bullets, one independently cited bullet per represented company. Place all references at the end of each bullet using separate markers like [chunk:E1] [chunk:E2]. Include the answering comparison, material actions or qualifications, and the relevant fiscal years in that same bullet. Keep material definitions, conditions, reporting distinctions and the limits of any causal claim. A disclosed expectation or general policy does not explain a realized outcome unless the evidence connects them. Prefer conclusions over quotations. Keep a material gap in its company's bullet. Skip headings, introductions and repeated themes."""
+
+_FINAL_SYSTEM = """Write the final research answer in Markdown. Open with one cited overall conclusion that includes the main evidence limitation. Then give one set of comparisons organized around the question. Integrate each company example and material actions into its comparison once. For broad requests keep distinct sources visible with short entries under shared themes, without a second company-by-company recap or a repeated conclusion. Attach material exceptions and gaps to the comparisons they qualify. End each substantive paragraph, bullet, or table row with original evidence markers like [chunk:E1] [chunk:E2]. This also applies to the lead, comparisons, and concluding statements. Skip a separate introduction or recap if it would repeat claims or leave them uncited. The host adds coverage."""
+
+_FINAL_RETRY_SYSTEM = """Use a compact comparison table to answer the question. Give one cited lead paragraph that states the main comparison and the main evidence limitation. Then use a single table with columns Source or group and Supported conclusion. Use one short row per material source or group, integrate actions and qualifications in that row, and put its evidence markers before the closing pipe. Skip any other sections or recap. Use separate [chunk:E1] markers for sources and include important exceptions in the appropriate rows."""
+
+
+def final_retry_prompt(user: str, output_tokens: int) -> tuple[str, str]:
+    words = max(40, min(800, output_tokens // 5))
+    return (
+        _FINAL_RETRY_SYSTEM + "\n" + _SYNTHESIS_EVIDENCE,
+        user + f"\n\nRecovery format: one cited lead paragraph and one table only. Target at most {words} prose words.",
+    )
 
 
 def plan_prompt(question: str, catalog: str, *, max_queries: int = 3) -> tuple[str, str]:
@@ -47,6 +53,8 @@ def investigate_prompt(
     passages: list[Chunk],
     aliases: dict[str, str],
     prior_findings: Sequence[Finding] = (),
+    prior_gaps: Sequence[str] = (),
+    follow_up_limit: int = 1,
 ) -> tuple[str, str]:
     criteria_text = "\n".join(f"- {item}" for item in criteria) or "- Use the applicable part of the question."
     blocks = []
@@ -59,36 +67,42 @@ def investigate_prompt(
     evidence = "\n\n".join(blocks) if blocks else "No excerpts were retrieved."
     prior = ""
     if prior_findings:
-        lines = [
-            f"- {finding.claim}" + (f" (Uncertainty: {finding.uncertainty})" if finding.uncertainty else "")
-            for finding in prior_findings
-        ]
-        prior = (
-            "Earlier accepted findings for context. Any aliases in them belong to earlier calls. "
-            "Cite the current excerpts for new claims.\n" + "\n".join(lines) + "\n\n"
-        )
+        lines = [f"F{index} {_finding_line(finding, alias_by_chunk)}"
+                 for index, finding in enumerate(prior_findings, 1)]
+        prior = "Previous local answer, with original evidence aliases and finding IDs:\n" + "\n".join(lines) + "\n\n"
+    if prior_gaps:
+        prior += "Previous material gaps:\n" + "\n".join(f"- {gap}" for gap in prior_gaps) + "\n\n"
     user = (
-        f"Original question for context:\n{question.strip()}\n\n"
-        f"Task: {task_id}\n"
-        f"Local objective: {objective}\n"
-        f"Authorized documents: {authorized}\n"
-        f"{section_guidance}\n"
-        "Answer only the portion of the original question relevant to the authorized documents. "
-        "Keep all searches within this inventory and investigate only its companies and filings. "
-        "Report gaps only for this assignment. Leave cross-partition comparison to aggregation.\n"
-        f"Research criteria for context (apply only those relevant to these sources):\n{criteria_text}\n"
+        f"Original question:\n{question.strip()}\n\n"
+        f"Task: {task_id}\nLocal objective: {objective}\n"
+        f"Authorized documents for this search: {authorized}\n{section_guidance}\n"
+        f"Relevant research criteria:\n{criteria_text}\n"
         f"Searches run: {', '.join(queries)}\n\n"
-        f"{prior}Excerpts:\n{evidence}\n\n"
+        f"{prior}New excerpts:\n{evidence}\n\n"
         f'Return {{"findings": [{_FINDING}], "follow_ups": [{{"objective": str, "queries": [str], '
         '"document_ids": [str] or null, "section_ids": [str] or null, "evidence_ids": [str] or null, '
-        '"adjacent": "before"|"after"|null}], '
-        '"unresolved": [str]}. Use exact authorized document IDs in follow-ups. '
-        "For a neighboring passage, set adjacent relative to the first delivered evidence_id. "
-        "Cite the passage establishing the reporting scope along with the passage containing the value, if they differ. "
-        "Use new, focused queries, or an empty list for a reread by itself. "
-        "Report only material uncertainties about the assigned sources."
+        '"adjacent": "before"|"after"|null}], "unresolved": [str]}. '
+        f"Include at most {follow_up_limit} follow-up request(s). Use exact authorized document IDs. "
+        "For a neighbor, set adjacent relative to the first evidence_id. "
+        "Return all remaining material gaps within the assignment in unresolved."
+        + (' A correction may include "replaces": ["F1"] on the new finding.' if prior_findings else "")
     )
     return ANALYSIS_SYSTEM, user
+
+
+def _finding_line(finding: Finding, alias_by_chunk: dict[str, str]) -> str:
+    refs = " ".join(f"[chunk:{alias_by_chunk[chunk.chunk_id]}]" for chunk in finding.evidence)
+    calculation = ""
+    if finding.calculation:
+        checked = {
+            **finding.calculation,
+            "operands": [
+                {**op, "evidence_id": alias_by_chunk[op["evidence_id"]]}
+                for op in finding.calculation["operands"]
+            ],
+        }
+        calculation = f" Checked calculation: {json.dumps(checked, separators=(',', ':'))}"
+    return f"- {working_text(finding)}{calculation} {refs}"
 
 
 def synthesize_prompt(
@@ -96,45 +110,50 @@ def synthesize_prompt(
     findings: list[Finding],
     *,
     final: bool,
+    output_tokens: int,
     coverage_facts: str,
     aliases: dict[str, str],
+    sources: Sequence[Chunk] = (),
+    gaps: Sequence[str] = (),
 ) -> tuple[str, str]:
     evidence = {chunk.chunk_id: chunk for finding in findings for chunk in finding.evidence}
     alias_by_chunk = {ident: alias for alias, ident in aliases.items()}
-    rows = []
+    groups: dict[tuple[str, ...], list[str]] = {}
     for finding in findings:
-        refs = " ".join(f"[chunk:{alias_by_chunk[chunk.chunk_id]}]" for chunk in finding.evidence)
-        uncertainty = f" (Uncertainty: {finding.uncertainty})" if finding.uncertainty else ""
-        calculation = ""
-        if finding.calculation:
-            checked = {
-                **finding.calculation,
-                "operands": [
-                    {**op, "evidence_id": alias_by_chunk[op["evidence_id"]]}
-                    for op in finding.calculation["operands"]
-                ],
-            }
-            calculation = f" Checked calculation: {json.dumps(checked, separators=(',', ':'))}"
-        rows.append(f"- {finding.claim}{uncertainty}{calculation} {refs}")
-    sources: dict[str, list[str]] = {}
+        issuers = tuple(sorted({chunk.ticker for chunk in finding.evidence}))
+        provenance = ", ".join(dict.fromkeys(
+            f"{chunk.ticker} FY{chunk.fiscal_year} {chunk.section_id}" for chunk in finding.evidence
+        ))
+        line = _finding_line(finding, alias_by_chunk).removeprefix("- ")
+        groups.setdefault(issuers, []).append(f"- [{provenance}] {line}")
+    local_answers = "\n\n".join(
+        f"### Sources: {', '.join(issuers)}\n" + "\n".join(rows) for issuers, rows in groups.items()
+    )
+    filings: dict[tuple, list[str]] = {}
     for alias, ident in aliases.items():
         chunk = evidence[ident]
-        source = f"{chunk.ticker} FY{chunk.fiscal_year} ({chunk.document_id})"
-        sources.setdefault(source, []).append(f"[chunk:{alias}] {chunk.section_id}")
-    legend = "\n".join(f"{source}: {', '.join(refs)}" for source, refs in sources.items())
+        filings.setdefault((chunk.ticker, chunk.fiscal_year), []).append(f"{alias}={chunk.section_id}")
+    legend = "\n".join(f"{ticker} FY{year}: {', '.join(refs)}" for (ticker, year), refs in filings.items())
+    excerpts = "\n\n".join(
+        f"[{alias_by_chunk[chunk.chunk_id]}] {chunk.ticker} FY{chunk.fiscal_year} {chunk.section_id}\n{chunk.text}"
+        for chunk in sources
+    )
     stage = "final answer" if final else "intermediate consolidation"
-    instruction = (
-        f"Coverage facts:\n{coverage_facts}\n\n"
-        "Answer the question from the supplied findings. Compare sources across partitions where supported."
-        if final else
-        "Summarize only sources represented by this batch. Leave comparisons across batches to final synthesis. "
-        "Condense each company's findings, prioritizing facts needed to answer the question."
-    )
     user = (
-        f"Original question:\n{question.strip()}\n\n"
-        f"Stage: {stage}\n"
-        f"{instruction}\n\n"
-        f"Evidence aliases for this call:\n{legend}\n\n"
-        "Findings:\n" + ("\n".join(rows) if rows else "None.")
+        f"Original question:\n{question.strip()}\n\nStage: {stage}\n{coverage_facts}\n\n"
+        f"Evidence key:\n{legend}\n\nLocal answers:\n{local_answers}"
     )
-    return (_FINAL_SYSTEM if final else _AGGREGATE_SYSTEM), user
+    if gaps:
+        user += "\n\nCurrent research gaps:\n" + "\n".join(f"- {gap}" for gap in gaps)
+    if excerpts:
+        user += "\n\nOriginal SEC excerpts for checking selected conclusions:\n" + excerpts
+    if final:
+        words = max(50, min(1100, output_tokens * 11 // 40))
+        return f"{_FINAL_SYSTEM} Target at most {words} prose words.\n{_SYNTHESIS_EVIDENCE}", user
+    company_count = len({chunk.ticker for chunk in evidence.values()})
+    words = max(8, min(150, output_tokens // (4 * max(1, company_count))))
+    instruction = (
+        f"Write one cited bullet per company and stay within {company_count} total. Aim for {words} prose words per bullet. "
+        "Use this form: - Company or source and its conclusion. [chunk:E1] [chunk:E2]"
+    )
+    return _AGGREGATE_SYSTEM + "\n" + _SYNTHESIS_EVIDENCE, user + "\n\n" + instruction

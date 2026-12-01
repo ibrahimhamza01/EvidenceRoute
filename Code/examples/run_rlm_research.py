@@ -4,13 +4,14 @@ This command sends paid Bedrock requests. It reads the canonical corpus and the
 existing full-v1 index. It will not build or rebuild that index.
 
 Budgets are required arguments so a run cannot start on a silent default.
-See Code/docs/rlm.md for the three development questions and their ceilings.
+See Code/docs/rlm.md for the staged evaluation commands and ceilings.
 """
 
 from __future__ import annotations
 
 import argparse
 import sys
+from contextlib import ExitStack
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -74,30 +75,31 @@ def main(argv: list[str] | None = None) -> int:
     if limits.output_usd_per_million is not None:
         ceiling = limits.max_tokens / 1_000_000 * limits.output_usd_per_million
         print(f"Configured ceiling if every token is billed as output: ${ceiling:.2f}.")
-    retriever, mode = _retriever(args)
-    corpus = CorpusView.from_canonical(retriever=retriever)
     transport = BedrockConverseTransport.from_env(model_id=args.model, region=args.region)
-    result = run_research(
-        args.question,
-        corpus,
-        transport,
-        limits=limits,
-        question_id=args.question_id,
-        report_path=str(ROOT / args.report),
-        trace_path=str(ROOT / args.trace),
-        model_name=transport.model_id,
-        retrieval_mode=mode,
-    )
+    with ExitStack() as resources:
+        retriever, mode = _retriever(args, resources)
+        corpus = CorpusView.from_canonical(retriever=retriever)
+        result = run_research(
+            args.question,
+            corpus,
+            transport,
+            limits=limits,
+            question_id=args.question_id,
+            report_path=str(ROOT / args.report),
+            trace_path=str(ROOT / args.trace),
+            model_name=transport.model_id,
+            retrieval_mode=mode,
+        )
     report = result.report
     print(f"status={result.response.verification_status} attempts={report['provider_attempts']} "
           f"tokens={report['total_tokens']} cost={report['approximate_cost_usd']} "
           f"stopped={report['incomplete']['stopped_reason']}")
     print(f"report={args.report}")
     print(result.response.answer)
-    return 0
+    return 2 if any("_persist_failed" in error for error in report["errors"]) else 0
 
 
-def _retriever(args):
+def _retriever(args, resources: ExitStack):
     from evidenceroute.retrieval import BM25Retriever, load_chunks
 
     chunks = load_chunks(ROOT / "data/processed/full-v1/chunks.parquet")
@@ -113,6 +115,7 @@ def _retriever(args):
     from evidenceroute.retrieval.rerank import RerankConfig, build_reranking_retriever
 
     dense = DenseRetriever(chunks, SentenceTransformerEmbedder(), index_path=index)
+    resources.callback(dense.close)
     if not dense.is_current():
         raise SystemExit("The Qdrant index is missing or does not match the canonical corpus. Refusing to rebuild it.")
     hybrid = HybridRetriever({"bm25": BM25(chunks), "dense": dense})
