@@ -1623,3 +1623,293 @@ def test_absence_rule_is_in_investigation_and_every_synthesis_prompt():
     retry, _ = final_retry_prompt("user", 1000)
     for system in (ANALYSIS_SYSTEM, final, aggregate, retry):
         assert rule in system
+
+
+# --- timeout recovery, absence wording, out-of-scope questions, progress and coverage status ---
+
+from evidenceroute.research.rlm.workflow import RunState, _soften_absence  # noqa: E402
+
+_PRICING_QUESTION = "How did Alpha Industries and Beta Mills describe pricing in 2024?"
+
+
+def _two_company_run(script, **kwargs):
+    alpha = _chunk(ALPHA, "Alpha reported pricing of 10.", "c-alp")
+    beta = _chunk(BETA, "Beta reported pricing of 12.", "c-bet")
+    return _run(
+        _PRICING_QUESTION, [ALPHA, BETA], [alpha, beta], script,
+        [("pricing", [_hit(alpha), _hit(beta)])], **kwargs,
+    )
+
+
+def test_timed_out_investigation_retries_smaller_and_is_requeued_before_follow_ups():
+    follow = {"objective": "Check Alpha outlook", "queries": ["pricing outlook"], "document_ids": None, "evidence_ids": None}
+    timeout = ProviderTransportError("aws_timeout", retryable=True)
+    script = [
+        _plan(),
+        _analysis([_finding("Alpha reported pricing.", "c-alp")], follow_ups=[follow]),
+        timeout, timeout,                                              # Beta, both attempts
+        _analysis([_finding("Beta reported pricing.", "c-bet")]),      # Beta again, ahead of the follow-up
+        _analysis([_finding("Alpha outlook.", "c-alp")]),
+        "Alpha reported pricing. [chunk:c-alp] Beta reported pricing. [chunk:c-bet]",
+    ]
+    result, transport = _two_company_run(script)
+    caps = [payload["inferenceConfig"]["maxTokens"] for payload in transport.payloads]
+    assert caps[2] == 1600 and caps[3] == 800 and caps[4] == 800   # first try, smaller retry, requeued task
+    users = _users(transport)
+    assert "Task: p2.r1" in users[4] and "Task: p1.1" in users[5]
+    assert "BET-2024" in result.report["coverage"]["analyzed_documents"]
+    assert {"ALP", "BET"} == {chunk.ticker for chunk in result.response.citations}
+    assert result.report["coverage_status"] == "complete"
+
+
+def test_authentication_failure_is_not_requeued():
+    auth = ProviderTransportError("aws_authentication")
+    result, _transport = _two_company_run([
+        _plan(), _analysis([_finding("Alpha reported pricing.", "c-alp")]), auth,
+        "Alpha reported pricing. [chunk:c-alp]",
+    ])
+    assert not any(task["task_id"].endswith(".r1") for task in result.report["tasks"])
+    assert result.report["coverage_status"] == "partial"
+    assert "Beta Mills Corp FY2024" in result.response.answer
+    assert "BET-2024" not in result.response.answer
+
+
+@pytest.mark.parametrize("claim", [
+    "JPMorgan's filings across fiscal 2022 to 2024 do not contain explicit disclosures about supply chains.",
+    "Visa's FY2023 filing contained no disclosures about supply chains.",
+    "The company provided no specific examples of disruption.",
+    "The company did not disclose mitigation steps.",
+    "The program was not present in the FY2023 filing.",
+    "The risk was not mentioned in the FY2023 filing.",
+    "The theme was absent from the FY2024 filing.",
+])
+def test_filing_level_absence_is_rewritten_to_reviewed_excerpts(claim):
+    chunk = _chunk(ALPHA, "Alpha discusses suppliers.", "c1")
+    out = _soften_absence(f"- {claim} [chunk:c1]", {"c1": chunk}, RunState())
+    assert "reviewed excerpts" in out
+    assert _soften_absence(out, {"c1": chunk}, RunState()) == out  # idempotent
+    assert out.endswith("[chunk:c1]")
+
+
+def test_hedged_absence_wording_is_left_alone():
+    chunk = _chunk(ALPHA, "Alpha discusses suppliers.", "c1")
+    text = "- The risk was not present in the 2022 or 2023 excerpts reviewed. [chunk:c1]"
+    assert _soften_absence(text, {"c1": chunk}, RunState()) == text
+
+
+def test_absence_stays_when_the_cited_passage_states_it():
+    item_1c = _chunk(ALPHA_2023, "Item 1C. Cybersecurity. Not applicable.", "c-na", section_id="item_1c")
+    other = _chunk(ALPHA, "Alpha discusses suppliers.", "c-other")
+    pool = {"c-na": item_1c, "c-other": other}
+    kept = "- The FY2023 filing does not contain a cybersecurity disclosure. [chunk:c-na]"
+    assert _soften_absence(kept, pool, RunState()) == kept
+    changed = _soften_absence(kept.replace("c-na", "c-other"), pool, RunState())
+    assert "did not show, in the reviewed excerpts," in changed
+
+
+def test_published_answer_rewrites_absence_but_keeps_valid_citations():
+    result, _transport = _two_company_run([
+        _plan(),
+        _analysis([_finding("Alpha reported pricing.", "c-alp")]),
+        _analysis([_finding("Beta reported pricing.", "c-bet")]),
+        "Alpha reported pricing. [chunk:c-alp] Beta's filing does not contain pricing outlook. [chunk:c-bet]",
+    ])
+    assert "does not contain" not in result.response.answer
+    assert "did not show, in the reviewed excerpts," in result.response.answer
+    assert {chunk.chunk_id for chunk in result.response.citations} == {"c-alp", "c-bet"}
+
+
+def test_question_about_a_year_outside_the_corpus_abstains_after_one_planning_call():
+    filings, chunks, pairs = _companies()
+    result, transport = _run(
+        "Which companies in the collection reported their fiscal 2025 revenue?",
+        filings, chunks, [_plan(fiscal_years=[2025])], pairs,
+    )
+    assert result.report["provider_attempts"] == 1 and result.report["corpus_operations"] == 0
+    assert result.response.answer.startswith("Insufficient evidence")
+    assert "year 2025" in result.response.answer
+    assert result.response.verification_status == "unsupported"
+    assert result.response.citations == []
+    assert result.report["coverage_status"] == "partial"
+
+
+@pytest.mark.parametrize("question, years", [
+    ("What did companies say about their 2025 outlook in their fiscal 2024 10-Ks?", None),
+    ("What did companies say about their 2025 outlook in their fiscal 2024 10-Ks?", [2024]),
+    ("Which risks did Alpha Industries expect for 2025?", [2024]),
+])
+def test_a_question_that_only_mentions_a_later_year_is_not_abstained(question, years):
+    scope = resolve_scope(question, _plan(fiscal_years=years), [ALPHA, ALPHA_2023, BETA], set())
+    assert scope.filings and scope.missing == ()
+    assert {filing.fiscal_year for filing in scope.filings} == {2024}
+
+
+def test_planner_decides_when_the_question_names_only_a_year_outside_the_corpus():
+    question = "Which risks did Alpha Industries expect for 2025?"
+    undecided = resolve_scope(question, _plan(), [ALPHA, BETA], set())
+    assert undecided.filings == () and undecided.missing == ("year 2025",)
+    requested = resolve_scope(question, _plan(fiscal_years=[2025]), [ALPHA, BETA], set())
+    assert requested.filings == () and requested.missing == ("year 2025",)
+
+
+def test_outlook_question_runs_research_and_does_not_abstain():
+    result, _transport = _run(
+        "Which risks did Alpha Industries expect for 2025?",
+        [ALPHA], [_chunk(ALPHA, "Alpha expects pricing pressure in 2025.", "c-alp")],
+        [_plan(fiscal_years=[2024]), _analysis([_finding("Alpha expects pricing pressure.", "c-alp")]),
+         "Alpha expects pricing pressure in 2025. [chunk:c-alp]"],
+        [("pricing", [_hit(_chunk(ALPHA, "Alpha expects pricing pressure in 2025.", "c-alp"))])],
+    )
+    assert not result.response.answer.startswith(("Insufficient", "**Outside"))
+    assert result.response.citations[0].chunk_id == "c-alp"
+
+
+def test_available_part_is_answered_and_the_missing_year_is_stated():
+    alpha_2023 = _chunk(ALPHA_2023, "Alpha 2023 pricing was 9.", "c-23")
+    result, _transport = _run(
+        "How did Alpha Industries pricing change in 2023 and 2025?",
+        [ALPHA, ALPHA_2023], [alpha_2023],
+        [_plan(query="pricing", fiscal_years=[2023, 2025]),
+         _analysis([_finding("Alpha 2023 pricing was 9.", "c-23")]),
+         "Alpha 2023 pricing was 9. [chunk:c-23]"],
+        [("pricing", [_hit(alpha_2023)])],
+    )
+    assert result.response.answer.startswith("**Outside the corpus.** Not available: year 2025")
+    assert result.report["coverage_status"] == "partial"
+
+
+def test_progress_lines_and_coverage_status_names_companies():
+    lines = []
+    chunk = _chunk(ALPHA, "Alpha reported pricing.", "c-alp")
+    transport = ScriptedTransport([
+        _plan(), _analysis([_finding("Alpha reported pricing.", "c-alp")]), "Alpha reported pricing. [chunk:c-alp]",
+    ])
+    result = run_research(
+        "What did Alpha Industries report about pricing?", CorpusView([ALPHA], [chunk], retriever=MapRetriever([("pricing", [_hit(chunk)])])),
+        transport, limits=_limits(), progress=lines.append,
+    )
+    assert [line.split("]")[0] for line in lines] == ["[plan", "[investigate p1 Alpha Industries Inc. FY2024", "[answer answer"]
+    assert all("s call" in line and "s elapsed" in line and "tokens" in line for line in lines)
+    assert result.report["coverage_status"] == "complete" and result.report["coverage_reasons"] == []
+    assert "Coverage status: complete." in result.response.answer
+    assert result.response.verification_status == "not_checked"
+
+
+def test_coverage_status_is_partial_with_the_reason_when_a_filing_was_not_analyzed():
+    result, _transport = _two_company_run([
+        _plan(), _analysis([_finding("Alpha reported pricing.", "c-alp")]), ProviderTransportError("aws_authentication"),
+        "Alpha reported pricing. [chunk:c-alp]",
+    ])
+    assert result.report["coverage_status"] == "partial"
+    assert any("Beta Mills Corp FY2024" in reason for reason in result.report["coverage_reasons"])
+    assert "Coverage status: partial (" in result.response.answer
+
+
+# --- first-pass guarantee, ranking prompt, absence rewrite inside long sentences ---
+
+from evidenceroute.research.rlm.prompts import final_retry_prompt, synthesize_prompt  # noqa: E402
+
+
+def _many_companies(count, text_size=900):
+    filings = [_filing(f"C{index:02d}", 2024, f"Company {index:02d} Inc.") for index in range(count)]
+    chunks = [_chunk(filing, ("Employees " * text_size)[:text_size], f"c-{index:02d}") for index, filing in enumerate(filings)]
+    return filings, chunks, [("employees", [_hit(chunk) for chunk in chunks])]
+
+
+def _first_pass_script(count, chunks):
+    analyses = [(json.dumps(_analysis([_finding("Reported headcount.", chunk.chunk_id)])), "end_turn", 4000, 100)
+                for chunk in chunks]
+    return [_plan(query="employees"), *analyses, "Reported headcount. [chunk:c-00]"]
+
+
+def _tight_limits(**overrides):
+    values = dict(max_depth=2, max_provider_attempts=40, max_partitions=25, max_tokens=150_000,
+                  deadline_seconds=600, max_corpus_operations=150, passages_per_call=9, aggregate_threshold=8)
+    values.update(overrides)
+    return _limits(**values)
+
+
+def test_every_assigned_filing_gets_a_first_pass_under_a_tight_budget():
+    filings, chunks, pairs = _many_companies(25)
+    result, _transport = _run(
+        "Which company has the largest workforce among the fiscal 2024 filers?",
+        filings, chunks, _first_pass_script(25, chunks), pairs, limits=_tight_limits(),
+    )
+    first_pass = [task for task in result.report["tasks"] if task["depth"] == 1]
+    assert len(first_pass) == 25 and all(task["status"] == "completed" for task in first_pass)
+    assert result.report["coverage"]["analyzed_documents"] == sorted(filing.document_id for filing in filings)
+    assert result.report["first_pass"]["fits"] is True and result.report["first_pass"]["tasks"] == 25
+
+
+def test_the_first_pass_window_shrinks_to_fit_and_never_below_three():
+    filings, chunks, pairs = _many_companies(25, text_size=3000)
+    tight, _ = _run("Which company has the largest workforce?", filings, chunks,
+                    _first_pass_script(25, chunks), pairs, limits=_tight_limits(max_tokens=90_000))
+    record = tight.report["first_pass"]
+    assert record["reduced"] is True and 3 <= record["passages"] < 9
+    ample, _ = _run("Which company has the largest workforce?", filings, chunks,
+                    _first_pass_script(25, chunks), pairs, limits=_tight_limits(max_tokens=2_000_000))
+    assert ample.report["first_pass"]["reduced"] is False and ample.report["first_pass"]["passages"] == 9
+    impossible, _ = _run("Which company has the largest workforce?", filings, chunks,
+                         _first_pass_script(25, chunks), pairs, limits=_tight_limits(max_tokens=20_000))
+    assert impossible.report["first_pass"]["passages"] == 3 and impossible.report["first_pass"]["fits"] is False
+
+
+def test_unsized_first_pass_starves_the_last_companies(monkeypatch):
+    # Mutation check: with the old fixed floor the same tight run drops the last filings.
+    import evidenceroute.research.rlm.workflow as workflow
+
+    monkeypatch.setattr(workflow, "_size_first_pass", lambda *args: (9, 700 + 1600))
+    filings, chunks, pairs = _many_companies(25)
+    result, _transport = _run(
+        "Which company has the largest workforce among the fiscal 2024 filers?",
+        filings, chunks, _first_pass_script(25, chunks), pairs, limits=_tight_limits(),
+    )
+    assert any(task["status"] == "skipped_budget" for task in result.report["tasks"] if task["depth"] == 1)
+
+
+def test_ranking_instruction_is_in_both_final_prompts():
+    filing = _filing("ALP", 2024, "Alpha Industries Inc.")
+    system, _user = synthesize_prompt("Which is largest?", [], final=True, output_tokens=2000,
+                                      coverage_facts="", aliases={})
+    retry, _ = final_retry_prompt("user", 2000)
+    for prompt in (system, retry):
+        assert "sorted by value" in prompt and "agree with the table" in prompt and "value was not found" in prompt
+        assert "End every table row with its evidence marker" in prompt
+    assert filing  # keep the helper imported for readers of the prompt tests
+
+
+def test_absence_rewrite_skips_a_sentence_that_already_mentions_excerpts():
+    chunk = _chunk(ALPHA, "Alpha discusses suppliers.", "c1")
+    long_subject = ("The reviewed excerpts from Meta Platforms covering fiscal 2022 through fiscal 2024 and several risk "
+                    "factor sections, which were all examined for headcount language in detail, did not contain a total")
+    text = f"- {long_subject} employee count. [chunk:c1]"
+    assert _soften_absence(text, {"c1": chunk}, RunState()) == text
+    across = "- The reviewed excerpts mention suppliers. [chunk:c1] Alpha did not disclose pricing. [chunk:c1]"
+    # A separate, unhedged sentence is still rewritten, once.
+    out = _soften_absence(across, {"c1": chunk}, RunState())
+    assert out.count("reviewed excerpts") == 2 and "Alpha did not show, in the reviewed excerpts, pricing." in out
+    split = "- The reviewed excerpts cover Meta [chunk:c1] and did not contain a total headcount. [chunk:c1]"
+    assert _soften_absence(split, {"c1": chunk}, RunState()) == split
+
+
+def test_ranking_table_survives_publication_only_when_each_row_is_cited():
+    # The q058-r2 reply listed an uncited table; publication removed every row and left blank lines.
+    filings, chunks, pairs = _companies()
+    script = lambda reply: [  # noqa: E731
+        _plan(), *[_analysis([_finding(f"{c.ticker} headcount.", c.chunk_id)]) for c in chunks], reply,
+    ]
+    header = "| Company | Employees | Date |\n|---|---|---|\n"
+    lead = "Gamma has the largest workforce. [chunk:c-gam]\n\n"
+    rows = [("Gamma", "14", "c-gam"), ("Beta", "12", "c-bet"), ("Alpha", "10", "c-alp")]
+    uncited = lead + header + "".join(f"| {name} | {value} | FY2024 |\n" for name, value, _ in rows)
+    cited = lead + header + "".join(f"| {name} | {value} | FY2024 | [chunk:{cid}] |\n" for name, value, cid in rows)
+    question = "Which company has the largest workforce among the fiscal 2024 filers?"
+    dropped, _ = _run(question, filings, chunks, script(uncited), pairs)
+    assert "| Gamma |" not in dropped.response.answer
+    assert "\n\n\n" not in dropped.response.answer
+    kept, _ = _run(question, filings, chunks, script(cited), pairs)
+    table = [line for line in kept.response.answer.splitlines() if line.startswith("| ")]
+    assert [line.split("|")[1].strip() for line in table] == ["Company", "Gamma", "Beta", "Alpha"]
+    assert all(line.rstrip().endswith("|") for line in table)
+    assert {chunk.chunk_id for chunk in kept.response.citations} == {"c-gam", "c-bet", "c-alp"}

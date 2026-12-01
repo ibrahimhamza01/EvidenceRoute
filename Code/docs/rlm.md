@@ -76,13 +76,13 @@ run_corpus() {
     --max-depth 3 --max-partitions 25 --max-provider-attempts 60 \
     --max-corpus-operations 350 --max-tokens 350000 --deadline-seconds 1200 \
     --max-retries 1 --passages 9 --max-queries 3 --aggregate-threshold 8 \
-    --max-output-tokens 4000 --request-timeout-seconds 60
+    --max-output-tokens 8000 --request-timeout-seconds 150
 }
 run_corpus corpus-q1 'Across all companies in the corpus, how did disclosures about supply chain disruptions and mitigation strategies change across fiscal 2022, 2023 and 2024? Identify company-specific examples of worsening, easing or persistent risks, compare the major themes across industries, and distinguish reported changes from insufficient evidence.'
 run_corpus cyber-history 'Across all companies in the corpus, which FY2024 Form 10-Ks described cyber risk from third-party service providers? Compare with FY2023 disclosures and distinguish documented changes from insufficient historical evidence.'
 ```
 
-Gate 3 uses the failed run's original ceilings for a comparable result. Gate 4 uses the same ceilings and a different reasoning task. Check company and year coverage, grounded comparisons, final completion, and uncertainty. The archived run used `--input-usd-per-million 3.3 --output-usd-per-million 16.5`. Supply the rates applicable to the approved AWS profile to estimate cost on a new run.
+Gate 3 uses the failed run's ceilings except for the output and timeout settings above (the first run hit the 4,000-token cap and fell back to a table). Request time is reserved for the final calls (`request_timeout_seconds` per reserved call), so a 150 s timeout calls for a deadline of about 1,500 s. The script's own defaults stay at 2,500 tokens and 60 s for the small Gate 2 runs. Gate 4 uses the same ceilings and a different reasoning task. Check company and year coverage, grounded comparisons, final completion, and uncertainty. The archived run used `--input-usd-per-million 3.3 --output-usd-per-million 16.5`. Supply the rates applicable to the approved AWS profile to estimate cost on a new run.
 
 ## Observed results and limitations
 
@@ -134,3 +134,47 @@ Gate 3 ran the corpus-wide supply-chain question under the original ceilings (35
 - The answer states absences from sampled excerpts, for example that Visa's FY2023 filing "contained no disclosures" and that JPMorgan's filings "do not contain explicit disclosures". Excerpts that did not show a disclosure do not prove the filing lacks it. Both the investigation and synthesis prompts now say: never state that a filing lacks a disclosure; say the reviewed excerpts did not show it. This has been tested offline only.
 - The compact-table recovery format can drop a source, as it did for JPMorgan. Publication also removed the uncited lead paragraph, so the published answer starts with the table.
 - A re-run of Gate 3 is needed to confirm the prompt change and the section widening.
+
+## Reliability, scope and reporting changes
+
+- **Timed-out investigations.** A retryable `aws_timeout` retries with half the output request (floor 512 tokens). A depth-1 investigation that still fails with a retryable error and leaves its filings unanalyzed is re-queued once as `<id>.r1`, ahead of optional follow-ups. In `repaired-corpus-q1-r2` the Exxon calls failed after 1.6–8.7 s, not at the 150 s limit, so the trace cannot show whether a smaller request would have helped. The re-queue is what would have recovered Exxon.
+- **Absence wording.** Publication rewrites filing-level absence phrasing ("does not contain", "did not disclose", "contained/provided no", "no disclosure", "not present in", "not mentioned in", "absent from") to "did not show, in the reviewed excerpts,". It leaves sentences that already mention excerpts, and sentences whose cited passage states the absence itself (for example Item 1C "Not applicable").
+- **Out-of-corpus questions.** The planner lists the fiscal years whose reported data the question needs. A year that is only mentioned (a 2025 outlook inside FY2024 filings) does not abstain. If every requested year or company is outside the corpus the answer is "Insufficient evidence" after the one planning call. If part is outside, the answer starts with an "Outside the corpus" line and covers the rest. A question that names only an out-of-corpus year and gets no fiscal years from the planner still abstains.
+- **`coverage_status`.** The report and the coverage note carry `coverage_status` (`complete` or `partial`) with reasons. `complete` means no stop, no skipped or failed investigation, every assigned filing analyzed, nothing outside the corpus, and a complete synthesis. `verification_status` is unchanged and still does not mean the facts were verified.
+- **Progress.** `run_rlm_research.py` prints one line per plan, investigation, aggregation and answer call to stderr: stage, task, companies and fiscal years, call seconds, elapsed seconds, running tokens. The coverage note names companies and fiscal years instead of document IDs.
+
+## First-pass sizing
+
+Before the first pass, `_size_first_pass` estimates one investigation call as prompt overhead, plus passages at the mean chunk size of the assigned filings, plus the investigation output cap. All first-pass calls must fit in the tokens left after one final answer is reserved. If they do not, passages per first-pass call shrink one at a time, down to a floor of three. The aggregation reserve and the optional second final slot use the same per-call cost, so they take only what the first pass leaves. Follow-ups keep the configured passage count and run on the remainder. `report["first_pass"]` records the task count, requested and chosen passages, estimated input per call, `fits` and `reduced`.
+
+This replaced a fixed 2,300-token floor per task. In the first q058 run the floor let the run reserve about 62k tokens for four aggregation slots and two final slots. Those aggregation slots never ran. The first-pass calls cost about 5,500 actual input tokens each, so the last two companies (Walmart and Exxon) were refused at 0.0 s with `synthesis_reserved`.
+
+Ranking, superlative and threshold questions now ask the final answer to begin with a table of reported values sorted by value, each row ending with its evidence marker. Publication removes uncited table rows, and the q058 run showed this: the model's table had no markers, so every row and the lead-in were dropped. Publication also collapses the blank lines that removed lines leave behind.
+
+## Live results after the repairs
+
+Model Claude Sonnet 4.5 on Bedrock, hybrid retrieval with cross-encoder. Cost uses $3.30 and $16.50 per million input and output tokens. `partial` is the coverage status, which is separate from `verification_status` (still `not_checked` or `unsupported`; facts are not verified).
+
+| Run | Attempts | Tokens | Est. cost | Time | Result | Note |
+| --- | ---: | ---: | ---: | ---: | --- | --- |
+| Gate 1 replay r2 (`gate1-r2`) | 6 | 27,510 | $0.17 | 141 s | completed | Fresh synthesis from saved research, zero searches. |
+| Gate 2 net interest income (`gate2-nii-r3`) | 7 | 28,891 | $0.15 | 56 s | completed | Bank of America and Goldman Sachs, 23 corpus operations. |
+| Gate 2 exclusivity (`gate2-exclusivity-r2`) | 7 | 28,999 | $0.18 | 72 s | completed | Stopped with `synthesis_reserved` after the analysis. |
+| Gate 2 repurchase (`gate2-repurchase-r4`) | 8 | 39,210 | $0.21 | 74 s | completed | Intel and Apple; stopped with `synthesis_reserved`. |
+| Gate 3 `corpus-q1` (original ceilings) | 54 | 299,397 | $1.65 | 725 s | completed, 24 of 25 companies | JPMorgan dropped by the compact-table retry. |
+| Gate 3 r2 (`corpus-q1-r2`) | 43 | 214,795 | $1.25 | 568 s | Exxon dropped | Two investigations timed out after 1.6–8.7 s; no requeue; follow-ups stopped early. |
+| Gate 3 r3 (`corpus-q1-r3`) | 56 | 296,150 | $1.61 | 677 s | **pass** | 75 of 75 filings analyzed, Exxon included; absence rewrite worked. Coverage `partial`: six optional follow-ups skipped, `synthesis_reserved`. |
+| Gate 4 cyber history (`cyber-history`) | 32 | 152,829 | $0.83 | 278 s | completed | 50 of 50 filings analyzed. |
+| q064 fiscal 2025 revenue (`bench-q064`) | 1 | 2,368 | $0.01 | 4 s | **pass** | One planning call, zero corpus operations; answer is "Insufficient evidence" (gold: not answerable). |
+| q058 workforce, first run (`bench-q058`) | 25 | 142,625 | $0.57 | 106 s | **fail** | Answered Amazon (gold: Walmart, about 2.1 million). Walmart and Exxon first-pass tasks refused by the budget. |
+| q058 r2 (`bench-q058-r2`) | 30 | 129,661 | $0.55 | 122 s | **pass** | Walmart about 2.1 million; all 25 first-pass tasks ran; `first_pass` reduced from 9 to 6 passages. Sorted table removed in publication (uncited rows); fixed after this run. |
+
+The q058 r2 run is the evidence that the first-pass guarantee works under the same 200,000-token limit as the failed run. Its answer was published without the sorted ranking table, so the prompt change and the row rule above have been checked offline against the recorded reply only. The recorded reply still publishes without the table because its rows carry no markers. A live run is needed to see the cited table. The Gate 3 r3 and q058 r2 coverage statuses are `partial` because follow-ups were skipped or a synthesis claim was filtered, not because a filing was missed.
+
+## Known limitations after these runs
+
+- Coverage is sampled: q058 r2 analyzed 173 of 8,336 eligible chunks, and corpus-q1-r3 a few hundred of 24,766.
+- Citations show where a statement came from. They do not verify that the model read it correctly.
+- Ranking and superlative answers are produced by the model from the reviewed excerpts. The sorted table makes the comparison inspectable, but host code does not check the order. Companies with a headcount from a different period (Home Depot's fiscal 2023 figure) can still be ranked inconsistently.
+- Provider timeouts can still occur. A failed first-pass investigation is retried once with a smaller output request and requeued once ahead of follow-ups. A second failure leaves the filing unanalyzed and the coverage status `partial`.
+- The reserve for final calls scales with `request_timeout_seconds`. A 150 s timeout with five reserved calls holds back 750 s of the deadline. Use a deadline near 1,500 s with those settings.

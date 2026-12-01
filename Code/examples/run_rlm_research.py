@@ -89,11 +89,12 @@ def main(argv: list[str] | None = None) -> int:
             trace_path=str(ROOT / args.trace),
             model_name=transport.model_id,
             retrieval_mode=mode,
+            progress=lambda line: print(line, file=sys.stderr, flush=True),
         )
     report = result.report
     print(f"status={result.response.verification_status} attempts={report['provider_attempts']} "
           f"tokens={report['total_tokens']} cost={report['approximate_cost_usd']} "
-          f"stopped={report['incomplete']['stopped_reason']}")
+          f"stopped={report['incomplete']['stopped_reason']} coverage_status={report['coverage_status']}")
     print(f"report={args.report}")
     print(result.response.answer)
     return 2 if any("_persist_failed" in error for error in report["errors"]) else 0

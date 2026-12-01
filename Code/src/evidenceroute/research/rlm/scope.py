@@ -127,12 +127,6 @@ def resolve_scope(
     for ticker in model_tickers:
         if ticker not in known_tickers:
             missing.append(f"ticker {ticker}")
-    for year in mentioned_years:
-        if year not in known_years:
-            missing.append(f"year {year}")
-    for year in model_years:
-        if year not in known_years and f"year {year}" not in missing:
-            missing.append(f"year {year}")
     for document_id in model_documents:
         if document_id not in known_documents:
             missing.append(f"document {document_id}")
@@ -162,12 +156,22 @@ def resolve_scope(
         scope_source = "default_all"
         selected = set(known_tickers)
 
-    if question_names_years:
+    known_model_years = {year for year in model_years if year in known_years}
+    if explicit_years:
         year_filter = set(explicit_years)
+    elif question_names_years:
+        # Only years outside the corpus are named. A question can mention one without asking for its
+        # filings (a 2025 outlook in FY2024 reports), so the planner's fiscal years decide.
+        year_filter = known_model_years if model_years else set()
     elif model_years:
-        year_filter = {year for year in model_years if year in known_years}
+        year_filter = known_model_years
     else:
         year_filter = None
+    # A year outside the corpus is a missing source when it is requested data: the planner asks for it,
+    # or nothing else in the corpus could answer.
+    for year in dict.fromkeys([*mentioned_years, *model_years]):
+        if year not in known_years and (year in model_years or not year_filter):
+            missing.append(f"year {year}")
 
     chosen = [
         filing for filing in ordered

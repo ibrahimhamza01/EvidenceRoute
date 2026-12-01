@@ -31,7 +31,7 @@ from evidenceroute.research.rlm.findings import (
 )
 from evidenceroute.research.rlm.limits import Budget, BudgetExceeded, ResourceLimits
 from evidenceroute.research.rlm.partition import partition_filings
-from evidenceroute.research.rlm.prompts import final_retry_prompt, investigate_prompt, plan_prompt, synthesize_prompt
+from evidenceroute.research.rlm.prompts import ANALYSIS_SYSTEM, final_retry_prompt, investigate_prompt, plan_prompt, synthesize_prompt
 from evidenceroute.research.rlm.provider import JsonClient, TextCompletion, Transport, estimate_input_tokens
 from evidenceroute.research.rlm.report import write_json, write_jsonl
 from evidenceroute.research.rlm.scope import ResolvedScope, _named_tickers, resolve_scope
@@ -51,6 +51,15 @@ _JSON_SUFFIX = re.compile(
     re.MULTILINE,
 )
 _T = TypeVar("_T")
+_ABSENCE = re.compile(
+    r"\b(?:(?:do|does|did) not (?:contain|disclose|include|mention|describe)"
+    r"|(?:contained|provided|had) no|no disclosures?|not (?:present|mentioned) in|absent from)\b",
+    re.IGNORECASE,
+)
+_PASSAGE_STATES_ABSENCE = re.compile(r"\bnot applicable\b|^\W*none\W*$", re.IGNORECASE | re.MULTILINE)
+_SENTENCE_END = re.compile(r"[.;!?](?=\s)")
+_HEDGED = re.compile(r"excerpt|reviewed|sampled", re.IGNORECASE)
+_SKIPPED = {"skipped_budget", "skipped_depth", "provider_failed", "no_evidence"}
 
 
 @dataclass
@@ -65,6 +74,8 @@ class Task:
     adjacent: str | None = None
     section_ids: tuple[str, ...] = ()
     assignment_ids: tuple[str, ...] = ()
+    retry: bool = False
+    passages: int | None = None
 
     def signature(self) -> tuple:
         return (
@@ -116,6 +127,12 @@ class RunState:
     synthesis_omissions: int = 0
     cache: dict = field(default_factory=dict)
     child_counter: int = 0
+    progress: Callable[[str], None] | None = None
+    started: float = 0.0
+    softened_absences: int = 0
+    coverage_status: str = "partial"
+    coverage_reasons: list[str] = field(default_factory=list)
+    first_pass: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -137,6 +154,7 @@ def run_research(
     clock: Callable[[], float] | None = None,
     model_name: str = "claude-sonnet-4.5",
     retrieval_mode: str = "injected",
+    progress: Callable[[str], None] | None = None,
 ) -> ResearchResult:
     """Run one research question and return the answer, the report, and the trace."""
 
@@ -147,6 +165,8 @@ def run_research(
     state = RunState()
     client = JsonClient(transport, model_name)
     started = perf_counter()
+    state.progress = progress
+    state.started = started
     question_id = question_id or sha256(question.strip().encode("utf-8")).hexdigest()[:16]
 
     # Hold one small finish while planning, if analysis can still run.
@@ -171,7 +191,7 @@ def run_research(
         state.unresolved.append(f"{scope.queries_omitted} planned queries were not run.")
     if state.stopped_reason is None and not partitions and scope.filings and limits.max_partitions < 1:
         state.unresolved.append("No partitions were allowed by max_partitions.")
-    if state.stopped_reason is None:
+    if state.stopped_reason is None and scope.filings:
         _investigate(question, corpus, client, budget, state, limits, scope, partitions)
     state.unresolved.extend(f"{task_id}: {gap}" for task_id, gaps in state.local_gaps.items() for gap in gaps)
     final_text = _aggregate(question, client, budget, state, limits, scope)
@@ -227,9 +247,14 @@ def _investigate(question, corpus, client, budget, state, limits, scope, partiti
             ))
         batches.append(tasks)
     wave = _interleave(batches)
+    retried: set[str] = set()
+    passages, task_cost = _size_first_pass(question, corpus, scope, wave, budget, state)
+    wave = [replace(task, passages=passages) for task in wave]
     planned_aggregates = (len(wave) + limits.aggregate_threshold - 1) // limits.aggregate_threshold
-    _protect_synthesis(budget, scope, required=len(wave), aggregates=planned_aggregates if broad else 0)
+    _protect_synthesis(budget, scope, required=len(wave), aggregates=planned_aggregates if broad else 0,
+                       task_cost=task_cost)
     seen: set[tuple] = set()
+    retries: list[Task] = []
     while wave:
         next_wave = []
         for index, task in enumerate(wave):
@@ -237,12 +262,83 @@ def _investigate(question, corpus, client, budget, state, limits, scope, partiti
                 state.tasks.append(task.record("skipped_budget"))
                 _record_unreached(task, state)
                 continue
-            initial_remaining = len(wave) - index - 1 if task.depth == 1 else 0
+            initial_remaining = sum(later.depth == 1 for later in wave[index + 1:]) if task.depth == 1 else 0
             next_wave.append(_run_task(task, question, corpus, client, budget, state, scope, seen,
                                        follow_up_limit=1 if broad else 2, initial_remaining=initial_remaining))
-        wave = _interleave(next_wave)
+            if _needs_retry(task, state, budget, retried):
+                # An assigned filing that was never analyzed outranks optional follow-ups.
+                retried.add(task.task_id)
+                seen.discard(task.signature())
+                retries.append(replace(task, task_id=f"{task.task_id}.r1", retry=True))
+        wave = [*retries, *_interleave(next_wave)]
+        retries = []
         aggregates = len(_aggregation_batches(question, state, scope, limits))
         _protect_synthesis(budget, scope, required=0, aggregates=aggregates)
+
+
+def _size_first_pass(question, corpus, scope, wave, budget, state) -> tuple[int, int]:
+    """Choose passages per first-pass call so every assigned filing is investigated.
+
+    Estimates one call as prompt overhead plus passages at the mean chunk size of the assigned
+    filings, plus the investigation output cap. All first-pass calls must fit in what remains after
+    one final answer is reserved. The window shrinks to a floor of three passages. Follow-ups use
+    whatever is left afterward.
+    """
+
+    limits = budget.limits
+    requested = limits.passages_per_call
+    if not wave:
+        return requested, 700
+    documents = {filing.document_id for filing in scope.filings}
+    sizes = [estimate_input_tokens("", chunk.text) + 30 for chunk in corpus.chunks if chunk.document_id in documents]
+    per_passage = (sum(sizes) // len(sizes)) if sizes else 600
+    most_filings = max(len(task.document_ids) for task in wave)
+    overhead = estimate_input_tokens(ANALYSIS_SYSTEM, question) + 600 + 150 * most_filings
+    output = _output_cap(limits, "investigate")
+    final = _synthesis_input_cap(limits, len(scope.filings)) + _RETRY_INPUT_MARGIN + _output_cap(limits, "answer")
+    available = (limits.max_tokens - budget.input_tokens - budget.output_tokens
+                 - budget.unknown_usage_reserved_tokens - final)
+
+    def need(count: int) -> int:
+        return overhead + count * per_passage + output
+
+    passages = requested
+    while passages > 3 and len(wave) * need(passages) > available:
+        passages -= 1
+    state.first_pass = {
+        "tasks": len(wave), "requested_passages": requested, "passages": passages,
+        "estimated_input_per_call": overhead + passages * per_passage,
+        "fits": len(wave) * need(passages) <= available, "reduced": passages < requested,
+    }
+    state.trace.append({"event": "first_pass_sizing", **state.first_pass})
+    return passages, overhead + passages * per_passage + output
+
+
+_RETRYABLE_ERRORS = {"aws_timeout", "aws_throttled", "aws_unavailable", "invalid_model_json", "truncated_model_output"}
+
+
+def _needs_retry(task: Task, state: RunState, budget: Budget, retried: set[str]) -> bool:
+    """True when an initial investigation failed and left its filings unanalyzed."""
+
+    return (
+        task.depth == 1 and not task.retry and task.task_id not in retried
+        and state.stopped_reason is None and bool(state.tasks)
+        and state.tasks[-1]["task_id"] == task.task_id and state.tasks[-1]["status"] == "provider_failed"
+        and bool(budget.errors) and budget.errors[-1] in _RETRYABLE_ERRORS
+        and any(document_id not in state.delivered for document_id in task.document_ids)
+    )
+
+
+def _task_label(corpus: CorpusView, document_ids: Sequence[str]) -> str:
+    years: dict[str, list[int]] = {}
+    for document_id in document_ids:
+        filing = corpus.filing(document_id)
+        if filing is not None:
+            years.setdefault(filing.company_name, []).append(filing.fiscal_year)
+    return "; ".join(
+        f"{name} FY{min(values)}" + (f"-{max(values)}" if max(values) != min(values) else "")
+        for name, values in years.items()
+    )
 
 
 def _run_task(task, question, corpus, client, budget, state, scope, seen, *, follow_up_limit, initial_remaining):
@@ -276,7 +372,7 @@ def _run_task(task, question, corpus, client, budget, state, scope, seen, *, fol
             seen.add(task.signature())
             widened = _collect_evidence(task, corpus, budget, state, limits)
             merged = list({chunk.chunk_id: chunk for chunk in _interleave([evidence, widened])}.values())
-            evidence = merged[:limits.passages_per_call]
+            evidence = merged[:task.passages or limits.passages_per_call]
     except BudgetExceeded as exc:
         _stop(state, task, exc.code)
         return []
@@ -302,6 +398,8 @@ def _run_task(task, question, corpus, client, budget, state, scope, seen, *, fol
             corpus, tuple(ident for ident in task.assignment_ids if ident not in task.document_ids),
         )
     max_output = _output_cap(limits, "investigate")
+    if task.retry:
+        max_output = max(512, max_output // 2)
     while True:
         current = {chunk.chunk_id: chunk for chunk in evidence}
         allowed = {**current, **{chunk.chunk_id: chunk for finding in prior for chunk in finding.evidence}}
@@ -321,6 +419,7 @@ def _run_task(task, question, corpus, client, budget, state, scope, seen, *, fol
     data = _complete(
         client, budget, state, stage="investigate", task_id=task.task_id, system=system, user=user,
         aliases=aliases, retries=max(0, available_attempts - initial_remaining - 1),
+        max_output=max_output, label=_task_label(corpus, task.document_ids),
     )
     if data is None:
         state.tasks.append(task.record("skipped_budget" if state.stopped_reason else "provider_failed"))
@@ -603,7 +702,7 @@ def _collect_evidence(task: Task, corpus: CorpusView, budget: Budget, state: Run
                 else:
                     budget.begin_corpus_operation()
                     hits = [
-                        hit for hit in corpus.search(query, (document_id,), task.section_ids, limits.passages_per_call)
+                        hit for hit in corpus.search(query, (document_id,), task.section_ids, task.passages or limits.passages_per_call)
                         if hit.chunk.document_id == document_id
                         and corpus.get_chunk(hit.chunk.chunk_id) == hit.chunk
                         and (not allowed_sections or hit.chunk.section_id.lower() in allowed_sections)
@@ -660,7 +759,7 @@ def _collect_evidence(task: Task, corpus: CorpusView, budget: Budget, state: Run
             continue
         ordered.append(chunk)
         seen.add(chunk.chunk_id)
-        if len(ordered) >= limits.passages_per_call:
+        if len(ordered) >= (task.passages or limits.passages_per_call):
             break
     state.trace.append({
         "event": "evidence_window",
@@ -682,7 +781,7 @@ def _synthesis_input_cap(limits, assigned: int) -> int:
     return min(12_000, target, limits.max_tokens // 5)
 
 
-def _protect_synthesis(budget, scope, *, required: int, aggregates: int) -> int:
+def _protect_synthesis(budget, scope, *, required: int, aggregates: int, task_cost: int = 700 + 1600) -> int:
     limits = budget.limits
     attempts = max(0, limits.max_provider_attempts - budget.provider_attempts)
     if not attempts or (required and attempts == 1):
@@ -692,11 +791,12 @@ def _protect_synthesis(budget, scope, *, required: int, aggregates: int) -> int:
     incoming = _synthesis_input_cap(limits, len(scope.filings)) + _RETRY_INPUT_MARGIN
     budget.tail = ((incoming, out),)
     spare = attempts - required - 1
-    if spare > 0 and limits.max_retries and budget.input_tokens_available(out) >= incoming + 1800:
+    initial_floor = required * task_cost
+    if (spare > 0 and limits.max_retries
+            and budget.input_tokens_available(out) - initial_floor >= incoming + 1800):
         budget.tail += ((incoming, out),)
         spare -= 1
     aggregate_reserve = (_AGGREGATION_INPUT_CAP, _output_cap(limits, "aggregate"))
-    initial_floor = required * (700 + _output_cap(limits, "investigate"))
     affordable = (budget.input_tokens_available(0) - initial_floor) // sum(aggregate_reserve)
     slots = min(max(0, spare), aggregates, max(0, affordable))
     budget.tail += (aggregate_reserve,) * slots
@@ -881,21 +981,30 @@ def _aggregate(question, client, budget, state, limits, scope):
 
 
 def _complete(client, budget, state, *, stage, task_id, system, user, aliases=None, retries=None,
-              timeout_cap=None, retry_prompt=None):
+              timeout_cap=None, retry_prompt=None, max_output=None, label=""):
     if aliases is not None:
         state.trace.append({"event": "evidence_aliases", "stage": stage, "task_id": task_id, "aliases": aliases})
+    call_started = perf_counter()
+    result = None
     try:
         complete = client.complete_text if stage in {"aggregate", "answer"} else client.complete_json
-        return complete(
+        result = complete(
             stage=stage, system=system, user=user, budget=budget, trace=state.trace, task_id=task_id,
-            max_output_tokens=_output_cap(budget.limits, stage), timeout_cap=timeout_cap, retries=retries,
-            retry_prompt=retry_prompt,
+            max_output_tokens=max_output or _output_cap(budget.limits, stage), timeout_cap=timeout_cap,
+            retries=retries, retry_prompt=retry_prompt,
         )
     except BudgetExceeded as exc:
         if stage != "aggregate":
             state.stopped_reason = state.stopped_reason or exc.code
         state.unresolved.append(f"Stopped {stage}: {exc.code}.")
-        return None
+    if state.progress is not None:
+        now = perf_counter()
+        name = " ".join(part for part in (stage, task_id or "", label) if part)
+        state.progress(
+            f"[{name}] {now - call_started:.1f}s call | {now - state.started:.0f}s elapsed | "
+            f"{budget.input_tokens + budget.output_tokens:,} tokens" + ("" if result is not None else " | no usable reply")
+        )
+    return result
 
 
 def _stop(state: RunState, task: Task, code: str, *, record: bool = True) -> None:
@@ -975,10 +1084,110 @@ def _publish(question: str, state: RunState, scope: ResolvedScope,
             answer = "**Partial answer from local research**\n\n" + answer
         elif state.findings:
             answer = "A cited synthesis was unavailable. The research report contains the available findings."
+    if valid:
+        answer = _soften_absence(answer, {**state.inspected, **state.synthesis_scope}, state)
+    if not scope.filings:
+        answer = _abstention(scope)
+    elif valid and scope.missing:
+        answer = ("**Outside the corpus.** Not available: " + ", ".join(scope.missing)
+                  + ". The answer covers only filings in the corpus.\n\n" + answer)
+    state.coverage_status, state.coverage_reasons = _coverage_status(state, scope)
     return ResearchResponse(
-        question=question.strip(), answer=answer + "\n\n" + _coverage_note(state, scope),
+        question=question.strip(), answer=answer + "\n\n" + _coverage_note(state, scope, final=True),
         strategy="rlm", citations=valid, verification_status=_status(valid, invalid, state, scope),
     )
+
+
+def _abstention(scope: ResolvedScope) -> str:
+    if scope.missing:
+        return ("Insufficient evidence: the corpus does not include the requested sources ("
+                + ", ".join(scope.missing) + "), so it cannot answer this question.")
+    return "Insufficient evidence: no filings in the corpus match the company and year scope of this question."
+
+
+def _soften_absence(answer: str, pool: dict[str, Chunk], state: RunState) -> str:
+    """Turn filing-level absence claims into statements about the reviewed excerpts.
+
+    A phrase stays when the sentence already says it is about excerpts, or when a passage cited
+    for it states the absence itself (for example an Item 1C that reads "Not applicable").
+    """
+
+    def soften(text: str, ids: list[str], base: int, original: str) -> str:
+        if any(
+            ident in pool and (_PASSAGE_STATES_ABSENCE.search(pool[ident].text) or _ABSENCE.search(pool[ident].text))
+            for ident in ids
+        ):
+            return text
+
+        def replace_match(match: re.Match) -> str:
+            # The sentence may start in an earlier citation segment of the same line.
+            at = base + match.start()
+            ends = [stop.end() for stop in _SENTENCE_END.finditer(original)]
+            first = max((end for end in ends if end <= at), default=0)
+            last = min((end for end in ends if end > at + len(match[0])), default=len(original))
+            if _HEDGED.search(original[first:last]):
+                return match[0]
+            phrase = match[0].lower()
+            state.softened_absences += 1
+            if phrase.startswith(("do", "does", "did")):
+                return "did not show, in the reviewed excerpts,"
+            if phrase.endswith(" no"):
+                return "showed, in the reviewed excerpts, no"
+            if phrase.startswith("no "):
+                return f"{match[0]} in the reviewed excerpts"
+            return "not shown in the reviewed excerpts of"
+
+        return _ABSENCE.sub(replace_match, text)
+
+    lines = []
+    for line in answer.splitlines():
+        spans: list[list] = []
+        cursor = 0
+        for match in CITATION_PATTERN.finditer(line):
+            segment = line[cursor:match.start()]
+            if segment.strip(" \t,;") or not spans:
+                spans.append([cursor, match.start(), [match.group(1)]])
+            else:
+                spans[-1][2].append(match.group(1))
+            cursor = match.end()
+        if not spans:
+            spans = [[0, len(line), []]]
+        original = line
+        for start, end, ids in reversed(spans):
+            line = line[:start] + soften(line[start:end], ids, start, original) + line[end:]
+        lines.append(line)
+    if state.softened_absences:
+        state.trace.append({"event": "absence_softened", "count": state.softened_absences})
+    return "\n".join(lines)
+
+
+def _coverage_status(state: RunState, scope: ResolvedScope) -> tuple[str, list[str]]:
+    """Complete means no work was skipped or stopped and every assigned filing was analyzed."""
+
+    reasons = []
+    if state.stopped_reason:
+        reasons.append(f"research stopped early ({state.stopped_reason})")
+    skipped = sum(
+        task["status"] in _SKIPPED
+        and not (task["status"] == "provider_failed" and all(ident in state.delivered for ident in task["document_ids"]))
+        for task in state.tasks
+    )
+    if skipped:
+        reasons.append(f"{skipped} investigation task(s) skipped or failed")
+    labels = _filing_labels(scope)
+    unanalyzed = [labels[filing.document_id] for filing in scope.filings if filing.document_id not in state.delivered]
+    if unanalyzed:
+        shown = ", ".join(unanalyzed[:4]) + (f" (+{len(unanalyzed) - 4} more)" if len(unanalyzed) > 4 else "")
+        reasons.append(f"filings not analyzed: {shown}")
+    if scope.missing:
+        reasons.append("requested sources outside the corpus: " + ", ".join(scope.missing[:4]))
+    if state.synthesis_status != "complete" or state.synthesis_omissions:
+        reasons.append(f"synthesis {state.synthesis_status}")
+    return ("partial" if reasons else "complete"), reasons
+
+
+def _filing_labels(scope: ResolvedScope) -> dict[str, str]:
+    return {filing.document_id: f"{filing.company_name} FY{filing.fiscal_year}" for filing in scope.filings}
 
 
 def _truncated_markdown(text: str) -> str:
@@ -1052,7 +1261,7 @@ def _without_empty_markdown(lines: list[str]) -> str:
             next_heading = _HEADING.match(following)
             if not following or (next_heading and len(next_heading[1]) <= len(heading[1])):
                 del lines[index]
-    return "\n".join(lines).strip()
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines).strip())
 
 
 def _drop_rejected_results(answer: str, state: RunState) -> str:
@@ -1152,7 +1361,8 @@ def _eligible_chunks(corpus: CorpusView, scope: ResolvedScope) -> int:
     )
 
 
-def _coverage_note(state: RunState, scope: ResolvedScope) -> str:
+def _coverage_note(state: RunState, scope: ResolvedScope, *, final: bool = False) -> str:
+    labels = _filing_labels(scope)
     assigned = [filing.document_id for filing in scope.filings]
     assigned_set = set(assigned)
     searched = state.searched & assigned_set
@@ -1174,7 +1384,7 @@ def _coverage_note(state: RunState, scope: ResolvedScope) -> str:
         (gaps, "Retrieved passages not analyzed"),
     ):
         if documents:
-            shown = ", ".join(documents[:4])
+            shown = ", ".join(labels.get(ident, ident) for ident in documents[:4])
             extra = f" (+{len(documents) - 4} more)" if len(documents) > 4 else ""
             lines.append(f"{label} ({shown}{extra}).")
     if no_hits:
@@ -1187,6 +1397,11 @@ def _coverage_note(state: RunState, scope: ResolvedScope) -> str:
         lines.append("An unverified calculation was omitted.")
     if state.stopped_reason:
         lines.append(f"Research stopped early: {state.stopped_reason}.")
+    if final:
+        lines.append(
+            "Coverage status: " + state.coverage_status
+            + (f" ({'; '.join(state.coverage_reasons)})." if state.coverage_reasons else ".")
+        )
     lines.append("This answer is not an exhaustive review of the assigned filings.")
     return " ".join(lines)
 
@@ -1302,6 +1517,9 @@ def _report(question, question_id, model_name, retrieval_mode, limits, budget, s
             "token_overrun": budget.token_overrun,
         },
         "errors": list(dict.fromkeys(budget.errors)),
+        "first_pass": state.first_pass,
+        "coverage_status": state.coverage_status,
+        "coverage_reasons": list(state.coverage_reasons),
         "verification_status": response.verification_status,
         "citation_ids": [chunk.chunk_id for chunk in response.citations],
     }

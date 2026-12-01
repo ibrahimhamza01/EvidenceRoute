@@ -215,6 +215,10 @@ class JsonClient:
                     retries_left -= 1
                     if retry_prompt is not None:
                         system, current_user = retry_prompt
+                    elif as_json and exc.code == "aws_timeout":
+                        # Ask for a smaller reply on the retry of a timed-out analysis call.
+                        max_output_tokens = max(512, max_output_tokens // 2)
+                        current_user = user + "\n\nThe previous request timed out. Return fewer findings with shorter claims."
                     continue
                 budget.errors.append(exc.code)
                 return partial
