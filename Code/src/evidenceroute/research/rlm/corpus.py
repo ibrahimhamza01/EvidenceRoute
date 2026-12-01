@@ -59,6 +59,7 @@ class CorpusView:
         self._section_ids = tuple(sorted({section_id for _, section_id in self._sections}
                                          or {chunk.section_id for chunk in self._chunks}))
         self._retriever = retriever
+        self._lexical = None
 
     @staticmethod
     def _check_chunk(chunk: Chunk, filings: dict[str, Filing], sections: dict[tuple[str, str], Section] | None) -> None:
@@ -193,6 +194,18 @@ class CorpusView:
                 section_ids=tuple(section_ids) or None,
             )
         return list(self._retriever.search(query, top_k=top_k, filters=filters))
+
+    def lexical_search(self, query: str, document_ids: Sequence[str], top_k: int):
+        """BM25 over the same chunks, whatever retriever the run uses for its main searches."""
+
+        if self._lexical is None:
+            from evidenceroute.retrieval import BM25Retriever
+
+            self._lexical = BM25Retriever(self._stored)
+        return list(self._lexical.search(query, top_k=top_k, filters=ChunkFilter(document_ids=tuple(document_ids))))
+
+    def document_chunks(self, document_id: str) -> tuple[Chunk, ...]:
+        return tuple(self._chunks_by_document.get(document_id, ()))
 
 
 def _load_sections(path: Path | str) -> list[Section]:

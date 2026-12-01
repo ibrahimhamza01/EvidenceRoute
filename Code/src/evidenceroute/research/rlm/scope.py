@@ -12,6 +12,7 @@ from dataclasses import dataclass
 
 from evidenceroute.schemas import Filing
 
+ANSWER_TYPES = {"ranking", "threshold"}
 _STRONG_SCOPE = re.compile(
     r"\bevery company\b"
     r"|\ball (?:of the )?companies\b"
@@ -54,6 +55,8 @@ class ResolvedScope:
     explicit_section_ids: tuple[str, ...]
     missing: tuple[str, ...]
     scope_source: str
+    answer_type: str | None = None
+    metric: str | None = None
 
 
 def normalize_plan(data: dict | None) -> dict:
@@ -79,7 +82,11 @@ def normalize_plan(data: dict | None) -> dict:
         return value if isinstance(value, list) else None
 
     objective = " ".join(str(source.get("objective") or "").split())
+    answer_type = str(source.get("answer_type") or "").strip().lower()
+    metric = " ".join(str(source.get("metric") or "").split())[:120]
     return {
+        "answer_type": answer_type if answer_type in ANSWER_TYPES else None,
+        "metric": metric or None,
         "objective": objective[:500],
         "criteria": texts("criteria", 6, 200),
         "queries": texts("queries", 8, 200),
@@ -203,6 +210,8 @@ def resolve_scope(
         explicit_section_ids=tuple(question_sections),
         missing=tuple(dict.fromkeys(missing)),
         scope_source=scope_source,
+        answer_type=normalized["answer_type"],
+        metric=normalized["metric"] if normalized["answer_type"] else None,
     )
 
 

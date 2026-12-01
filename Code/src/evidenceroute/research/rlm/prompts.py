@@ -3,16 +3,18 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Sequence
 
 from evidenceroute.research.rlm.findings import Finding, working_text
 from evidenceroute.schemas import Chunk
 
+_CANONICAL_MARKER = re.compile(r"\[chunk:([^\[\]\s]+)\]")
 _NO_ABSENCE = "Never state that a filing lacks a disclosure; say the reviewed excerpts did not show it."
 
 PLAN_SYSTEM = """You plan research over SEC Form 10-K filings. Python resolves companies, years, and documents. Return one JSON object and nothing else.
-{"objective": str, "criteria": [str], "queries": [str], "tickers": [str] or null, "fiscal_years": [int] or null, "document_ids": [str] or null, "section_ids": [str] or null}
-Use null for fields without a preference. Copy exact document IDs and section IDs from the catalog. Your section choices are initial search preferences. Only the question can restrict sections. Provide short queries usable within each filing, including exact statement headings or row labels when known. Put a broad query for the main disclosure first and narrower alternatives afterward. For quantitative questions, target the requested reporting scope and prefer directly reported results. List a ticker for every company the question asks about, even one absent from the catalog. List the fiscal years of the filings whose reported data the question needs, even a year absent from the catalog (a question about reported fiscal 2025 data lists 2025). A year named only as an outlook or event date inside earlier filings is not a requested fiscal year. Do not answer the research question."""
+{"objective": str, "criteria": [str], "queries": [str], "tickers": [str] or null, "fiscal_years": [int] or null, "document_ids": [str] or null, "section_ids": [str] or null, "answer_type": "ranking"|"threshold"|null, "metric": str or null}
+Use null for fields without a preference. Copy exact document IDs and section IDs from the catalog. Your section choices are initial search preferences. Only the question can restrict sections. Provide short queries usable within each filing, including exact statement headings or row labels when known. Put a broad query for the main disclosure first and narrower alternatives afterward. For quantitative questions, target the requested reporting scope and prefer directly reported results. List a ticker for every company the question asks about, even one absent from the catalog. List the fiscal years of the filings whose reported data the question needs, even a year absent from the catalog (a question about reported fiscal 2025 data lists 2025). A year named only as an outlook or event date inside earlier filings is not a requested fiscal year. Set answer_type to \"ranking\" when the question orders or picks the largest, smallest or best company by a reported figure, and to \"threshold\" when it asks which companies are above or below a figure; name that figure in metric (for example \"total employees\"). Otherwise use null for both. Do not answer the research question."""
 
 _FINDING = '{"claim": str, "evidence_ids": [str], "uncertainty": str or null}'
 ANALYSIS_SYSTEM = ("""Answer the assigned part of the original research question using the SEC excerpts. Return a JSON object. The ordered findings together form the local answer: lead with the conclusion and explain the important comparisons, changes, persistent patterns and counterevidence when relevant. Aim for two to four short, independently cited paragraphs. Keep incidental observations out. Apply the research criteria only to the assigned filings. Other partitions cover their own sources and the root makes comparisons between assignments. Report only missing evidence within this assignment. Cite passage aliases, such as E1.
@@ -25,20 +27,32 @@ _SYNTHESIS_EVIDENCE = """Use only the supplied evidence and checked arithmetic. 
 
 _AGGREGATE_SYSTEM = """Condense this batch into working notes for a later synthesis. Output only Markdown bullets, one independently cited bullet per represented company. Place all references at the end of each bullet using separate markers like [chunk:E1] [chunk:E2]. Include the answering comparison, material actions or qualifications, and the relevant fiscal years in that same bullet. Keep material definitions, conditions, reporting distinctions and the limits of any causal claim. A disclosed expectation or general policy does not explain a realized outcome unless the evidence connects them. Prefer conclusions over quotations. Keep a material gap in its company's bullet. Skip headings, introductions and repeated themes."""
 
-_RANKING = (" For a ranking, superlative or threshold question, begin the comparison with a table listing every reported value "
-            "with its company, fiscal period and date, sorted by value. End every table row with its evidence marker, "
-            "such as | Company | value | date | [chunk:E1] |, because an uncited row is removed. State each company whose "
-            "value was not found in a cited sentence. Every conclusion must agree with the table.")
+_RANKING = " When the input lists host-verified values, the host inserts their table into the answer. Do not write a table of those values, and every conclusion must agree with the host table."
 
 _FINAL_SYSTEM = """Write the final research answer in Markdown. Open with one cited overall conclusion that includes the main evidence limitation. Then give one set of comparisons organized around the question. Integrate each company example and material actions into its comparison once. For broad requests keep distinct sources visible with short entries under shared themes, without a second company-by-company recap or a repeated conclusion. Attach material exceptions and gaps to the comparisons they qualify. End each substantive paragraph, bullet, or table row with original evidence markers like [chunk:E1] [chunk:E2]. This also applies to the lead, comparisons, and concluding statements. Skip a separate introduction or recap if it would repeat claims or leave them uncited. The host adds coverage.""" + _RANKING
 
 _FINAL_RETRY_SYSTEM = """Use a compact comparison table to answer the question. Give one cited lead paragraph that states the main comparison and the main evidence limitation. Then use a single table with columns Source or group and Supported conclusion. Use one short row per material source or group, integrate actions and qualifications in that row, and put its evidence markers before the closing pipe. Skip any other sections or recap. Use separate [chunk:E1] markers for sources and include important exceptions in the appropriate rows.""" + _RANKING
 
 
+_VALUE_REQUEST = (
+    ' This is a {kind} question about {metric}. A finding that reports this figure for a company may include '
+    '"value": {{"metric": str, "number": number, "unit": str, "as_of": str, "quote": str, "evidence_id": str}}. '
+    'quote is copied word for word from the cited excerpt and contains the figure. number is the numeral as the quote '
+    'writes it (2.1 for "2.1 million"). unit names what is counted, with any scale word the quote uses. as_of gives '
+    'the period or date. Give the company\'s most recent figure once, and omit value when no excerpt states one.'
+)
+
+
+_HOST_TABLE_PROSE = (
+    " A host-verified table of values is inserted into the answer, so do not list values per company in the prose and do "
+    "not group companies by value range or sector. Give the answer, the notable context and any caveats."
+)
+
+
 def final_retry_prompt(user: str, output_tokens: int) -> tuple[str, str]:
     words = max(40, min(800, output_tokens // 5))
     return (
-        _FINAL_RETRY_SYSTEM + "\n" + _SYNTHESIS_EVIDENCE,
+        _FINAL_RETRY_SYSTEM + ("" if "Host-verified values" not in user else _HOST_TABLE_PROSE) + "\n" + _SYNTHESIS_EVIDENCE,
         user + f"\n\nRecovery format: one cited lead paragraph and one table only. Target at most {words} prose words.",
     )
 
@@ -62,6 +76,8 @@ def investigate_prompt(
     prior_findings: Sequence[Finding] = (),
     prior_gaps: Sequence[str] = (),
     follow_up_limit: int = 1,
+    value_metric: str | None = None,
+    answer_type: str | None = None,
 ) -> tuple[str, str]:
     criteria_text = "\n".join(f"- {item}" for item in criteria) or "- Use the applicable part of the question."
     blocks = []
@@ -93,6 +109,7 @@ def investigate_prompt(
         "For a neighbor, set adjacent relative to the first evidence_id. "
         "Return all remaining material gaps within the assignment in unresolved."
         + (' A correction may include "replaces": ["F1"] on the new finding.' if prior_findings else "")
+        + (_VALUE_REQUEST.format(kind=answer_type or "ranking", metric=value_metric) if value_metric else "")
     )
     return ANALYSIS_SYSTEM, user
 
@@ -109,7 +126,11 @@ def _finding_line(finding: Finding, alias_by_chunk: dict[str, str]) -> str:
             ],
         }
         calculation = f" Checked calculation: {json.dumps(checked, separators=(',', ':'))}"
-    return f"- {working_text(finding)}{calculation} {refs}"
+    note = f" Note: {finding.note}" if finding.note else ""
+    # A host note may name a canonical chunk id. Show the alias this call's evidence key uses.
+    text = _CANONICAL_MARKER.sub(lambda match: f"[chunk:{alias_by_chunk.get(match[1], match[1])}]",
+                                 working_text(finding) + note)
+    return f"- {text}{calculation} {refs}"
 
 
 def synthesize_prompt(
@@ -122,6 +143,7 @@ def synthesize_prompt(
     aliases: dict[str, str],
     sources: Sequence[Chunk] = (),
     gaps: Sequence[str] = (),
+    host_values: str = "",
 ) -> tuple[str, str]:
     evidence = {chunk.chunk_id: chunk for finding in findings for chunk in finding.evidence}
     alias_by_chunk = {ident: alias for alias, ident in aliases.items()}
@@ -150,13 +172,19 @@ def synthesize_prompt(
         f"Original question:\n{question.strip()}\n\nStage: {stage}\n{coverage_facts}\n\n"
         f"Evidence key:\n{legend}\n\nLocal answers:\n{local_answers}"
     )
+    if host_values:
+        user = user.replace(
+            "Evidence key:",
+            "Host-verified values (authoritative ordering):\n" + host_values + "\n\nEvidence key:", 1,
+        )
     if gaps:
         user += "\n\nCurrent research gaps:\n" + "\n".join(f"- {gap}" for gap in gaps)
     if excerpts:
         user += "\n\nOriginal SEC excerpts for checking selected conclusions:\n" + excerpts
     if final:
         words = max(50, min(1100, output_tokens * 11 // 40))
-        return f"{_FINAL_SYSTEM} Target at most {words} prose words.\n{_SYNTHESIS_EVIDENCE}", user
+        return (f"{_FINAL_SYSTEM}{_HOST_TABLE_PROSE if host_values else ''} Target at most {words} prose words.\n"
+                f"{_SYNTHESIS_EVIDENCE}"), user
     company_count = len({chunk.ticker for chunk in evidence.values()})
     words = max(8, min(150, output_tokens // (4 * max(1, company_count))))
     instruction = (

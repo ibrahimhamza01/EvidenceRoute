@@ -41,6 +41,8 @@ class Finding:
     evidence: tuple[Chunk, ...]
     uncertainty: str | None = None
     calculation: dict | None = None
+    note: str | None = None
+    value: dict | None = None
 
     def key(self) -> tuple:
         claim = " ".join(self.claim.lower().split())
@@ -134,13 +136,22 @@ def findings_from_payload(
         if not evidence:
             problems.append(f"Omitted an uncited claim: {claim[:160]}")
             continue
-        findings.append(Finding(claim, tuple(evidence.values()), uncertainty or None, calculation))
+        findings.append(Finding(claim, tuple(evidence.values()), uncertainty or None, calculation,
+                                value=sanitize_value(item.get("value"))))
         replacements = item.get("replaces")
         if corrections is not None and not uncertainty and isinstance(replacements, list):
             for ref in replacements:
                 if isinstance(ref, str):
                     corrections.setdefault(ref, []).append(set(evidence))
     return dedupe(findings), problems
+
+
+def sanitize_value(raw) -> dict | None:
+    """Keep the documented fields of a model-supplied value. The host validates them later."""
+
+    if not isinstance(raw, dict):
+        return None
+    return {key: raw.get(key) for key in ("metric", "number", "unit", "as_of", "quote", "evidence_id")}
 
 
 def _label_uncertainty_sources(note: str, aliases: dict[str, str], allowed: dict[str, Chunk]) -> str:
@@ -179,6 +190,8 @@ def finding_record(finding: Finding) -> dict:
         "uncertainty": finding.uncertainty,
         "evidence": [evidence_record(chunk) for chunk in finding.evidence],
     }
+    if finding.note:
+        record["note"] = finding.note
     if finding.calculation is not None:
         record["calculation"] = finding.calculation
     return record

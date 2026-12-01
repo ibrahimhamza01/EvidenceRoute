@@ -48,6 +48,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--model")
     parser.add_argument("--region")
     parser.add_argument("--index-path", default="data/indexes/full-v1")
+    parser.add_argument("--concurrency", type=int, default=1,
+                        help="Investigation calls run at once (default 1; 4 for demos).")
+    parser.add_argument("--no-overlap", action="store_true",
+                        help="With --concurrency, prepare each round of tasks before calling the model "
+                             "instead of overlapping retrieval with model calls.")
+    parser.add_argument("--no-verify", action="store_true",
+                        help="Skip the claim-support check after synthesis.")
     parser.add_argument("--no-rerank", action="store_true")
     parser.add_argument("--bm25-only", action="store_true")
     args = parser.parse_args(argv)
@@ -90,11 +97,23 @@ def main(argv: list[str] | None = None) -> int:
             model_name=transport.model_id,
             retrieval_mode=mode,
             progress=lambda line: print(line, file=sys.stderr, flush=True),
+            verify=not args.no_verify,
+            concurrency=max(1, args.concurrency),
+            overlap=not args.no_overlap,
         )
     report = result.report
     print(f"status={result.response.verification_status} attempts={report['provider_attempts']} "
           f"tokens={report['total_tokens']} cost={report['approximate_cost_usd']} "
           f"stopped={report['incomplete']['stopped_reason']} coverage_status={report['coverage_status']}")
+    check = report["verification"]
+    print(f"verification={check.get('status')} supported={check.get('supported')} partial={check.get('partial')} "
+          f"unsupported={check.get('unsupported')} unchecked={check.get('unchecked')} "
+          f"numbers_unmatched={check.get('numbers_unmatched')} novelty_checks={len(report['novelty_checks'])}")
+    timing = report["timing"]
+    print(f"timing: retrieval={timing['retrieval_seconds']}s calls={timing['call_seconds_total']}s "
+          f"slowest_call={timing['call_seconds_max']}s waited_on_retrieval={timing['wait_for_retrieval_seconds']}s "
+          f"investigation_wall={timing['investigation_wall_seconds']}s overlapped_waves={timing['overlapped_waves']} "
+          f"overlap_fallbacks={timing['overlap_fallbacks']}")
     print(f"report={args.report}")
     print(result.response.answer)
     return 2 if any("_persist_failed" in error for error in report["errors"]) else 0

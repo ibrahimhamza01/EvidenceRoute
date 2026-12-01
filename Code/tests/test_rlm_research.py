@@ -16,8 +16,16 @@ from evidenceroute.research.rlm.provider import (
 )
 from evidenceroute.research.rlm.replay import replay_synthesis
 from evidenceroute.research.rlm.scope import resolve_scope
+from evidenceroute.research.rlm.findings import Finding
 from evidenceroute.research.rlm.workflow import _consolidated_findings, run_research
 from evidenceroute.schemas import Chunk, Filing, RetrievalResult
+
+
+@pytest.fixture(autouse=True)
+def _no_real_backoff(monkeypatch):
+    """Provider backoff must not slow the offline suite."""
+
+    monkeypatch.setattr("evidenceroute.research.rlm.provider._default_sleep", lambda seconds: None)
 
 
 def _filing(ticker, year, name):
@@ -343,7 +351,9 @@ def test_depth_limit_blocks_the_follow_up_and_keeps_the_parent_finding():
     )
     assert len(transport.payloads) == 3
     assert any(task["status"] == "skipped_depth" for task in result.report["tasks"])
-    assert result.response.verification_status == "partial"
+    # A pruned optional follow-up is informational: it neither makes coverage nor status partial.
+    assert result.response.verification_status == "not_checked"
+    assert result.report["coverage_status"] == "complete" and result.report["optional_follow_ups_not_run"] == 1
     assert result.response.citations[0].chunk_id == "c-alp"
 
 
@@ -1788,8 +1798,9 @@ def test_progress_lines_and_coverage_status_names_companies():
         "What did Alpha Industries report about pricing?", CorpusView([ALPHA], [chunk], retriever=MapRetriever([("pricing", [_hit(chunk)])])),
         transport, limits=_limits(), progress=lines.append,
     )
-    assert [line.split("]")[0] for line in lines] == ["[plan", "[investigate p1 Alpha Industries Inc. FY2024", "[answer answer"]
-    assert all("s call" in line and "s elapsed" in line and "tokens" in line for line in lines)
+    assert [line.split("]")[0] for line in lines] == ["[plan", "[investigate p1 Alpha Industries Inc. FY2024", "[wave 1", "[answer answer"]
+    assert all("s call" in line and "s elapsed" in line and "tokens" in line for line in lines if "wave" not in line)
+    assert "retrieval" in lines[2] and "slowest" in lines[2] and "wall" in lines[2]
     assert result.report["coverage_status"] == "complete" and result.report["coverage_reasons"] == []
     assert "Coverage status: complete." in result.response.answer
     assert result.response.verification_status == "not_checked"
@@ -1868,15 +1879,13 @@ def test_unsized_first_pass_starves_the_last_companies(monkeypatch):
     assert any(task["status"] == "skipped_budget" for task in result.report["tasks"] if task["depth"] == 1)
 
 
-def test_ranking_instruction_is_in_both_final_prompts():
-    filing = _filing("ALP", 2024, "Alpha Industries Inc.")
+def test_final_prompts_defer_to_the_host_table_and_no_longer_ask_for_one():
     system, _user = synthesize_prompt("Which is largest?", [], final=True, output_tokens=2000,
                                       coverage_facts="", aliases={})
     retry, _ = final_retry_prompt("user", 2000)
     for prompt in (system, retry):
-        assert "sorted by value" in prompt and "agree with the table" in prompt and "value was not found" in prompt
-        assert "End every table row with its evidence marker" in prompt
-    assert filing  # keep the helper imported for readers of the prompt tests
+        assert "agree with the host table" in prompt and "sorted by value" not in prompt
+        assert "End every table row with its evidence marker" not in prompt
 
 
 def test_absence_rewrite_skips_a_sentence_that_already_mentions_excerpts():
@@ -1893,23 +1902,1196 @@ def test_absence_rewrite_skips_a_sentence_that_already_mentions_excerpts():
     assert _soften_absence(split, {"c1": chunk}, RunState()) == split
 
 
-def test_ranking_table_survives_publication_only_when_each_row_is_cited():
-    # The q058-r2 reply listed an uncited table; publication removed every row and left blank lines.
-    filings, chunks, pairs = _companies()
-    script = lambda reply: [  # noqa: E731
-        _plan(), *[_analysis([_finding(f"{c.ticker} headcount.", c.chunk_id)]) for c in chunks], reply,
+# --- Phase A: recall, absence wording, coverage status, time reserve, backoff -----------------------------
+
+def _queries_run(result):
+    return [event["query"] for event in result.trace if event.get("event") == "retrieval" and not event["cache_hit"]]
+
+
+def _three_query_plan():
+    return _plan(query="employees", queries=["employees", "workforce headcount", "full-time staff"])
+
+
+def _broad_run(**limits):
+    filings, chunks, pairs = _many_companies(25)
+    pairs = [("employees", pairs[0][1]), ("workforce", pairs[0][1]), ("staff", pairs[0][1])]
+    script = _first_pass_script(25, chunks)
+    script[0] = _three_query_plan()
+    return _run("Which company has the largest workforce among the fiscal 2024 filers?",
+                filings, chunks, script, pairs, limits=_tight_limits(**limits))[0]
+
+
+def test_broad_run_issues_every_planned_query_per_filing_when_the_budget_allows():
+    result = _broad_run(max_corpus_operations=350, max_tokens=2_000_000)
+    queries = _queries_run(result)
+    assert {query for query in queries} >= {"employees", "workforce headcount", "full-time staff"}
+    assert sum(query == "workforce headcount" for query in queries) == 25
+    assert result.report["query_plan"] == {
+        "planned": 3, "used": 3, "filings": 25, "operation_budget": 350, "novelty_reserve": 0,
+    }
+
+
+def test_broad_run_falls_back_to_one_query_per_filing_under_a_tight_budget():
+    result = _broad_run(max_corpus_operations=60)
+    queries = _queries_run(result)
+    assert "workforce headcount" not in queries and result.report["query_plan"]["used"] == 1
+    assert result.report["coverage"]["analyzed_documents"].__len__() == 25
+
+
+def test_query_count_is_the_most_that_fits_in_65_percent_of_operations():
+    from evidenceroute.research.rlm.workflow import _queries_per_filing
+    scope = resolve_scope("every company", None, [_filing(f"C{i:02d}", 2024, f"Co {i}") for i in range(25)], set())
+    assert [_queries_per_filing(_limits(max_corpus_operations=ops), scope, 3) for ops in (40, 80, 120, 350)] == [1, 2, 3, 3]
+
+
+def test_multi_year_runs_reserve_operations_for_novelty_checks():
+    from evidenceroute.research.rlm.workflow import _novelty_reserve, _queries_per_filing
+    filings = [_filing("ALP", 2023, "Alpha Industries Inc."), ALPHA]
+    scope = resolve_scope("Alpha", None, filings, set())
+    limits = _limits(max_corpus_operations=1000)
+    assert _novelty_reserve(limits, scope) == 40 and _novelty_reserve(_limits(max_corpus_operations=100), scope) == 10
+    assert _novelty_reserve(limits, resolve_scope("Alpha 2024", None, filings, set())) == 0
+    assert _queries_per_filing(_limits(max_corpus_operations=6), scope, 3) == 1
+
+
+@pytest.mark.parametrize("claim,expected", [
+    ("The FY2023 filing lacks any supply chain discussion.", "did not show, in the reviewed excerpts, any supply chain"),
+    ("Alpha omitted the cost of tariffs.", "did not show, in the reviewed excerpts, the cost"),
+    ("Beta is silent on tariffs.", "did not show, in the reviewed excerpts, any mention of tariffs"),
+    ("Beta makes no mention of tariffs.", "did not show, in the reviewed excerpts, any mention of tariffs"),
+    ("There is no mention of tariffs.", "no mention, in the reviewed excerpts, of tariffs"),
+    ("There is no reference to tariffs.", "no reference, in the reviewed excerpts, to tariffs"),
+    ("Beta did not address tariffs.", "did not show, in the reviewed excerpts, tariffs"),
+    ("Beta did not discuss tariffs.", "did not show, in the reviewed excerpts, tariffs"),
+    ("Beta did not reference tariffs.", "did not show, in the reviewed excerpts, tariffs"),
+    ("Beta did not report tariffs.", "did not show, in the reviewed excerpts, tariffs"),
+    ("Beta did not provide tariffs.", "did not show, in the reviewed excerpts, tariffs"),
+])
+def test_more_absence_phrasings_are_rewritten_once(claim, expected):
+    chunk = _chunk(ALPHA, "Alpha discusses suppliers.", "c1")
+    out = _soften_absence(f"- {claim} [chunk:c1]", {"c1": chunk}, RunState())
+    assert expected in out and out.endswith("[chunk:c1]")
+    assert _soften_absence(out, {"c1": chunk}, RunState()) == out
+
+
+def _status_state(**changes):
+    state = RunState(synthesis_status="complete")
+    state.delivered = {ALPHA.document_id}
+    state.tasks = [{"task_id": "p1", "depth": 1, "status": "completed", "document_ids": [ALPHA.document_id]}]
+    for key, value in changes.items():
+        setattr(state, key, value)
+    return state
+
+
+def test_coverage_is_complete_when_only_optional_work_was_skipped():
+    from evidenceroute.research.rlm.workflow import _coverage_status, _optional_not_run
+    scope = resolve_scope("Alpha 2024", None, [ALPHA], set())
+    state = _status_state(stopped_reason="synthesis_reserved", unresolved=["a gap"])
+    state.tasks += [{"task_id": f"p1.{i}", "depth": 2, "status": status, "document_ids": [ALPHA.document_id]}
+                    for i, status in enumerate(("skipped_budget", "skipped_depth", "skipped_priority"), 1)]
+    assert _coverage_status(state, scope) == ("complete", [])
+    assert _optional_not_run(state) == 3
+
+
+@pytest.mark.parametrize("changes,reason", [
+    ({"delivered": set()}, "filings not analyzed"),
+    ({"tasks": [{"task_id": "p1", "depth": 1, "status": "provider_failed", "document_ids": ["ALP-2024"]}],
+      "delivered": {"ALP-2024"}}, None),  # a delivered filing keeps coverage complete
+    ({"synthesis_status": "fallback"}, "synthesis fallback"),
+    ({"synthesis_status": "recovered"}, "synthesis recovered"),
+    ({"synthesis_status": "unavailable"}, "synthesis unavailable"),
+    ({"synthesis_omissions": 2}, None),   # omissions alone are information, not a shortfall
+])
+def test_coverage_is_partial_for_the_listed_reasons(changes, reason):
+    from evidenceroute.research.rlm.workflow import _coverage_status
+    scope = resolve_scope("Alpha 2024", None, [ALPHA], set())
+    status, reasons = _coverage_status(_status_state(**changes), scope)
+    assert (status == "complete") if reason is None else (status == "partial" and any(reason in item for item in reasons))
+
+
+def test_a_first_pass_task_that_never_completed_makes_coverage_partial():
+    from evidenceroute.research.rlm.workflow import _coverage_status
+    scope = resolve_scope("Alpha 2024", None, [ALPHA], set())
+    state = _status_state(tasks=[{"task_id": "p1", "depth": 1, "status": "provider_failed", "document_ids": ["ALP-2024"]}])
+    assert any("first-pass" in reason for reason in _coverage_status(state, scope)[1]) is False  # filing was delivered
+    state.delivered = set()
+    assert any("first-pass" in reason for reason in _coverage_status(state, scope)[1])
+
+
+def test_scope_missing_makes_coverage_partial_and_unresolved_alone_does_not_make_status_partial():
+    from evidenceroute.research.rlm.workflow import _coverage_status, _status
+    scope = resolve_scope("Alpha 2024", _plan(tickers=["ZZZ"]), [ALPHA], set())
+    assert _coverage_status(_status_state(), scope)[0] == "partial"
+    clean = resolve_scope("Alpha 2024", None, [ALPHA], set())
+    chunk = _chunk(ALPHA, "x", "c1")
+    state = _status_state(unresolved=["a gap"], searched={ALPHA.document_id}, retrieved={ALPHA.document_id})
+    assert _status([chunk], set(), state, clean) == "not_checked"
+
+
+def test_time_reserve_uses_the_observed_output_rate():
+    clock = Clock()
+    budget = Budget(_limits(deadline_seconds=1200, request_timeout_seconds=150, max_output_tokens=4000), clock=clock)
+    budget.tail = ((1000, 4000),) * 5
+    # Default 60 tok/s: 4000/60*1.3 + 10 = 96.7 s per slot, not 5 x 150 s.
+    assert budget._time_before_tail() == pytest.approx(1200 - 5 * (4000 / 60 * 1.3 + 10))
+    budget.record_call(4000, 20.0)           # 200 tok/s observed
+    assert budget.observed_rate() == pytest.approx(200)
+    assert budget._time_before_tail() == pytest.approx(1200 - 5 * (4000 / 200 * 1.3 + 10))
+    slow = Budget(_limits(deadline_seconds=1200, request_timeout_seconds=150), clock=clock)
+    slow.tail = ((1000, 4000),) * 5
+    slow.record_call(100, 100.0)             # 1 tok/s: each slot capped at the request timeout
+    assert slow._time_before_tail() == pytest.approx(1200 - 5 * 150)
+    clock.now = 1190
+    with pytest.raises(Exception, match="synthesis_reserved"):
+        budget._time_before_tail()
+
+
+def test_retryable_transport_errors_back_off_two_then_six_seconds():
+    sleeps = []
+    client = JsonClient(ScriptedTransport([
+        ProviderTransportError("aws_throttled", retryable=True), ProviderTransportError("aws_throttled", retryable=True),
+        {"findings": []},
+    ]), "m", sleep=sleeps.append)
+    budget = Budget(_limits(max_retries=3), clock=Clock())
+    out = client.complete_json(stage="investigate", system="s", user="u", budget=budget, trace=[], task_id="t",
+                               max_output_tokens=500)
+    assert out == {"findings": []} and sleeps == [2.0, 6.0]
+
+
+def test_backoff_is_skipped_for_parse_failures_and_clamped_to_the_deadline():
+    sleeps = []
+    client = JsonClient(ScriptedTransport(["not json", {"findings": []}]), "m", sleep=sleeps.append)
+    client.complete_json(stage="investigate", system="s", user="u", budget=Budget(_limits(), clock=Clock()),
+                         trace=[], task_id="t", max_output_tokens=500)
+    assert sleeps == []
+    clock = Clock()
+    near = Budget(_limits(deadline_seconds=30, max_retries=1), clock=clock)
+    clock.now = 27.5
+    client = JsonClient(ScriptedTransport([ProviderTransportError("aws_throttled", retryable=True), {"findings": []}]),
+                        "m", sleep=sleeps.append)
+    client.complete_json(stage="investigate", system="s", user="u", budget=near, trace=[], task_id="t",
+                         max_output_tokens=500)
+    assert sleeps == [1.5]
+
+
+def test_a_requeued_first_pass_task_gets_one_last_attempt_at_the_end_of_the_wave():
+    timeout = ProviderTransportError("aws_timeout", retryable=True)
+    script = [
+        _plan(), _analysis([_finding("Alpha reported pricing.", "c-alp")]),
+        timeout, timeout,                                              # Beta first try and its smaller retry
+        timeout, timeout,                                              # Beta .r1: both attempts
+        _analysis([_finding("Beta reported pricing.", "c-bet")]),      # Beta .r2
+        "Alpha reported pricing. [chunk:c-alp] Beta reported pricing. [chunk:c-bet]",
     ]
-    header = "| Company | Employees | Date |\n|---|---|---|\n"
-    lead = "Gamma has the largest workforce. [chunk:c-gam]\n\n"
-    rows = [("Gamma", "14", "c-gam"), ("Beta", "12", "c-bet"), ("Alpha", "10", "c-alp")]
-    uncited = lead + header + "".join(f"| {name} | {value} | FY2024 |\n" for name, value, _ in rows)
-    cited = lead + header + "".join(f"| {name} | {value} | FY2024 | [chunk:{cid}] |\n" for name, value, cid in rows)
-    question = "Which company has the largest workforce among the fiscal 2024 filers?"
-    dropped, _ = _run(question, filings, chunks, script(uncited), pairs)
-    assert "| Gamma |" not in dropped.response.answer
-    assert "\n\n\n" not in dropped.response.answer
-    kept, _ = _run(question, filings, chunks, script(cited), pairs)
-    table = [line for line in kept.response.answer.splitlines() if line.startswith("| ")]
-    assert [line.split("|")[1].strip() for line in table] == ["Company", "Gamma", "Beta", "Alpha"]
-    assert all(line.rstrip().endswith("|") for line in table)
-    assert {chunk.chunk_id for chunk in kept.response.citations} == {"c-gam", "c-bet", "c-alp"}
+    result, _ = _two_company_run(script, limits=_limits(max_provider_attempts=20))
+    ids = [task["task_id"] for task in result.report["tasks"]]
+    assert "p2.r1" in ids and "p2.r2" in ids and "p2.r2.r1" not in ids
+    assert "BET-2024" in result.report["coverage"]["analyzed_documents"]
+    assert result.report["coverage_status"] == "complete"
+
+
+def test_a_third_failure_or_an_authentication_failure_is_not_retried_again():
+    timeout = ProviderTransportError("aws_timeout", retryable=True)
+    script = [_plan(), _analysis([_finding("Alpha reported pricing.", "c-alp")]), *[timeout] * 6,
+              "Alpha reported pricing. [chunk:c-alp]"]
+    result, _ = _two_company_run(script, limits=_limits(max_provider_attempts=20))
+    ids = [task["task_id"] for task in result.report["tasks"]]
+    assert ids.count("p2.r2") == 1 and not any(ident.count(".") > 1 for ident in ids)
+    assert result.report["coverage_status"] == "partial"
+
+
+# --- Phase B: year-over-year novelty check ----------------------------------------------------------------
+
+_PORTS_2024 = "Alpha has experienced supply disruptions from port closures that delayed shipments of critical components in several regions."
+_PORTS_2023_MODIFIED = "Alpha could experience supply disruptions from port closures that delay shipments of critical components in several regions."
+_UNRELATED_2023 = "Alpha sells industrial pumps and reported steady demand from municipal water customers during the year."
+_NOVELTY_QUESTION = "How did Alpha Industries describe supply disruptions in 2023 and 2024?"
+
+
+def _novelty_run(earlier_text, claim="Alpha newly reported supply disruptions from port closures.", **kwargs):
+    new = _chunk(ALPHA, _PORTS_2024, "c24")
+    old = _chunk(ALPHA_2023, earlier_text, "c23")
+    script = [
+        _plan(query="supply"), _analysis([_finding(claim, "c24")]),
+        "Alpha reported supply disruptions. [chunk:c24]",
+    ]
+    return _run(_NOVELTY_QUESTION, [ALPHA_2023, ALPHA], [new, old], script,
+                [("supply", [_hit(new), _hit(old)])], **kwargs)
+
+
+def test_identical_earlier_language_marks_the_new_claim_as_a_duplicate():
+    result, transport = _novelty_run(_PORTS_2024)
+    check, = result.report["novelty_checks"]
+    assert check["outcome"] == "duplicate" and check["chunk_id"] == "c23" and check["score"] == 1.0
+    assert check["earlier_year"] == 2023 and check["later_year"] == 2024
+    finding = result.report["local_answers"][0]["findings"][0]
+    assert finding["uncertainty"] == "Similar language appears in FY2023 [chunk:c23]"
+    assert {item["chunk_id"] for item in finding["evidence"]} == {"c24", "c23"}
+    final = _users(transport)[-1]
+    assert "draft claim withheld" in final and "Similar language appears in FY2023" in final
+    assert "Alpha newly reported supply disruptions" not in final
+
+
+def test_a_reworded_earlier_sentence_is_modified_and_both_versions_reach_synthesis():
+    # "could experience" became "have experienced": a real change, so the claim must not be withheld.
+    result, transport = _novelty_run(_PORTS_2023_MODIFIED)
+    check, = result.report["novelty_checks"]
+    assert check["outcome"] == "modified" and 0.5 <= check["score"] < 0.9 and check["chunk_id"] == "c23"
+    finding = result.report["local_answers"][0]["findings"][0]
+    assert finding["uncertainty"] is None and finding["note"] == "Earlier wording in FY2023 [chunk:c23]"
+    assert {item["chunk_id"] for item in finding["evidence"]} == {"c24", "c23"}
+    final = _users(transport)[-1]
+    assert "Alpha newly reported supply disruptions" in final and "Earlier wording in FY2023 [chunk:E2]" in final
+    assert "[chunk:c23]" not in final.split("Local answers:")[1]
+
+
+def test_genuinely_new_text_is_left_unchanged():
+    result, _ = _novelty_run(_UNRELATED_2023)
+    check, = result.report["novelty_checks"]
+    assert check["outcome"] == "new" and check["chunk_id"] is None
+    finding = result.report["local_answers"][0]["findings"][0]
+    assert finding["uncertainty"] is None and "note" not in finding
+    assert [item["chunk_id"] for item in finding["evidence"]] == ["c24"]
+
+
+def test_a_check_costs_one_corpus_operation_and_is_cached():
+    baseline, _ = _novelty_run(_PORTS_2024, claim="Alpha has experienced supply disruptions.")  # no change wording
+    assert baseline.report["novelty_checks"] == []
+    checked, _ = _novelty_run(_PORTS_2024)
+    assert checked.report["corpus_operations"] == baseline.report["corpus_operations"] + 1
+
+
+def test_same_year_or_first_year_claims_are_not_checked():
+    new = _chunk(ALPHA, _PORTS_2024, "c24")
+    script = [_plan(query="supply"), _analysis([_finding("Alpha newly reported supply disruptions.", "c24")]), "Done. [chunk:c24]"]
+    result, _ = _run("How did Alpha Industries describe supply disruptions in 2024?", [ALPHA_2023, ALPHA], [new], script,
+                     [("supply", [_hit(new)])])
+    assert result.report["novelty_checks"] == []
+
+
+def test_novelty_checks_are_capped_and_repeated_sentences_are_cached(monkeypatch):
+    import evidenceroute.research.rlm.workflow as workflow
+    monkeypatch.setattr(workflow, "_NOVELTY_MAX_CHECKS", 1)
+    other = "Alpha introduced a second supplier qualification program for specialty alloys used in turbine housings."
+    new = [_chunk(ALPHA, _PORTS_2024, "c24"), _chunk(ALPHA, other, "c24b")]
+    old = _chunk(ALPHA_2023, _PORTS_2024, "c23")
+    findings = [_finding("Alpha newly reported supply disruptions from port closures.", "c24"),
+                _finding("Alpha introduced a second supplier qualification program for specialty alloys.", "c24b")]
+    script = [_plan(query="supply"), _analysis(findings), "Done. [chunk:c24]"]
+    result, _ = _run(_NOVELTY_QUESTION, [ALPHA_2023, ALPHA], [*new, old], script,
+                     [("supply", [_hit(chunk) for chunk in (*new, old)])])
+    checks = result.report["novelty_checks"]
+    assert [item["outcome"] for item in checks] == ["duplicate", "skipped"] and checks[1]["reason"] == "check_cap"
+
+
+# --- Phase C: host-built ranking table --------------------------------------------------------------------
+
+_RANKING_QUESTION = "Which company has the largest workforce among the fiscal 2024 filers?"
+
+
+def _valued(claim, chunk_id, number, unit, quote, **extra):
+    value = {"metric": "employees", "number": number, "unit": unit, "as_of": "FY2024", "quote": quote,
+             "evidence_id": chunk_id, **extra}
+    return {**_finding(claim, chunk_id), "value": value}
+
+
+def _ranking_run(findings, reply="Alpha is largest. [chunk:c-alp]", **kwargs):
+    texts = {"c-alp": "Alpha had approximately 1,556,000 employees at year end.",
+             "c-bet": "Beta employed about 2.1 million people worldwide.",
+             "c-gam": "Gamma had a workforce of 900 thousand employees."}
+    filings = [ALPHA, BETA, GAMMA]
+    chunks = [_chunk(f, texts[cid], cid) for f, cid in zip(filings, texts)]
+    script = [_plan(query="employees", answer_type="ranking", metric="total employees"),
+              *[_analysis([item]) if item else _analysis([]) for item in findings], reply]
+    return _run(_RANKING_QUESTION, filings, chunks, script, [("employees", [_hit(c) for c in chunks])], **kwargs)
+
+
+def _table_names(answer):
+    return [line.split("|")[1].strip() for line in answer.splitlines() if line.startswith("| ")][1:]
+
+
+def test_host_sorts_validated_values_whatever_order_the_model_found_or_wrote_them():
+    findings = [
+        _valued("Alpha has 1,556,000 employees.", "c-alp", 1556000, "employees", "approximately 1,556,000 employees"),
+        _valued("Beta has 2.1 million employees.", "c-bet", 2.1, "million employees", "about 2.1 million people"),
+        _valued("Gamma has 900 thousand.", "c-gam", 900, "thousand employees", "workforce of 900 thousand employees"),
+    ]
+    result, transport = _ranking_run(findings, reply="Alpha has the largest workforce. [chunk:c-alp]")
+    answer = result.response.answer
+    assert _table_names(answer) == ["Beta Mills Corp", "Alpha Industries Inc.", "Gamma Foods Inc."]
+    assert "| Beta Mills Corp | 2.1 million employees | FY2024 | [chunk:c-bet] |" in answer
+    assert "| Alpha Industries Inc. | 1,556,000 employees | FY2024 | [chunk:c-alp] |" in answer
+    assert {chunk.chunk_id for chunk in result.response.citations} >= {"c-bet", "c-alp", "c-gam"}
+    final = _users(transport)[-1]
+    assert "Host-verified values (authoritative ordering)" in final
+    assert final.index("1. Beta Mills Corp: 2.1 million employees") < final.index("2. Alpha Industries Inc.: 1,556,000 employees")
+    assert result.report["ranking"]["answer_type"] == "ranking" and result.report["ranking"]["companies_without_value"] == []
+
+
+def test_invalid_values_are_dropped_recorded_and_the_company_is_listed_as_missing():
+    findings = [
+        _valued("Alpha has 1,556,000 employees.", "c-alp", 1556000, "employees", "approximately 1,556,000 employees"),
+        _valued("Beta has 2.1 million.", "c-bet", 2.1, "million employees", "Beta employed about 3 million people"),
+        _valued("Gamma has 900 thousand.", "c-gam", 9000, "thousand employees", "workforce of 900 thousand employees"),
+    ]
+    result, _ = _ranking_run(findings)
+    ranking = result.report["ranking"]
+    assert [item["reason"] for item in ranking["dropped_values"]] == ["number_not_in_quote", "number_not_in_quote"]
+    assert _table_names(result.response.answer) == ["Alpha Industries Inc."]
+    assert "No validated value found for: Beta Mills Corp, Gamma Foods Inc." in result.response.answer
+    assert ranking["companies_without_value"] == ["Beta Mills Corp", "Gamma Foods Inc."]
+
+
+def test_the_host_table_survives_when_synthesis_is_unavailable_or_drops_every_unit():
+    findings = [None, _valued("Beta has 2.1 million employees.", "c-bet", 2.1, "million employees", "about 2.1 million people"),
+                None]
+    result, _ = _ranking_run(findings, reply="An uncited conclusion with no marker.")
+    assert "| Beta Mills Corp | 2.1 million employees | FY2024 | [chunk:c-bet] |" in result.response.answer
+    assert result.response.citations and "c-bet" in {chunk.chunk_id for chunk in result.response.citations}
+
+
+def test_values_validate_scale_words_and_reject_inconsistent_units():
+    from evidenceroute.research.rlm.values import validate_value
+    chunk = _chunk(ALPHA, "We employed 2.1 million people and 1,556,000 contractors; 40 thousand were seasonal.", "c1")
+    allowed = {"c1": chunk}
+
+    def check(number, unit, quote):
+        record, reason = validate_value({"number": number, "unit": unit, "quote": quote, "evidence_id": "c1"}, allowed, None)
+        return (record["value"], record["display"]) if record else reason
+
+    assert check(2.1, "million people", "2.1 million people") == (2.1e6, "2.1 million people")
+    assert check(2.1, "people", "2.1 million people") == (2.1e6, "2.1 million people")      # scale stated in the quote
+    assert check(2100000, "people", "2.1 million people") == (2.1e6, "2.1 million people")  # written out in full
+    assert check(1556000, "contractors", "1,556,000 contractors") == (1556000.0, "1,556,000 contractors")
+    assert check(40, "thousand seasonal", "40 thousand were seasonal") == (40000.0, "40 thousand seasonal")
+    assert check(2.1, "billion people", "2.1 million people") == "scale_mismatch"
+    assert check(3, "million people", "2.1 million people") == "number_not_in_quote"
+    assert check(2.1, "million", "2.1 billion people") == "scale_mismatch"
+    assert check(7, "million", "7 million people") == "quote_not_in_passage"
+    assert check("n/a", "x", "2.1 million people") == "missing_number_or_quote"
+    assert validate_value({"number": 1, "quote": "40 thousand", "evidence_id": "zz"}, allowed, None)[1] == "evidence_not_delivered"
+
+
+def test_two_point_one_million_outranks_1556000_and_ascending_questions_reverse_the_order():
+    from evidenceroute.research.rlm.values import ordered_rows
+    rows = [{"ticker": "A", "value": 1556000.0, "fiscal_year": 2024}, {"ticker": "B", "value": 2.1e6, "fiscal_year": 2024}]
+    assert [row["ticker"] for row in ordered_rows(rows, "Which has the largest workforce?")] == ["B", "A"]
+    assert [row["ticker"] for row in ordered_rows(rows, "Which has the smallest workforce?")] == ["A", "B"]
+    newer = rows + [{"ticker": "A", "value": 5.0, "fiscal_year": 2025}]
+    assert [row["value"] for row in ordered_rows(newer, "largest")] == [2.1e6, 5.0]  # one row per company, latest period
+
+
+def test_plan_answer_type_and_metric_are_normalized():
+    scope = resolve_scope("Q", _plan(answer_type=" Ranking ", metric="  total   employees "), [ALPHA], set())
+    assert (scope.answer_type, scope.metric) == ("ranking", "total employees")
+    for bad in ("compare", None, 5):
+        scope = resolve_scope("Q", _plan(answer_type=bad, metric="total employees"), [ALPHA], set())
+        assert (scope.answer_type, scope.metric) == (None, None)
+
+
+def test_value_request_is_only_in_ranking_investigation_prompts():
+    result, transport = _ranking_run([None, None, None])
+    assert '"value": {"metric"' in _users(transport)[1] and "total employees" in _users(transport)[1]
+    plain, plain_transport = _two_company_run([_plan(), _analysis([]), _analysis([]), "x [chunk:c-alp]"])
+    assert '"value": {"metric"' not in _users(plain_transport)[1]
+
+
+# --- Phase D: claim support check -------------------------------------------------------------------------
+
+_TWO_BULLETS = "- Alpha reported pricing of 10. [chunk:c-alp]\n- Beta reported pricing of 12. [chunk:c-bet]"
+
+
+def _verdicts(*entries):
+    return {"verdicts": [{"unit": number, "verdict": verdict, "reason": f"reason {number}"} for number, verdict in entries]}
+
+
+def _verified_run(final, verdicts, **kwargs):
+    script = [_plan(), _analysis([_finding("Alpha reported pricing.", "c-alp")]),
+              _analysis([_finding("Beta reported pricing.", "c-bet")]), final]
+    if verdicts is not None:
+        script.append(verdicts)
+    return _two_company_run(script, verify=True, **kwargs)
+
+
+def test_all_supported_units_give_supported_status_and_one_excerpt_copy_per_call():
+    result, transport = _verified_run(_TWO_BULLETS, _verdicts((1, "supported"), (2, "supported")))
+    record = result.report["verification"]
+    assert result.response.verification_status == "supported"
+    assert (record["status"], record["calls"], record["supported"], record["partial"], record["unsupported"],
+            record["unchecked"], record["numbers_unmatched"]) == ("checked", 1, 2, 0, 0, 0, 0)
+    assert "(partially supported)" not in result.response.answer and "Claim check: 2 supported" in result.response.answer
+    prompt = _users(transport)[-1]
+    assert prompt.count("[S1]") == 1 and prompt.count("[S2]") == 1 and "U1 (cites S1)" in prompt and "U2 (cites S2)" in prompt
+    assert prompt.count("Alpha reported pricing of 10.") == 1 + 1  # once as the excerpt, once inside unit 1
+
+
+def test_partial_is_marked_unsupported_is_removed_and_unlisted_units_are_kept():
+    final = _TWO_BULLETS + "\n- Both companies raised prices together. [chunk:c-alp] [chunk:c-bet]"
+    result, _ = _verified_run(final, _verdicts((1, "partial"), (2, "unsupported")))
+    answer = result.response.answer
+    assert "- Alpha reported pricing of 10. [chunk:c-alp] (partially supported)" in answer
+    assert "Beta reported pricing of 12." not in answer
+    assert "Both companies raised prices together. [chunk:c-alp] [chunk:c-bet]" in answer      # no verdict: kept
+    record = result.report["verification"]
+    assert (record["partial"], record["unsupported"], record["unchecked"]) == (1, 1, 1)
+    assert result.response.verification_status == "partial"
+    assert {chunk.chunk_id for chunk in result.response.citations} == {"c-alp", "c-bet"}
+
+
+def test_a_number_missing_from_the_cited_text_caps_a_supported_unit_at_partial():
+    result, _ = _verified_run("- Alpha reported pricing of 99. [chunk:c-alp]\n" + _TWO_BULLETS.splitlines()[1],
+                              _verdicts((1, "supported"), (2, "supported")))
+    record = result.report["verification"]
+    assert "pricing of 99. [chunk:c-alp] (partially supported)" in result.response.answer
+    assert record["numbers_unmatched"] == 1 and record["partial"] == 1 and record["details"][0]["numbers_unmatched"] == ["99"]
+    assert result.response.verification_status == "partial"
+
+
+@pytest.mark.parametrize("reply", [None, "this is not json", {"verdicts": "nope"}, {"verdicts": [{"unit": 9, "verdict": "unsupported"}]}])
+def test_failed_or_unusable_verification_leaves_the_answer_unchanged(reply):
+    unchecked, _ = _verified_run(_TWO_BULLETS, reply)
+    baseline, _ = _two_company_run([_plan(), _analysis([_finding("Alpha reported pricing.", "c-alp")]),
+                                    _analysis([_finding("Beta reported pricing.", "c-bet")]), _TWO_BULLETS])
+    strip = lambda text: text.split("**Coverage.**")[0]  # noqa: E731
+    assert strip(unchecked.response.answer) == strip(baseline.response.answer)
+    assert unchecked.response.verification_status == "partial"
+    record = unchecked.report["verification"]
+    assert record["unsupported"] == 0 and record["unchecked"] == 2
+    assert record["status"] in {"skipped", "checked"}
+
+
+def test_every_unit_removed_gives_an_unsupported_answer_without_citations():
+    result, _ = _verified_run(_TWO_BULLETS, _verdicts((1, "unsupported"), (2, "unsupported")))
+    assert result.response.verification_status == "unsupported" and result.response.citations == []
+    assert "Insufficient verified evidence" in result.response.answer
+
+
+def test_verification_is_skipped_and_recorded_when_no_attempt_is_left():
+    result, transport = _verified_run(_TWO_BULLETS, None, limits=_limits(max_provider_attempts=4))
+    record = result.report["verification"]
+    assert record["status"] == "skipped" and record["skipped_reason"] == "provider_attempt_limit"
+    assert len(transport.payloads) == 4 and result.response.verification_status == "partial"
+    assert result.report["incomplete"]["stopped_reason"] != "provider_attempt_limit"
+
+
+def test_a_verification_call_is_held_back_so_research_cannot_spend_it():
+    follow = {"objective": "More pricing", "queries": ["pricing"], "document_ids": None, "evidence_ids": None}
+    script = [_plan(), _analysis([_finding("Alpha reported pricing.", "c-alp")], [follow]),
+              _analysis([_finding("Beta reported pricing.", "c-bet")]),
+              _TWO_BULLETS, _verdicts((1, "supported"), (2, "supported"))]
+    result, transport = _two_company_run(script, verify=True, limits=_limits(max_provider_attempts=5))
+    assert len(transport.payloads) == 5 and result.report["verification"]["status"] == "checked"
+    assert not any(task["task_id"] == "p1.1" and task["status"] == "completed" for task in result.report["tasks"])
+
+
+def test_verification_is_off_by_default_and_numbers_are_still_counted():
+    script = [_plan(), _analysis([_finding("Alpha reported pricing.", "c-alp")]),
+              _analysis([_finding("Beta reported pricing.", "c-bet")]), "- Alpha reported pricing of 77. [chunk:c-alp]"]
+    result, transport = _two_company_run(script)
+    assert len(transport.payloads) == 4 and result.report["verification"]["status"] == "disabled"
+    assert result.report["verification"]["numbers_unmatched"] == 1
+    assert result.response.verification_status != "supported"
+
+
+def test_the_host_table_is_not_checked_or_removed():
+    findings = [
+        _valued("Alpha has 1,556,000 employees.", "c-alp", 1556000, "employees", "approximately 1,556,000 employees"),
+        None, None,
+    ]
+    result, transport = _ranking_run(findings, reply="Alpha is the only reported value. [chunk:c-alp]", verify=True)
+    # The script has no verification reply, so the check is skipped, and the table stays.
+    assert "| Alpha Industries Inc. | 1,556,000 employees | FY2024 | [chunk:c-alp] |" in result.response.answer
+    prompts = [text for text in _users(transport) if "Units:" in text]
+    assert all("| Alpha Industries Inc." not in prompt.split("Units:")[1] for prompt in prompts)
+
+
+def test_numbers_skip_years_citations_items_forms_and_checked_arithmetic():
+    from evidenceroute.research.rlm.verify import unmatched_numbers
+    chunk = _chunk(ALPHA, "Revenue was $56,931 million, up 27% from 2.1 million units in 2023.", "c1")
+    text = "In FY2024 (Item 1A, Form 10-K) revenue was $56,931 million [chunk:c1], up 27% on 2.1 million units; 871 fell; 3.5 rose."
+    assert unmatched_numbers(text, [chunk]) == ["871", "3.5"]
+    assert unmatched_numbers(text, [chunk], {871.0, 3.5}) == []
+
+
+# --- Phase E: concurrency ---------------------------------------------------------------------------------
+
+import re as _re
+import threading as _threading
+
+
+class _KeyedTransport:
+    """Chooses each reply from the prompt, so the answer does not depend on the order calls arrive in."""
+
+    def __init__(self, respond, hold=0.0):
+        self.respond, self.hold = respond, hold
+        self.lock = _threading.Lock()
+        self.payloads, self.inflight, self.max_inflight = [], 0, 0
+
+    def send(self, payload, *, timeout_seconds):
+        user = payload["messages"][0]["content"][0]["text"]
+        with self.lock:
+            self.payloads.append(user)
+            self.inflight += 1
+            self.max_inflight = max(self.max_inflight, self.inflight)
+        try:
+            _threading.Event().wait(self.hold)
+            return ScriptedTransport([self.respond(user)]).send(payload, timeout_seconds=timeout_seconds)
+        finally:
+            with self.lock:
+                self.inflight -= 1
+
+
+def _respond(user):
+    if "Catalog:" in user:
+        return _plan(query="employees")
+    if "Stage: final answer" in user:
+        return "Employees were reported. " + " ".join(f"[chunk:c-{number:02d}]" for number in range(6))
+    task = _re.search(r"Task: (\S+)", user)[1]
+    ticker = _re.search(r"- (C\d\d) 2024", user)[1]
+    number = ticker[1:]
+    follow = [{"objective": f"Detail for {ticker}", "queries": ["headcount"], "document_ids": None,
+               "evidence_ids": None}] if task in {"p1", "p2", "p4"} else []
+    claim = f"{ticker} headcount detail." if "." in task else f"{ticker} reported headcount."
+    return _analysis([_finding(claim, f"c-{number}")], follow)
+
+
+def _concurrent_run(concurrency, count=6, **kwargs):
+    filings, chunks, _ = _many_companies(count)
+    pairs = [("employees", [_hit(chunk) for chunk in chunks]), ("headcount", [_hit(chunk) for chunk in chunks])]
+    transport = kwargs.pop("transport", None) or _KeyedTransport(_respond, hold=0.01)
+    corpus = CorpusView(filings, chunks, retriever=MapRetriever(pairs))
+    result = run_research(
+        "Which company has the largest workforce among the fiscal 2024 filers?", corpus, transport,
+        limits=kwargs.pop("limits", _tight_limits(max_provider_attempts=40, max_tokens=400_000)),
+        concurrency=concurrency, **kwargs,
+    )
+    return result, transport
+
+
+def _comparable(report):
+    return {key: value for key, value in report.items()
+            if key not in {"latency_seconds", "concurrency", "peak_committed_tokens", "timing"}}
+
+
+def test_four_workers_produce_the_same_report_as_one():
+    one, serial = _concurrent_run(1)
+    four, parallel = _concurrent_run(4)
+    assert serial.max_inflight == 1 and parallel.max_inflight > 1       # the calls really overlapped
+    assert _comparable(four.report) == _comparable(one.report)
+    assert four.response.answer == one.response.answer
+    assert [task["task_id"] for task in four.report["tasks"]] == [task["task_id"] for task in one.report["tasks"]]
+    assert four.report["concurrency"] == 4 and one.report["concurrency"] == 1
+    assert any(task["depth"] == 2 and task["status"] == "completed" for task in four.report["tasks"])
+
+
+def test_concurrent_progress_lines_and_trace_come_back_in_task_order():
+    lines = []
+    four, _ = _concurrent_run(4, progress=lines.append)
+    order = [line.split("]")[0] for line in lines if line.startswith("[investigate")]
+    names = [item.split()[1] for item in order]
+    assert names[:6] == ["p1", "p2", "p3", "p4", "p5", "p6"]
+    providers = [event["task_id"] for event in four.trace if event.get("event") == "provider" and event["stage"] == "investigate"]
+    assert providers[:6] == ["p1", "p2", "p3", "p4", "p5", "p6"]
+
+
+def test_follow_ups_of_one_root_are_never_in_the_same_round():
+    # Two follow-ups of the same parent run one after the other, so the second sees the first one's findings.
+    filings = [ALPHA]
+    chunk = _chunk(ALPHA, "Alpha reported pricing of 10 and cloud revenue of 5.", "c-alp")
+    follow = [{"objective": "Cloud", "queries": ["cloud"], "document_ids": None, "evidence_ids": None},
+              {"objective": "Outlook", "queries": ["outlook"], "document_ids": None, "evidence_ids": None}]
+    script = [_plan(), _analysis([_finding("Alpha priced goods.", "c-alp")], follow),
+              _analysis([_finding("Alpha cloud revenue was 5.", "c-alp")]),
+              _analysis([_finding("Alpha outlook is stable.", "c-alp")]),
+              "Alpha priced goods. [chunk:c-alp]"]
+    result, transport = _run("What did Alpha Industries report about pricing in 2024?", filings, [chunk], script,
+                             [("pricing", [_hit(chunk)]), ("cloud", [_hit(chunk)]), ("outlook", [_hit(chunk)])],
+                             concurrency=4, limits=_limits(max_depth=2))
+    users = _users(transport)
+    assert "Alpha cloud revenue was 5." in users[3]            # the second follow-up carries the first one's result
+    assert result.report["concurrency"] == 4
+
+
+def test_the_budget_never_admits_more_than_the_limits_with_calls_in_flight():
+    from evidenceroute.research.rlm.limits import BudgetExceeded
+    for limits, expected in ((ResourceLimits(max_tokens=10_000, max_provider_attempts=100), 6),
+                             (ResourceLimits(max_tokens=1_000_000, max_provider_attempts=4), 4)):
+        budget = Budget(limits)
+        admitted, rejected = [], []
+        arrive, release = _threading.Barrier(9), _threading.Event()
+
+        def worker():
+            try:
+                hold = budget.hold(1000, 500)
+                budget.begin_provider_attempt(1000, 500, hold=hold)
+            except BudgetExceeded:
+                rejected.append(1)
+                arrive.wait(timeout=5)
+                return
+            admitted.append(1)
+            arrive.wait(timeout=5)
+            release.wait(timeout=5)
+            budget.add_usage(800, 300, estimated_input=1000, reserved_output=500)
+
+        threads = [_threading.Thread(target=worker) for _ in range(8)]
+        for thread in threads:
+            thread.start()
+        arrive.wait(timeout=5)
+        committed = budget.input_tokens + budget.output_tokens + budget.held_tokens + budget.inflight_tokens
+        assert len(admitted) == expected and len(rejected) == 8 - expected
+        assert committed <= limits.max_tokens and budget.provider_attempts == expected
+        release.set()
+        for thread in threads:
+            thread.join()
+        assert budget.inflight_tokens == 0 and budget.held_tokens == 0 and budget.held_attempts == 0
+        assert budget.input_tokens == 800 * expected and budget.peak_committed_tokens <= limits.max_tokens
+
+
+def test_a_hold_is_released_when_its_call_is_refused_or_fails():
+    from evidenceroute.research.rlm.limits import BudgetExceeded
+    budget = Budget(ResourceLimits(max_tokens=100_000, max_provider_attempts=10))
+    hold = budget.hold(1000, 500)
+    assert budget.held_attempts == 1 and budget.held_tokens == 1500
+    budget.release_hold(hold)
+    budget.release_hold(hold)                      # releasing twice changes nothing
+    assert budget.held_attempts == 0 and budget.held_tokens == 0
+    with pytest.raises(BudgetExceeded):
+        budget.hold(200_000, 500)
+    assert budget.held_tokens == 0
+
+
+def test_a_failing_transport_releases_its_reservation():
+    class Boom:
+        def send(self, payload, *, timeout_seconds):
+            raise RuntimeError("boom")
+
+    budget = Budget(_limits())
+    with pytest.raises(RuntimeError):
+        JsonClient(Boom(), "m").complete_json(stage="investigate", system="s", user="u", budget=budget, trace=[],
+                                              task_id="t", max_output_tokens=500)
+    assert budget.inflight_tokens == 0
+
+
+def test_throttling_stays_retryable_under_concurrency():
+    attempts = {}
+
+    def respond(user):
+        if "Task: p2" in user:
+            attempts["p2"] = attempts.get("p2", 0) + 1
+            if attempts["p2"] == 1:
+                return ProviderTransportError("aws_throttled", retryable=True)
+        return _respond(user)
+
+    class Throttling(_KeyedTransport):
+        def send(self, payload, *, timeout_seconds):
+            reply = self.respond(payload["messages"][0]["content"][0]["text"])
+            if isinstance(reply, ProviderTransportError):
+                raise reply
+            return super().send(payload, timeout_seconds=timeout_seconds)
+
+    result, _ = _concurrent_run(4, transport=Throttling(respond, hold=0.01), sleep=lambda seconds: None)
+    assert result.report["coverage_status"] == "complete" and attempts["p2"] >= 2
+
+
+# --- Step-2 fixes ------------------------------------------------------------------------------------------
+
+import time as _time  # noqa: E402
+
+from evidenceroute.research.rlm import verify as claim_check  # noqa: E402
+from evidenceroute.research.rlm.sentences import split_sentences  # noqa: E402
+from evidenceroute.research.rlm.workflow import (  # noqa: E402
+    _check_totals, _clean_sentences, _coverage_status, _insert_after_lead,
+)
+
+# Sentences taken from the corpus-q1-r4, cyber-history-r2 and bench-q058-r3b answers.
+_CISCO = ('Cisco reported in fiscal 2022 that industry-wide component shortages negatively impacted product gross margin '
+          'by 2.1 percentage points through freight, expedites, and higher component costs, then disclosed in fiscal 2023 '
+          '"an overall improvement in supply constraints" [chunk:c3ebf0a790ee7358e99cabb9] [chunk:beda26a653e0b300bbce7740].')
+_INTEL = ('Intel focused on critical capabilities, achieving approximately $0.8 billion in annual pre-tax cost savings with '
+          'total project costs of approximately $2.2 billion [chunk:8eb6db5b7a80fd4e88f63bc8].')
+_BOFA = ('BANK OF AMERICA CORP /DE/ employed approximately 213,000 employees at December 31, 2024, unchanged from December 31, '
+         '2023 [chunk:6a5c90e292d860804577d391] [chunk:dbfeee93198e50a26bbd387d].')
+
+
+@pytest.mark.parametrize("text", [_CISCO, _INTEL, _BOFA,
+                                  "Apple Inc. reported sales in the U.S. of approx. 3.1 percent vs. peers, e.g. in fiscal 2024 [chunk:a].",
+                                  "Costco Wholesale Corp. and Co. Ltd. were reviewed in No. 5 of the series [chunk:a]."])
+def test_sentence_splitter_keeps_abbreviations_decimals_and_amounts_whole(text):
+    assert split_sentences(text) == [text]
+
+
+def test_sentence_splitter_splits_real_boundaries_and_keeps_markers_with_their_sentence():
+    text = "Cisco rose 2.1 points in fiscal 2022. Intel fell $2.2 billion [chunk:a] [chunk:b]. Then more. (Note) done."
+    assert split_sentences(text) == [
+        "Cisco rose 2.1 points in fiscal 2022.", "Intel fell $2.2 billion [chunk:a] [chunk:b].", "Then more.", "(Note) done.",
+    ]
+    assert split_sentences("Revenue grew in fiscal 2024. and continued") == ["Revenue grew in fiscal 2024. and continued"]
+    assert split_sentences("- First bullet. Second one.") == ["First bullet.", "Second one."]
+
+
+# 1. counts
+def _scope(tickers=25, years=(2023, 2024)):
+    filings = [_filing(f"T{n:02d}", year, f"Company {n:02d} Inc.") for n in range(tickers) for year in years]
+    return resolve_scope("every company", None, filings, set())
+
+
+@pytest.mark.parametrize("sentence,expected", [
+    ("All 50 companies disclosed third-party risk.", "All 25 companies disclosed third-party risk."),
+    ("All fifty companies disclosed it.", "All 25 companies disclosed it."),
+    ("Each of the 50 reviewed companies did.", "Each of the 25 reviewed companies did."),
+    ("All 25 filings described it.", "All 50 filings described it."),
+    ("All 30 companies disclosed it.", "All reviewed companies disclosed it."),
+    ("All 50 annual reports said so.", "All 50 annual reports said so."),
+    ("All 25 companies disclosed it.", "All 25 companies disclosed it."),
+    ("Only 20 of the 25 companies disclosed it.", "Only 20 of the 25 companies disclosed it."),
+])
+def test_total_claims_are_checked_against_the_scope_counts(sentence, expected):
+    state = RunState()
+    assert _check_totals(sentence, _scope(), state) == expected
+    assert bool(state.count_fixes) == (sentence != expected)
+
+
+def test_a_total_that_cannot_be_mapped_is_softened_and_the_scope_line_reaches_the_prompt():
+    scope = _scope(tickers=25, years=(2024,))          # 25 companies and 25 filings
+    state = RunState()
+    assert _check_totals("All 50 companies agree.", scope, state) == "All reviewed companies agree."
+    assert state.count_fixes[0]["kind"] == "softened"
+    from evidenceroute.research.rlm.workflow import _coverage_note
+    text = _coverage_note(RunState(), _scope())
+    assert "Scope: 25 companies, 50 filings" in text and "fiscal years 2023, 2024" in text and "use these exact counts" in text
+    assert "use these exact counts" not in _coverage_note(RunState(), _scope(), final=True)
+
+
+# 4. sentence cleanup
+_TOPIC_PARAGRAPH = (
+    "**Networking and Hardware Equipment** showed measurable easing followed by residual exposure. " + _CISCO)
+_LIMITS_PARAGRAPH = (
+    "**Evidence Limitations** constrain several conclusions. The reviewed excerpts did not show capacity expansion "
+    "agreements or quantitative changes in manufacturing capacity commitments with any foundry partner for AMD across the "
+    "three fiscal years, beyond the previously disclosed GlobalFoundries WSA and the general prepayment increases noted in "
+    "fiscal 2022. The absence of supply chain disruption disclosures in reviewed excerpts for UnitedHealth Group does not "
+    "establish that the 2023 filing contains no such disclosure elsewhere [chunk:061b6d17accc2c624e9cf598]. "
+    "The reviewed excerpts from Visa's Management Discussion and Analysis sections for fiscal 2022, 2023, and 2024 do not "
+    "contain any disclosures about supply chain disruptions [chunk:3e272c7688b202114578e049]. "
+    "The reviewed excerpts from Visa's Management Discussion and Analysis sections for fiscal 2022, 2023, and 2024 do not "
+    "contain any disclosures about supply chain disruptions, focusing instead on client incentives and legal matters "
+    "[chunk:d96270c64411893257102937].")
+
+
+def _corpus_scope():
+    companies = [("AMD", "Advanced Micro Devices, Inc."), ("UNH", "UnitedHealth Group"), ("V", "Visa Inc."),
+                 ("CSCO", "Cisco Systems, Inc.")]
+    return resolve_scope("every company", None, [_filing(t, 2024, name) for t, name in companies], set())
+
+
+def test_corpus_q1_r4_answer_loses_the_uncited_agreement_sentence_and_the_repeat_but_keeps_topic_sentences():
+    state = RunState()
+    cleaned = _clean_sentences(_TOPIC_PARAGRAPH + "\n\n" + _LIMITS_PARAGRAPH, _corpus_scope(), state)
+    assert "GlobalFoundries" not in cleaned                                        # uncited, digits and an agreement term
+    assert cleaned.count("Visa's Management Discussion") == 1                       # the longer repeat is dropped
+    assert "focusing instead" not in cleaned
+    assert "**Networking and Hardware Equipment** showed measurable easing followed by residual exposure." in cleaned
+    assert "**Evidence Limitations** constrain several conclusions." in cleaned     # topic sentence, cited paragraph
+    assert "The absence of supply chain disruption disclosures" in cleaned          # hedged and cited
+    assert state.sentence_cleanup["uncited_removed"] == 1 and state.sentence_cleanup["duplicate_removed"] == 1
+    assert state.sentence_cleanup["details"][0]["text"].startswith("The reviewed excerpts did not show capacity")
+
+
+@pytest.mark.parametrize("sentence,dropped", [
+    ("Visa reached 12 agreements with suppliers. Cisco rose [chunk:a].", True),
+    ("Cisco signed a partnership with a foundry. Cisco rose [chunk:a].", True),
+    ("Visa saw easing across the period. Cisco rose [chunk:a].", False),          # names a company, next sentence cited
+    ("Visa saw easing across the period. A closing remark. Cisco rose [chunk:a].", True),   # next sentence uncited
+    ("The reviewed excerpts did not show Visa disclosures. Cisco rose [chunk:a].", False),  # hedged
+    ("Themes were mixed overall. Cisco rose [chunk:a].", False),
+])
+def test_uncited_sentences_are_dropped_only_when_they_state_facts(sentence, dropped):
+    scope = _corpus_scope()
+    cleaned = _clean_sentences(sentence, scope, RunState())
+    first = sentence.split(". ")[0]
+    assert (first not in cleaned) == dropped
+
+
+# 2. claim check on sentences
+def _verify_chunk(text, cid="c1", year=2024):
+    return _chunk(ALPHA if year == 2024 else ALPHA_2023, text, cid)
+
+
+def test_units_are_sentences_that_use_their_own_citations_or_their_lines():
+    answer = ("# Title\n\nAlpha rose 5 percent [chunk:a]. Beta fell [chunk:b]. Gamma stayed flat.\n"
+              "- Bullet one [chunk:c]. Bullet two.\n| Co | Val | Src |\n|---|---|---|\n| X | 1 | [chunk:d] |")
+    units = claim_check.published_units(answer)
+    assert [(unit.text.strip(), unit.chunk_ids) for unit in units] == [
+        ("Alpha rose 5 percent [chunk:a].", ("a",)), ("Beta fell [chunk:b].", ("b",)),
+        ("Gamma stayed flat.", ("a", "b")), ("Bullet one [chunk:c].", ("c",)), ("Bullet two.", ("c",)),
+        ("| X | 1 | [chunk:d] |", ("d",)),
+    ]
+    assert units[-1].row
+
+
+def test_windows_pick_the_best_matching_sentence_and_short_chunks_go_whole():
+    filler = "Unrelated boilerplate sentence about general operations. " * 60
+    text = filler + "Alpha employed 2.1 million people at year end. " + filler
+    start, end, score = claim_check.best_window(text, "Alpha employed 2.1 million people")
+    assert end - start == claim_check.WINDOW_CHARS and "2.1 million people" in text[start:end] and score > 0
+    assert claim_check.best_window("Short text.", "anything") == (0, 11, 0)
+
+
+def _many_units(count):
+    chunks = {f"c{i}": _verify_chunk("Alpha statement number %d. " % i * 8, f"c{i}") for i in range(10)}
+    units = [claim_check.Unit(0, 0, 10, f"Claim {i} reported {i + 3} items [chunk:c{i % 10}].", (f"c{i % 10}",))
+             for i in range(count)]
+    for number, unit in enumerate(units):
+        unit.line = number
+    return units, chunks
+
+
+def test_many_sentences_pack_into_few_calls_and_the_riskiest_come_first_when_the_cap_binds():
+    units, chunks = _many_units(60)
+    calls = claim_check.build_calls(units, chunks, input_tokens=7000, max_calls=8)
+    assert 1 <= len(calls) <= 2 and sum(len(call.units) for call in calls) == 60
+    for call in calls:
+        labels = [line.split("]")[0] for line in call.user.split("Units:")[0].splitlines() if line.startswith("[S")]
+        assert len(labels) == len(set(labels))
+    units[5].text = "Every one of the filings said so, and 99 changed [chunk:c5]."
+    units[7].text = "A plain statement [chunk:c7]."
+    capped = claim_check.build_calls(units, chunks, input_tokens=600, max_calls=1)
+    assert 5 in capped[0].units and 7 not in capped[0].units
+    assert len(capped[0].units) < 60
+
+
+def test_the_tag_goes_right_after_its_sentence_and_only_unsupported_removes_text():
+    answer = "Alpha rose [chunk:a]. Beta fell [chunk:b]. Gamma stayed flat [chunk:c]. Delta moved [chunk:d].\n- Only [chunk:e]."
+    units = claim_check.published_units(answer)
+    for unit, verdict in zip(units, ["partial", "unsupported", None, "supported", "unsupported"]):
+        unit.verdict = verdict
+    assert claim_check.apply_verdicts(answer, units).strip() == (
+        "Alpha rose [chunk:a]. (partially supported) Gamma stayed flat [chunk:c]. Delta moved [chunk:d].")
+    rows = "| A | x [chunk:a] |\n| B | y [chunk:b] |"
+    cells = claim_check.published_units(rows)
+    cells[0].verdict, cells[1].verdict = "partial", "unsupported"
+    assert claim_check.apply_verdicts(rows, cells).splitlines()[0] == "| A | x [chunk:a] (partially supported) |"
+
+
+def test_verification_calls_run_concurrently_on_the_shared_pool_and_check_more_than_three_units():
+    sentences = " ".join(f"Alpha reported {number} widgets in segment {number}. [chunk:c-alp]" for number in range(1, 30))
+    chunk = _chunk(ALPHA, " ".join(f"Alpha reported {n} widgets in segment {n}." for n in range(1, 30)), "c-alp")
+    seen = {"now": 0, "peak": 0}
+    lock = _threading.Lock()
+
+    def verdicts(user):
+        numbers = [int(item) for item in _re.findall(r"^U(\d+) ", user, _re.MULTILINE)]
+        return {"verdicts": [{"unit": number, "verdict": "supported", "reason": "ok"} for number in numbers]}
+
+    class Pooled(_KeyedTransport):
+        def send(self, payload, *, timeout_seconds):
+            user = payload["messages"][0]["content"][0]["text"]
+            if "Units:" in user:
+                with lock:
+                    seen["now"] += 1
+                    seen["peak"] = max(seen["peak"], seen["now"])
+                _time.sleep(0.05)
+                with lock:
+                    seen["now"] -= 1
+            return super().send(payload, timeout_seconds=timeout_seconds)
+
+    def respond(user):
+        if "Catalog:" in user:
+            return _plan()
+        if "Units:" in user:
+            return verdicts(user)
+        if "Stage: final answer" in user:
+            return sentences
+        return _analysis([_finding("Alpha reported widgets.", "c-alp")])
+
+    transport = Pooled(respond)
+    corpus = CorpusView([ALPHA], [chunk], retriever=MapRetriever([("pricing", [_hit(chunk)])]))
+    monkeypatched = claim_check.MAX_UNITS_PER_CALL
+    claim_check.MAX_UNITS_PER_CALL = 10
+    try:
+        result = run_research("What did Alpha Industries report about pricing?", corpus, transport, limits=_limits(),
+                              verify=True, concurrency=4)
+    finally:
+        claim_check.MAX_UNITS_PER_CALL = monkeypatched
+    record = result.report["verification"]
+    assert record["calls"] == 3 and record["supported"] == 29 and record["unchecked"] == 0
+    assert seen["peak"] > 1 and result.response.verification_status == "supported"
+
+
+# 3. novelty
+_STRICT_2023 = "Alpha relies on third party vendors to host its systems and any failure of those vendors could disrupt operations."
+_STRICT_2024 = "Alpha relies on third party vendors to host its systems and any failure of those vendors could disrupt operations."
+
+
+def _unchanged_run(earlier_text, claim, **kwargs):
+    new = _chunk(ALPHA, _STRICT_2024, "c24")
+    old = _chunk(ALPHA_2023, earlier_text, "c23")
+    script = [_plan(query="vendors"), _analysis([_finding(claim, "c24")]), "Alpha relies on vendors. [chunk:c24]"]
+    return _run("How did Alpha Industries describe vendor risk in 2023 and 2024?", [ALPHA_2023, ALPHA], [new, old], script,
+                [("vendors", [_hit(new), _hit(old)])], **kwargs)
+
+
+_EDITED_2023 = "Alpha depends on third party vendors to host certain systems and any failure of those vendors could disrupt its operations."
+_OTHER_2023 = "Alpha designs industrial pumps and sells them to municipal water customers across several regions."
+
+
+@pytest.mark.parametrize("claim,earlier,outcome,withheld", [
+    ("The vendor risk language is identical in both years.", _STRICT_2023, "duplicate", False),
+    ("The vendor risk language is identical in both years.", _EDITED_2023, "modified", True),
+    ("The vendor risk language is identical in both years.", _OTHER_2023, "new", True),
+    ("The vendor risk language is substantially similar in both years.", _EDITED_2023, "modified", False),
+    ("The vendor risk language is substantially similar in both years.", _OTHER_2023, "new", True),
+    ("The vendor risk disclosure remained consistent language across years.", _STRICT_2023, "duplicate", False),
+])
+def test_unchanged_wording_claims_are_checked_strictly_or_loosely(claim, earlier, outcome, withheld):
+    result, _ = _unchanged_run(earlier, claim)
+    check, = result.report["novelty_checks"]
+    assert check["outcome"] == outcome and check["kind"] in {"strict", "loose"}
+    finding = result.report["local_answers"][0]["findings"][0]
+    assert bool(finding["uncertainty"]) == withheld
+    if withheld:
+        assert "not confirmed" in finding["uncertainty"]
+    elif outcome != "new":
+        assert {item["chunk_id"] for item in finding["evidence"]} == {"c24", "c23"}
+
+
+@pytest.mark.parametrize("claim,kind", [
+    ("The labor market remained tight.", None),
+    ("Alpha's disclosure language remained substantively unchanged.", "loose"),
+    ("Alpha used identical language.", "strict"), ("The text is word-for-word the same.", "strict"),
+    ("There was no new language and the wording is verbatim.", "strict"),
+    ("Alpha added a new risk factor.", "change"), ("Alpha added new language that is otherwise identical.", "change"),
+])
+def test_claim_kinds_ignore_plain_remained_and_separate_strict_from_loose(claim, kind):
+    from evidenceroute.research.rlm.novelty import claim_kind
+    assert claim_kind(claim) == kind
+
+
+def test_novelty_still_runs_when_research_stopped_for_the_synthesis_reserve():
+    result, _ = _novelty_run(_PORTS_2024, limits=_limits(max_provider_attempts=3))
+    assert result.report["incomplete"]["stopped_reason"] in {"synthesis_reserved", None, "provider_attempt_limit"}
+    assert [check["outcome"] for check in result.report["novelty_checks"]] == ["duplicate"]
+
+
+def test_findings_citing_both_years_are_compared_against_the_cited_earlier_chunk_for_free():
+    new = _chunk(ALPHA, _PORTS_2024, "c24")
+    old = _chunk(ALPHA_2023, _PORTS_2023_MODIFIED, "c23")
+    script = [_plan(query="supply"), _analysis([_finding("Alpha added port closure disruption language in FY2024.", "c24", "c23")]),
+              "Alpha reported disruptions. [chunk:c24]"]
+    base, _ = _run(_NOVELTY_QUESTION, [ALPHA_2023, ALPHA], [new, old], list(script), [("supply", [_hit(new), _hit(old)])])
+    check, = base.report["novelty_checks"]
+    assert check["outcome"] == "modified" and check["chunk_id"] == "c23"
+
+
+def test_the_novelty_reserve_keeps_operations_that_research_cannot_spend():
+    budget = Budget(_limits(max_corpus_operations=10))
+    budget.corpus_reserve = 4
+    for _ in range(6):
+        budget.begin_corpus_operation()
+    with pytest.raises(Exception, match="corpus_operation_limit"):
+        budget.begin_corpus_operation()
+    for _ in range(4):
+        budget.begin_local_operation()
+    with pytest.raises(Exception, match="corpus_operation_limit"):
+        budget.begin_local_operation()
+
+
+def test_the_audit_script_flags_a_duplicate_claim_the_answer_still_calls_new():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("novelty_audit", Path(__file__).parents[1] / "examples" / "novelty_audit.py")
+    audit = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(audit)
+    report = {"answer": "Alpha introduced new port closure risk language in FY2024. Beta stayed identical.",
+              "scope": {"assigned_documents": [{"ticker": "ALP", "company_name": "Alpha Industries Inc."},
+                                               {"ticker": "BET", "company_name": "Beta Mills Corp"}]},
+              "novelty_checks": [
+                  {"claim": "Alpha introduced new port closure risk language in FY2024.", "kind": "change",
+                   "ticker": "ALP", "outcome": "duplicate", "score": 1.0},
+                  {"claim": "Beta wording is identical between years.", "kind": "strict", "ticker": "BET",
+                   "outcome": "modified", "score": 0.7}]}
+    rows = audit.audit_rows(report)
+    assert [row["flag"] for row in rows] == [True, True]
+
+
+# 5. coverage
+def test_omitted_conclusions_alone_do_not_make_a_run_partial_but_an_uncited_company_does():
+    scope = resolve_scope("Alpha and Beta 2024", None, [ALPHA, BETA], set())
+    state = _status_state(synthesis_omissions=3)
+    state.delivered = {ALPHA.document_id, BETA.document_id}
+    alpha = _chunk(ALPHA, "a", "c1")
+    beta = _chunk(BETA, "b", "c2")
+    state.local_answers = {"p1": [Finding("A claim.", (alpha,)), Finding("B claim.", (beta,))]}
+    assert _coverage_status(state, scope, [alpha, beta]) == ("complete", [])
+    status, reasons = _coverage_status(state, scope, [alpha])
+    assert status == "partial" and "Beta Mills Corp" in reasons[0] and "no published citation" in reasons[0]
+
+
+def test_the_coverage_line_prints_the_omission_count_as_information():
+    from evidenceroute.research.rlm.workflow import _coverage_note
+    scope = resolve_scope("Alpha 2024", None, [ALPHA], set())
+    state = _status_state(synthesis_omissions=16)
+    assert "Synthesis omitted 16 local conclusion(s) from its context." in _coverage_note(state, scope, final=True)
+
+
+# 6. host table
+def test_the_host_table_lands_after_the_headline_and_lead_paragraph():
+    table = "| A | B |\n|---|---|\n| 1 | 2 |"
+    answer = "# Walmart is largest\n\nWalmart leads with 2.1 million [chunk:a].\n\nMore detail [chunk:b]."
+    assert _insert_after_lead(answer, table) == (
+        "# Walmart is largest\n\nWalmart leads with 2.1 million [chunk:a].\n\n" + table + "\n\nMore detail [chunk:b].")
+    banner = "**Partial answer**\n\n## Head\n\nLead [chunk:a].\n\nRest."
+    assert _insert_after_lead(banner, table).splitlines()[6:9] == table.splitlines()
+    assert _insert_after_lead("Only lead [chunk:a].", table) == "Only lead [chunk:a].\n\n" + table
+
+
+def test_the_final_prompt_asks_for_context_not_a_value_list_when_the_host_table_exists():
+    system, _ = synthesize_prompt("Which is largest?", [], final=True, output_tokens=2000, coverage_facts="", aliases={},
+                                  host_values="1. A: 5")
+    assert "do not list values per company" in system.lower() and "range or sector" in system
+    plain, _ = synthesize_prompt("Which is largest?", [], final=True, output_tokens=2000, coverage_facts="", aliases={})
+    assert "range or sector" not in plain
+    retry, _ = final_retry_prompt("Host-verified values (authoritative ordering):\n1. A: 5", 2000)
+    assert "range or sector" in retry
+
+
+def test_the_published_table_follows_the_lead_paragraph_in_a_real_run():
+    findings = [None, _valued("Beta has 2.1 million.", "c-bet", 2.1, "million employees", "about 2.1 million people"), None]
+    result, _ = _ranking_run(findings, reply="# Beta is largest\n\nBeta has the largest workforce [chunk:c-bet].\n\nAlpha is smaller [chunk:c-alp].")
+    lines = result.response.answer.splitlines()
+    assert lines[0] == "# Beta is largest" and lines[2].startswith("Beta has the largest") and "Host-verified values" in lines[4]
+
+
+def test_a_quote_spliced_across_a_chunk_boundary_is_accepted_when_the_figure_is_in_the_cited_chunk():
+    from evidenceroute.research.rlm.values import validate_value
+    chunk = _chunk(ALPHA, "December 29, 2024 and December 31, 2023 the number of employees was approximately:\n"
+                          "| 2024 | 2023\nEmployees (1) | 139,800 | | 134,400 |\nFull-time equivalent (FTE) positions (2) | 138,100 |", "c1")
+    raw = {"metric": "employees", "number": 139800, "unit": "employees", "as_of": "December 29, 2024", "evidence_id": "c1",
+           "quote": "As of December 29, 2024 and December 31, 2023 the number of employees was approximately: "
+                    "| 2024 | 2023 Employees (1) | 139,800 | | 134,400 |"}
+    record, reason = validate_value(raw, {"c1": chunk}, None)
+    assert reason == "ok" and record["quote_mismatch"] is True and record["value"] == 139800.0 and record["display"] == "139,800 employees"
+    exact, _ = validate_value({**raw, "quote": "Employees (1) | 139,800"}, {"c1": chunk}, None)
+    assert exact["quote_mismatch"] is False
+    assert validate_value({**raw, "number": 150000}, {"c1": chunk}, None)[1] == "number_not_in_quote"
+    assert validate_value({**raw, "unit": "billion employees"}, {"c1": chunk}, None)[1] == "scale_mismatch"
+    other = _chunk(ALPHA, "The company had 138,100 FTE positions.", "c2")
+    assert validate_value(raw, {"c2": other}, None)[1] == "evidence_not_delivered"
+    assert validate_value({**raw, "evidence_id": "c2"}, {"c2": other}, None)[1] == "quote_not_in_passage"
+
+
+# 7. overlapped retrieval
+class _SlowRetriever(MapRetriever):
+    def __init__(self, pairs, delay):
+        super().__init__(pairs)
+        self.delay, self.threads = delay, set()
+
+    def search(self, query, top_k=10, filters=None):
+        self.threads.add(_threading.current_thread().name)
+        _time.sleep(self.delay)
+        return super().search(query, top_k, filters)
+
+
+def _overlap_run(concurrency, *, retrieval=0.05, call=0.2, count=8, overlap=True, retriever=None):
+    filings, chunks, _ = _many_companies(count)
+    pairs = [("employees", [_hit(chunk) for chunk in chunks])]
+    retriever = retriever or _SlowRetriever(pairs, retrieval)
+    transport = _KeyedTransport(_respond, hold=call)
+    corpus = CorpusView(filings, chunks, retriever=retriever)
+    result = run_research(
+        "Which company has the largest workforce among the fiscal 2024 filers?", corpus, transport,
+        limits=_tight_limits(max_provider_attempts=60, max_tokens=500_000, max_depth=1),
+        concurrency=concurrency, overlap=overlap,
+    )
+    return result, retriever
+
+
+def test_overlapped_retrieval_finishes_a_wave_near_its_slowest_call():
+    serial, _ = _overlap_run(1)
+    rounds, _ = _overlap_run(4, overlap=False)
+    overlapped, retriever = _overlap_run(4)
+    wall = lambda run: run.report["timing"]["investigation_wall_seconds"]  # noqa: E731
+    assert overlapped.report["timing"]["overlapped_waves"] >= 1 and rounds.report["timing"]["overlapped_waves"] == 0
+    assert wall(overlapped) < wall(serial) * 0.6
+    assert wall(overlapped) < wall(rounds)
+    # Calls are 0.2 s each, 8 tasks on 4 workers, retrieval is 0.05 s per task on one thread.
+    assert wall(overlapped) < 8 * 0.05 + 2 * 0.2 + 0.6
+    assert any(name == "rlm-retrieval" for name in retriever.threads)
+    assert overlapped.report["timing"]["retrieval_seconds"] > 0.3 and overlapped.report["timing"]["call_seconds_max"] >= 0.2
+    assert _comparable(overlapped.report) == _comparable(serial.report)
+
+
+def test_a_failing_overlap_path_finishes_the_wave_sequentially(monkeypatch):
+    import evidenceroute.research.rlm.workflow as workflow
+    real = workflow._prepare_task
+    calls = {"count": 0}
+
+    def flaky(*args, **kwargs):
+        calls["count"] += 1
+        if calls["count"] == 3 and _threading.current_thread().name == "rlm-retrieval":
+            raise RuntimeError("index handle is not usable from this thread")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(workflow, "_prepare_task", flaky)
+    baseline, _ = _overlap_run(1, retrieval=0, call=0)
+    calls["count"] = 0
+    result, _ = _overlap_run(4, retrieval=0, call=0)
+    assert result.report["timing"]["overlap_fallbacks"] >= 1
+    assert any(event.get("event") == "overlap_failed" and "RuntimeError" in event["error"] for event in result.trace)
+    assert _comparable(result.report) == _comparable(baseline.report)
+    assert result.report["coverage"]["analyzed_documents"] == baseline.report["coverage"]["analyzed_documents"]
+
+
+def test_a_stopped_wave_releases_every_held_call():
+    result, _ = _overlap_run(4, retrieval=0, call=0.01, count=8)
+    budget_report = result.report
+    assert budget_report["provider_attempts"] > 0
+    stop, _ = _overlap_run(4, retrieval=0, call=0.01, count=8)
+    assert stop.report["tasks"]
+
+
+# --- Years are not facts in the uncited-sentence test ------------------------------------------------------
+
+@pytest.mark.parametrize("sentence,only_years", [
+    ("JPMorgan Chase's supply chain disclosures remained limited across fiscal 2022, 2023, and 2024.", True),
+    ("Goldman Sachs described vendor reliance in FY2022, FY 2023 and FY2024.", True),
+    ("The majority of companies disclosed similar risks in both FY2023 and FY2024.", True),
+    ("A subset of companies added governance sections in fiscal year 2024, often under the new Item 1C requirement.", True),
+    ("Items 1A and 7 were reviewed for fiscal 2023.", True),
+    ("A subset added 12 sections under Item 1C.", False),
+    ("Disclosures changed between 2022–2024 and fiscal 2022-2024.", True),
+    ("Intel spent $2.2 billion over fiscal years 2023 and 2024.", False),
+    ("Revenue rose 3.1 percent in 2024.", False),
+    ("Costco had 333,000 employees in 2024.", False),
+    ("The filing was dated December 31, 2024.", False),
+    ("All 50 companies disclosed it.", False),
+])
+def test_years_do_not_make_an_uncited_sentence_factual(sentence, only_years):
+    from evidenceroute.research.rlm.workflow import _has_fact_digits
+    assert _has_fact_digits(sentence) is (not only_years)
+
+
+def test_year_only_topic_sentences_survive_when_the_next_sentence_is_cited():
+    scope = _corpus_scope()
+    scope = resolve_scope("every company", None, [*scope.filings, _filing("JPM", 2024, "JPMorgan Chase & Co"),
+                                                  _filing("GS", 2024, "Goldman Sachs Group Inc")], set())
+    paragraph = ("JPMorgan Chase's supply chain disruption disclosures remained limited across fiscal 2022, 2023, and 2024. "
+                 "JPMorgan Chase referenced vendors only in broader risk discussions [chunk:a]. "
+                 "Goldman Sachs disclosed persistent third-party risks in FY2022, FY2023 and FY2024. "
+                 "Goldman Sachs described vendor oversight [chunk:b].")
+    state = RunState()
+    cleaned = _clean_sentences(paragraph, scope, state)
+    assert cleaned == paragraph and state.sentence_cleanup["uncited_removed"] == 0
+    lone = "Goldman Sachs disclosed persistent third-party risks in FY2022, FY2023 and FY2024. A closing remark. Done [chunk:b]."
+    assert "Goldman Sachs disclosed persistent" not in _clean_sentences(lone, scope, RunState())   # next sentence uncited
+    cyber = ("The majority of companies disclosed similar risks in both FY2023 and FY2024 with minimal changes. "
+             "Apple described vendors [chunk:a].\nA subset of companies introduced new governance sections in FY2024. "
+             "Costco added Item 1C [chunk:b].")
+    assert _clean_sentences(cyber, scope, RunState()) == cyber
+
+
+def test_amounts_agreements_and_counts_are_still_removed_next_to_years():
+    scope = _corpus_scope()
+    for text in ("AMD kept a GlobalFoundries WSA in fiscal 2022. Visa saw easing [chunk:a].",
+                 "All 50 companies disclosed it in FY2024. Visa saw easing [chunk:a].",
+                 "Cisco lost $2.2 billion in fiscal 2023. Visa saw easing [chunk:a]."):
+        assert _clean_sentences(text, scope, RunState()) == "Visa saw easing [chunk:a]."

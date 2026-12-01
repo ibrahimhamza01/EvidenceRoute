@@ -4,11 +4,20 @@ from __future__ import annotations
 
 import json
 import re
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from time import perf_counter
 from typing import Any, Protocol
 
 from evidenceroute.research.rlm.limits import Budget, BudgetExceeded
+
+
+BACKOFF_SECONDS = (2.0, 6.0)
+
+
+def _default_sleep(seconds: float) -> None:
+    time.sleep(seconds)
 
 
 class ProviderTransportError(RuntimeError):
@@ -152,9 +161,10 @@ class TextCompletion:
 class JsonClient:
     """Share budget, retry and trace handling between JSON and text stages."""
 
-    def __init__(self, transport: Transport, model_name: str):
+    def __init__(self, transport: Transport, model_name: str, sleep: Callable[[float], None] | None = None):
         self.transport = transport
         self.model_name = model_name
+        self.sleep = sleep
 
     def complete_json(self, **kwargs) -> dict | None:
         return self._complete(as_json=True, **kwargs)
@@ -176,27 +186,37 @@ class JsonClient:
         timeout_cap: float | None = None,
         retries: int | None = None,
         retry_prompt: tuple[str, str] | None = None,
+        hold=None,
     ) -> dict | TextCompletion | None:
         retries_left = budget.limits.max_retries if retries is None else min(retries, budget.limits.max_retries)
         current_user = user
         partial: TextCompletion | None = None
+        transport_retries = 0
         while True:
             estimated_input = estimate_input_tokens(system, current_user)
             try:
-                timeout = budget.begin_provider_attempt(estimated_input, max_output_tokens, timeout_cap=timeout_cap)
+                timeout = budget.begin_provider_attempt(
+                    estimated_input, max_output_tokens, timeout_cap=timeout_cap, hold=hold,
+                )
+                hold = None
             except BudgetExceeded as exc:
+                hold = None  # begin_provider_attempt released it
                 if partial is not None:
                     budget.errors.append(exc.code)
                     return partial
                 raise
             started = perf_counter()
+            clock_started = budget.clock()
             request = _trace_request(self.model_name, system, current_user, max_output_tokens)
             try:
                 response = self.transport.send(
                     _payload(self.model_name, system, current_user, max_output_tokens),
                     timeout_seconds=timeout,
                 )
-            except ProviderTransportError as exc:
+            except BaseException as exc:
+                if not isinstance(exc, ProviderTransportError):
+                    budget.end_attempt(estimated_input, max_output_tokens)
+                    raise
                 budget.add_unknown_usage(estimated_input, max_output_tokens)
                 trace.append({
                     "event": "provider",
@@ -213,6 +233,12 @@ class JsonClient:
                 })
                 if exc.retryable and retries_left > 0:
                     retries_left -= 1
+                    # Back off before asking a throttled or timed-out service again, within the deadline.
+                    delay = BACKOFF_SECONDS[min(transport_retries, len(BACKOFF_SECONDS) - 1)]
+                    transport_retries += 1
+                    delay = min(delay, max(0.0, budget.deadline - budget.clock() - 1.0))
+                    if delay > 0:
+                        (self.sleep or _default_sleep)(delay)
                     if retry_prompt is not None:
                         system, current_user = retry_prompt
                     elif as_json and exc.code == "aws_timeout":
@@ -228,6 +254,7 @@ class JsonClient:
                 budget.add_unknown_usage(estimated_input, max_output_tokens)
             else:
                 overrun = budget.add_usage(*usage, estimated_input=estimated_input, reserved_output=max_output_tokens)
+                budget.record_call(usage[1], budget.clock() - clock_started)
             if as_json:
                 try:
                     parsed = parse_json_object(text) if stop == "end_turn" else None
