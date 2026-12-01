@@ -220,6 +220,7 @@ __marimo__/
 /data/indexes/
 /data/benchmarks/
 /data/models/
+.rlm-runs/
 
 .DS_Store
 .Rhistory
