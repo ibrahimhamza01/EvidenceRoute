@@ -341,6 +341,20 @@ From the first version to the final one, **run time fell by 68%** (855 s to 271 
 
 **A ranking question.** q058 ("largest workforce among fiscal 2024 filers"). The first run answered Amazon ($0.57, 106 s) because the budget refused the Walmart and Exxon tasks. The final version answers Walmart, about 2.1 million, correctly in every one of three runs, with a host-checked ranking table ($0.59, 82 s; claim check 34 supported, 0 unchecked).
 
+### Cost compared with reading the full filings
+
+The simplest alternative to RLM is to give the model every filing in scope. The corpus has 38,940,707 characters in 24,766 chunks, about 9.7 million tokens at 4 characters per token. The FY2022 and FY2024 filings alone are 25,973,478 characters, about 6.5 million tokens. That is far more than one 200,000-token context, so reading the full filings would take at least 32 to 49 separate calls, and their answers would still have to be combined.
+
+| Question | Full filings, input only | RLM, whole run | Saving |
+| --- | --- | --- | --- |
+| Supply chain, 75 filings (`corpus-q1-r5`) | 9.7M tokens, $32.13 | 307,737 tokens, $1.65 | 96.8% fewer tokens, 94.9% cheaper |
+| AI-risk novelty, 75 filings (`ai-novelty-r3`) | 9.7M tokens, $32.13 | 215,329 tokens, $1.03 | 97.8% fewer tokens, 96.8% cheaper |
+| Capital allocation, 50 filings (`val-q10-capital-big`) | 6.5M tokens, $21.43 | 450,125 tokens, $2.14 | 93.1% fewer tokens, 90.0% cheaper |
+
+The full-filing figures count input only, at $3.30 per million tokens. They leave out output tokens and the calls needed to combine the partial answers, so they understate that approach. The RLM figures include every call: planning, investigation, follow-ups, aggregation, synthesis and the claim check. The token counts for the full filings are estimates (characters ÷ 4). The RLM counts are the usage Bedrock reported.
+
+The saving comes from sampling. RLM reads about 2–3% of the eligible chunks (432 of 16,517 in the capital-allocation run), so it can miss facts a full read would find. See [Limitations](#limitations).
+
 ### Validation round on the final code
 
 The code was frozen, then tested on benchmark and new questions:
