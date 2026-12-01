@@ -38,7 +38,7 @@ from evidenceroute.research.rlm.prompts import ANALYSIS_SYSTEM, final_retry_prom
 from evidenceroute.research.rlm.provider import JsonClient, TextCompletion, Transport, estimate_input_tokens
 from evidenceroute.research.rlm.report import write_json, write_jsonl
 from evidenceroute.research.rlm.scope import ResolvedScope, _named_tickers, resolve_scope
-from evidenceroute.research.rlm.sentences import sentence_spans
+from evidenceroute.research.rlm.sentences import sentence_spans, split_sentences
 from evidenceroute.retrieval.hybrid import reciprocal_rank_fusion
 from evidenceroute.schemas import Chunk, Filing, ResearchResponse
 
@@ -589,6 +589,17 @@ def _novelty_pass(corpus: CorpusView, budget: Budget, state: RunState, scope: Re
             score, chunk_id = cache[key]
             result = novelty.outcome(score)
             earlier_chunk = corpus.get_chunk(chunk_id) if chunk_id and result != "new" else None
+            if kind == "change" and result == "duplicate":
+                # A few added words in a long passage still score as a duplicate. The claim stands when the later
+                # text has words or a quoted phrase that the earlier text lacks.
+                added = sorted(novelty.added_words(sentence, earlier_chunk.text if earlier_chunk else ""))
+                earlier_texts = [chunk.text for chunk in corpus.document_chunks(earlier.document_id)]
+                quoted = [phrase for phrase in novelty.quoted_phrases(finding.claim)
+                          if any(novelty.phrase_in(phrase, text) for text in latest)
+                          and not any(novelty.phrase_in(phrase, text) for text in earlier_texts)]
+                if quoted or added:
+                    result = "modified"
+                    record["added"] = (quoted or added)[:8]
             record.update(outcome=result, score=round(score, 3), chunk_id=earlier_chunk.chunk_id if earlier_chunk else None)
             state.novelty_checks.append(record)
             label = f"FY{earlier.fiscal_year} [chunk:{earlier_chunk.chunk_id}]" if earlier_chunk else f"FY{earlier.fiscal_year}"
@@ -1567,6 +1578,7 @@ def _publish(question: str, state: RunState, scope: ResolvedScope,
     answer = _without_empty_markdown(_drop_rejected_results(answer, state).splitlines())
     answer = _without_empty_markdown(_clean_sentences(answer, scope, state).splitlines())
     answer = _check_totals(answer, scope, state)
+    answer = _check_group_counts(answer, allowed, scope, state)
     valid = [allowed[ident] for ident in extract_citation_ids(answer)]
     if budget.token_overrun:
         state.unresolved.append("Provider-reported usage exceeded the global token limit.")
@@ -1668,7 +1680,7 @@ def _clean_sentences(answer: str, scope: ResolvedScope, state: RunState) -> str:
                         reason = "uncited_removed"
             if reason is None and len(words) >= _MIN_DUPLICATE_TOKENS and any(
                     len(words & earlier) / min(len(words), len(earlier)) >= _DUPLICATE_SENTENCE
-                    and len(words & earlier) / len(words | earlier) >= 0.5 for earlier in kept_sets):
+                    and len(words & earlier) / len(words | earlier) >= 0.5 for earlier in kept_sets if earlier):
                 reason = "duplicate_removed"
             if reason:
                 cleanup[reason] += 1
@@ -1742,6 +1754,50 @@ def _check_totals(answer: str, scope: ResolvedScope, state: RunState) -> str:
     return "\n".join(
         _TOTAL_PHRASE.sub(fix, line) if not line.lstrip().startswith("|") else line for line in answer.splitlines()
     )
+
+
+_GROUP_COUNT = re.compile(
+    r"(?<![\w,-])(?P<number>\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|"
+    r"fifteen|sixteen|seventeen|eighteen|nineteen|twenty|twenty[- ]one|twenty[- ]two|twenty[- ]three|twenty[- ]four)"
+    r"\s+(?P<noun>companies|issuers|filers|firms)\b(?!\s+(?:of|out of|in the corpus)\b)",
+    re.IGNORECASE,
+)
+_COUNT_WORDS = ("zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen "
+                "sixteen seventeen eighteen nineteen twenty").split()
+
+
+def _check_group_counts(answer: str, allowed: dict, scope: ResolvedScope, state: RunState) -> str:
+    """Make "Four companies did X" agree with the companies the paragraph actually cites.
+
+    Applies to a count in the first two sentences of a paragraph, the usual shape of a category paragraph. The
+    companies are counted from the paragraph's citations, so name spellings do not matter. A count equal to
+    the whole scope is left to the total check.
+    """
+
+    total = len({filing.ticker for filing in scope.filings})
+    lines = []
+    for line in answer.splitlines():
+        prose = line.lstrip()
+        if not prose or prose.startswith(("|", "#")):
+            lines.append(line)
+            continue
+        tickers = {allowed[ident].ticker for ident in extract_citation_ids(line) if ident in allowed}
+        head = " ".join(split_sentences(CITATION_PATTERN.sub("", line))[:2])
+        match = _GROUP_COUNT.search(head)
+        number = _spoken_number(match["number"]) if match else None
+        cited = len(tickers)
+        if match and number and cited >= 2 and number != cited and number != total and cited <= len(_COUNT_WORDS) - 1:
+            word = match["number"]
+            after_number = str(cited) if word.isdigit() else _COUNT_WORDS[cited]
+            if word[:1].isupper():
+                after_number = after_number.capitalize()
+            pattern = re.compile(rf"(?<![\w,-]){re.escape(word)}(\s+{re.escape(match['noun'])}\b)")
+            line, replaced = pattern.subn(lambda found: after_number + found[1], line, count=1)
+            if replaced:
+                state.count_fixes.append({"before": f"{word} {match['noun']}", "after": f"{after_number} {match['noun']}",
+                                          "kind": "group_corrected", "expected": cited})
+        lines.append(line)
+    return "\n".join(lines)
 
 
 def _insert_after_lead(answer: str, table: str) -> str:

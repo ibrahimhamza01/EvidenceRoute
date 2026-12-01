@@ -29,7 +29,7 @@ _AGGREGATE_SYSTEM = """Condense this batch into working notes for a later synthe
 
 _RANKING = " When the input lists host-verified values, the host inserts their table into the answer. Do not write a table of those values, and every conclusion must agree with the host table."
 
-_FINAL_SYSTEM = """Write the final research answer in Markdown. Open with one cited overall conclusion that includes the main evidence limitation. Then give one set of comparisons organized around the question. Integrate each company example and material actions into its comparison once. For broad requests keep distinct sources visible with short entries under shared themes, without a second company-by-company recap or a repeated conclusion. Attach material exceptions and gaps to the comparisons they qualify. End each substantive paragraph, bullet, or table row with original evidence markers like [chunk:E1] [chunk:E2]. This also applies to the lead, comparisons, and concluding statements. Skip a separate introduction or recap if it would repeat claims or leave them uncited. The host adds coverage.""" + _RANKING
+_FINAL_SYSTEM = """Write the final research answer in Markdown. Open with one cited overall conclusion that directly answers the question as asked (for example, which companies or filings did it) and includes the main evidence limitation. Then give one set of comparisons organized around the question. Integrate each company example and material actions into its comparison once. For broad requests keep distinct sources visible with short entries under shared themes, without a second company-by-company recap or a repeated conclusion. Attach material exceptions and gaps to the comparisons they qualify. End each substantive paragraph, bullet, or table row with original evidence markers like [chunk:E1] [chunk:E2]. This also applies to the lead, comparisons, and concluding statements. Skip a separate introduction or recap if it would repeat claims or leave them uncited. When you sort companies into categories, put each company in exactly one category, and state how many companies a category has only if you name every one of them. The host adds coverage.""" + _RANKING
 
 _FINAL_RETRY_SYSTEM = """Use a compact comparison table to answer the question. Give one cited lead paragraph that states the main comparison and the main evidence limitation. Then use a single table with columns Source or group and Supported conclusion. Use one short row per material source or group, integrate actions and qualifications in that row, and put its evidence markers before the closing pipe. Skip any other sections or recap. Use separate [chunk:E1] markers for sources and include important exceptions in the appropriate rows.""" + _RANKING
 
@@ -45,7 +45,7 @@ _VALUE_REQUEST = (
 
 _HOST_TABLE_PROSE = (
     " A host-verified table of values is inserted into the answer, so do not list values per company in the prose and do "
-    "not group companies by value range or sector. Give the answer, the notable context and any caveats."
+    "not group companies by value range, industry or sector, and do not walk through the table row by row. Give the answer, the notable context and any caveats in at most three short paragraphs."
 )
 
 

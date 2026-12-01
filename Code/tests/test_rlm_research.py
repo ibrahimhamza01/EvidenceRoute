@@ -2947,11 +2947,11 @@ def test_the_host_table_lands_after_the_headline_and_lead_paragraph():
 def test_the_final_prompt_asks_for_context_not_a_value_list_when_the_host_table_exists():
     system, _ = synthesize_prompt("Which is largest?", [], final=True, output_tokens=2000, coverage_facts="", aliases={},
                                   host_values="1. A: 5")
-    assert "do not list values per company" in system.lower() and "range or sector" in system
+    assert "do not list values per company" in system.lower() and "range, industry or sector" in system
     plain, _ = synthesize_prompt("Which is largest?", [], final=True, output_tokens=2000, coverage_facts="", aliases={})
     assert "range or sector" not in plain
     retry, _ = final_retry_prompt("Host-verified values (authoritative ordering):\n1. A: 5", 2000)
-    assert "range or sector" in retry
+    assert "range, industry or sector" in retry
 
 
 def test_the_published_table_follows_the_lead_paragraph_in_a_real_run():
@@ -3095,3 +3095,102 @@ def test_amounts_agreements_and_counts_are_still_removed_next_to_years():
                  "All 50 companies disclosed it in FY2024. Visa saw easing [chunk:a].",
                  "Cisco lost $2.2 billion in fiscal 2023. Visa saw easing [chunk:a]."):
         assert _clean_sentences(text, scope, RunState()) == "Visa saw easing [chunk:a]."
+
+
+# --- Step 3: small insertions, negated claims, group counts ---------------------------------------------------
+
+_THREATS_2023 = ("Alpha faces cyber threats from third party vendors including ransomware, malware, denial of service "
+                 "attacks, social engineering and other attacks that could disrupt its operations and harm its business.")
+_THREATS_2024 = ("Alpha faces cyber threats from third party vendors including ransomware, malware, denial of service "
+                 "attacks, social engineering, spear phishing attacks and other attacks that could disrupt its operations "
+                 "and harm its business.")
+
+
+def _change_run(claim, later_text, earlier_text):
+    new = _chunk(ALPHA, later_text, "c24")
+    old = _chunk(ALPHA_2023, earlier_text, "c23")
+    script = [_plan(query="vendors"), _analysis([_finding(claim, "c24")]), "Alpha describes vendor threats. [chunk:c24]"]
+    return _run("How did Alpha Industries describe vendor risk in 2023 and 2024?", [ALPHA_2023, ALPHA], [new, old], script,
+                [("vendors", [_hit(new), _hit(old)])])
+
+
+@pytest.mark.parametrize("claim", [
+    "Alpha added 'spear phishing attacks' to its list of vendor cyber threats in FY2024.",
+    "Alpha expanded its vendor cyber threat list in FY2024 to include spear phishing.",
+])
+def test_a_small_addition_to_a_long_passage_is_modified_not_duplicate(claim):
+    from evidenceroute.research.rlm.novelty import jaccard
+    assert jaccard(_THREATS_2024, _THREATS_2023) >= 0.9  # whole-passage similarity alone would say duplicate
+    result, _ = _change_run(claim, _THREATS_2024, _THREATS_2023)
+    check, = result.report["novelty_checks"]
+    assert check["kind"] == "change" and check["outcome"] == "modified" and check["added"]
+    finding = result.report["local_answers"][0]["findings"][0]
+    assert not finding["uncertainty"]
+
+
+def test_a_change_claim_about_repeated_text_is_still_withheld():
+    result, _ = _change_run("Alpha added new vendor cyber threat language in FY2024.", _THREATS_2023, _THREATS_2023)
+    check, = result.report["novelty_checks"]
+    assert check["outcome"] == "duplicate"
+    assert result.report["local_answers"][0]["findings"][0]["uncertainty"]
+
+
+def test_a_claim_that_nothing_new_was_added_is_confirmed_by_repeated_text():
+    claim = "Alpha did not introduce new vendor risk factors in FY2024 that were absent in FY2023."
+    result, _ = _change_run(claim, _THREATS_2023, _THREATS_2023)
+    check, = result.report["novelty_checks"]
+    assert check["kind"] == "loose" and check["outcome"] == "duplicate"
+    assert not result.report["local_answers"][0]["findings"][0]["uncertainty"]
+
+
+@pytest.mark.parametrize("claim,kind", [
+    ("Caterpillar Inc. did not introduce new AI-related risk factors in FY2024 that were absent in FY2023.", "loose"),
+    ("No new risk factors were added in FY2024.", "loose"),
+    ("The company's disclosure of mitigation strategies remained limited across all three fiscal years.", None),
+    ("Pfizer's mitigation strategies remained consistent across all three fiscal years.", None),
+    ("Alpha's risk factor language remained largely unchanged.", "loose"),
+    ("Alpha introduced new language not present in FY2023 and made no material changes elsewhere.", "change"),
+])
+def test_negated_and_substantive_claims_are_classified(claim, kind):
+    from evidenceroute.research.rlm.novelty import claim_kind
+    assert claim_kind(claim) == kind
+
+
+def test_quoted_phrases_and_added_words():
+    from evidenceroute.research.rlm.novelty import added_words, phrase_in, quoted_phrases
+    assert quoted_phrases("Visa added 'AI technologies by bad actors' and \"deepfakes\"; Meta's filing") == [
+        "AI technologies by bad actors", "deepfakes"]
+    assert phrase_in("spear phishing attacks", _THREATS_2024) and not phrase_in("spear phishing attacks", _THREATS_2023)
+    assert {"spear", "phishing"} <= added_words(_THREATS_2024, _THREATS_2023)
+    assert added_words(_THREATS_2023.replace("operations", "operations in 2024"),
+                       _THREATS_2023.replace("operations", "operations in 2023")) == set()
+
+
+def test_group_counts_follow_the_companies_the_paragraph_cites():
+    from types import SimpleNamespace
+    from evidenceroute.research.rlm.workflow import RunState, _check_group_counts
+    tickers = ["CSCO", "HD", "MSFT", "V", "WMT", "AAPL"]
+    allowed = {f"c{i}": SimpleNamespace(ticker=ticker) for i, ticker in enumerate(tickers)}
+    scope = SimpleNamespace(filings=[SimpleNamespace(ticker=ticker) for ticker in [*tickers, *"ABCDEFGHIJKLMNOPQRS"]])
+    state = RunState()
+    five = " ".join(f"{t} said X [chunk:c{i}]." for i, t in enumerate(tickers[:5]))
+    answer = "\n\n".join([
+        f"**Confirmed:** Four companies showed disclosure in both years. {five}",
+        f"Five companies changed wording. {five}",
+        "Two of the companies changed wording. AAPL [chunk:c5]. CSCO [chunk:c0].",
+        "| Four companies | row [chunk:c0] [chunk:c1] |",
+    ])
+    fixed = _check_group_counts(answer, allowed, scope, state).split("\n\n")
+    assert fixed[0].startswith("**Confirmed:** Five companies showed")
+    assert fixed[1].startswith("Five companies changed")
+    assert fixed[2].startswith("Two of the companies") and fixed[3].startswith("| Four companies")
+    assert [fix["kind"] for fix in state.count_fixes] == ["group_corrected"]
+
+
+def test_sentence_cleanup_survives_a_citation_only_sentence():
+    from types import SimpleNamespace
+    from evidenceroute.research.rlm.workflow import RunState, _clean_sentences
+    scope = SimpleNamespace(filings=[SimpleNamespace(ticker="AAPL", company_name="Apple Inc.")])
+    answer = ("Apple described vendor cyber risk in both years [chunk:c1]. ; [chunk:c2]. ... "
+              "Microsoft listed separate supplier security reviews and incident notification duties [chunk:c3].")
+    _clean_sentences(answer, scope, RunState())  # used to raise ZeroDivisionError

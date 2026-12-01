@@ -227,3 +227,19 @@ Offline-tested only. The step-2 runs (`bench-q058-r3b`, `corpus-q1-r4`, `cyber-h
 Limits: the sentence splitter and the factual-sentence test are heuristics. A topic sentence with a digit is removed unless it is cited. A window can still miss support elsewhere in a long chunk. The novelty search is lexical, so `new` does not prove novelty, and a claim with no shared words falls back to the longest cited sentence. The count fix covers the listed phrasings only.
 
 Live re-runs to do: `bench-q058-r4`, `corpus-q1-r5`, `cyber-history-r3`, `ai-novelty-r2` (same settings as step 2).
+
+## Step-3 fixes (after the second live validation round)
+
+- **Small additions are no longer called duplicates.** A long risk factor with a few added words scored ≥ 0.9 Jaccard
+  and withheld true "added X" claims (ai-novelty-r2 lost Meta entirely). A change claim scored as duplicate is now
+  kept as *modified* when the later sentence has content words missing from its closest earlier sentence, or when a
+  phrase the claim quotes is in the later text but nowhere in the earlier filing. Added words go in
+  `novelty_checks[].added`.
+- **"Did not introduce new …" claims are unchanged claims.** They were read as change claims (because of words like
+  "absent"), so matching earlier text withheld them. They are now checked as loose unchanged claims.
+- **"remained" counts as a wording claim only with unchanged/same/identical/similar/consistent**, so "disclosure
+  remained limited" is no longer checked as a wording claim.
+- **Category counts follow citations.** "Four companies …" at the start of a paragraph is corrected to the number of
+  distinct companies the paragraph cites (`count_fixes` kind `group_corrected`).
+- The synthesis prompt asks for a direct answer first, one category per company, counts only with every company
+  named, and (with a host table) no sector grouping or row-by-row walk-through.
