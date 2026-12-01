@@ -61,6 +61,20 @@ python Code/examples/demo_standard_rag.py
 
 All demos consume canonical full-v1 chunks. The hashing embedder checks the vector-search integration offline; use the default SentenceTransformer embedder for semantic search. The RAG demo uses a mock LLM. See [retrieval](docs/retrieval.md) for semantic/hybrid examples and [Standard RAG](docs/standard-rag.md) for live Gemini integration and citation behavior.
 
+## RLM research (Claude Sonnet 4.5 on Bedrock)
+
+RLM answers questions that span many filings by researching each company separately and combining the cited results. It makes paid AWS Bedrock calls. It needs the processed corpus, a local dense index, AWS credentials (an EC2 instance role, `aws configure` or `AWS_PROFILE`) and access to Claude Sonnet 4.5 in Bedrock. The script defaults to the `us.anthropic.claude-sonnet-4-5-20250929-v1:0` inference profile in `us-east-1`.
+
+```bash
+python Code/scripts/rlm.py check          # verify setup; no paid calls
+python Code/scripts/rlm.py build-index    # one time; builds data/indexes/full-v1
+python Code/scripts/rlm.py run standard q058 "Which company has the largest workforce among the fiscal 2024 filers?"
+python Code/scripts/rlm.py run corpus supply-chain "Across all companies, how did supply chain risk disclosures change from FY2022 to FY2024?"
+python Code/scripts/rlm.py summary q058 supply-chain
+```
+
+Presets: `standard` for a few companies or one figure across companies (about $0.60), `corpus` for one topic across all 25 companies (about $1.65), and `large` for several metrics across all companies (about $2.15). Results go to `.rlm-runs/RUN_ID/` (`report.json`, `trace.jsonl`, `console.txt`). See the [RLM guide](docs/rlm.md) for environment variables, IAM permissions, the architecture, measured results and limitations.
+
 ## Tests
 
 ```bash
@@ -74,7 +88,7 @@ Real-filing regressions require original HTML; corpus integration tests require 
 - [Ingestion](docs/ingestion.md): acquisition, parsing, financial statements, Item 1C, chunking, audits, hashes and S3 integrity.
 - [Hybrid retrieval — Issue #4](docs/retrieval.md): BM25, embeddings, Qdrant, RRF, filtering, reproducible indexes and tests.
 - [Standard RAG — Issue #5](docs/standard-rag.md): prompts, Gemini, citations, abstention, tests and limitations.
-- [RLM-inspired research — Issue #16](docs/rlm.md): recursive subset analysis, provenance, budgets, offline tests, and the owner-operated live gate.
+- [RLM-inspired research — Issue #16](docs/rlm.md): how to run it, architecture, pipeline stages, budgets, outputs, measured results and limitations.
 - [Question routing — Issues #6 and #18](docs/routing.md): TF-IDF classifiers, annotation inputs, train/eval splits, training, metrics and full-corpus results.
 - [Evaluation — Issues #10 and #18](docs/evaluation.md): full-corpus benchmark, labeling guidelines, annotation requirements, evidence mapping, metrics, validation and limitations.
 
