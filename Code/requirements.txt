@@ -4,6 +4,7 @@ pytest
 numpy
 qdrant-client>=1.16
 sentence-transformers
+captum
 beautifulsoup4
 lxml
 

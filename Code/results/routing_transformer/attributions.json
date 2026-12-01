@@ -1,0 +1,3424 @@
+{
+  "models": "main run, seeds [42, 43, 44]",
+  "n_steps": 50,
+  "analyzed": {
+    "routing_test": 112,
+    "dev": 44
+  },
+  "notes": [
+    "Cue words and the heldout selection were chosen after seeing results; see each cue's source.",
+    "DistilBERT vs LogReg is compared by sign and rank only, not magnitude.",
+    "Heldout: only each seed's own main-run errors, explained with that seed's model."
+  ],
+  "convergence": {
+    "limit": 0.05,
+    "explanations": 1440,
+    "share_over_limit": 0.0674,
+    "median_relative_delta": 0.007
+  },
+  "cross_seed_top5_overlap": {
+    "mean": 0.645,
+    "pairs": 468
+  },
+  "cue_words": [
+    {
+      "word": "and",
+      "source": "#18 error analysis",
+      "questions_containing": 54,
+      "distilbert_simple": {
+        "sign": "-",
+        "rank": 107,
+        "of": 135
+      },
+      "logreg_simple": {
+        "sign": "+",
+        "rank": 51,
+        "of": 216
+      },
+      "distilbert_multi_source": {
+        "sign": "+",
+        "rank": 24,
+        "of": 135
+      },
+      "logreg_multi_source": {
+        "sign": "+",
+        "rank": 53,
+        "of": 216
+      },
+      "distilbert_corpus_wide": {
+        "sign": "-",
+        "rank": 84,
+        "of": 135
+      },
+      "logreg_corpus_wide": {
+        "sign": "-",
+        "rank": 201,
+        "of": 216
+      }
+    },
+    {
+      "word": "companies",
+      "source": "#18 error analysis",
+      "questions_containing": 6,
+      "distilbert_simple": {
+        "sign": "-",
+        "rank": 123,
+        "of": 135
+      },
+      "logreg_simple": {
+        "sign": "-",
+        "rank": 198,
+        "of": 216
+      },
+      "distilbert_multi_source": {
+        "sign": "-",
+        "rank": 124,
+        "of": 135
+      },
+      "logreg_multi_source": {
+        "sign": "-",
+        "rank": 198,
+        "of": 216
+      },
+      "distilbert_corpus_wide": {
+        "sign": "+",
+        "rank": 8,
+        "of": 135
+      },
+      "logreg_corpus_wide": {
+        "sign": "+",
+        "rank": 8,
+        "of": 216
+      }
+    },
+    {
+      "word": "these",
+      "source": "#18 error analysis",
+      "questions_containing": 1,
+      "distilbert_simple": {
+        "sign": "+",
+        "rank": null,
+        "of": 135
+      },
+      "distilbert_multi_source": {
+        "sign": "-",
+        "rank": null,
+        "of": 135
+      },
+      "distilbert_corpus_wide": {
+        "sign": "+",
+        "rank": null,
+        "of": 135
+      }
+    },
+    {
+      "word": "filings",
+      "source": "#18 error analysis",
+      "questions_containing": 10,
+      "distilbert_simple": {
+        "sign": "-",
+        "rank": 118,
+        "of": 135
+      },
+      "logreg_simple": {
+        "sign": "-",
+        "rank": 205,
+        "of": 216
+      },
+      "distilbert_multi_source": {
+        "sign": "-",
+        "rank": 83,
+        "of": 135
+      },
+      "logreg_multi_source": {
+        "sign": "-",
+        "rank": 209,
+        "of": 216
+      },
+      "distilbert_corpus_wide": {
+        "sign": "+",
+        "rank": 22,
+        "of": 135
+      },
+      "logreg_corpus_wide": {
+        "sign": "+",
+        "rank": 3,
+        "of": 216
+      }
+    },
+    {
+      "word": "which",
+      "source": "#23 template design",
+      "questions_containing": 30,
+      "distilbert_simple": {
+        "sign": "-",
+        "rank": 90,
+        "of": 135
+      },
+      "logreg_simple": {
+        "sign": "-",
+        "rank": 211,
+        "of": 216
+      },
+      "distilbert_multi_source": {
+        "sign": "-",
+        "rank": 133,
+        "of": 135
+      },
+      "logreg_multi_source": {
+        "sign": "-",
+        "rank": 214,
+        "of": 216
+      },
+      "distilbert_corpus_wide": {
+        "sign": "+",
+        "rank": 5,
+        "of": 135
+      },
+      "logreg_corpus_wide": {
+        "sign": "+",
+        "rank": 1,
+        "of": 216
+      }
+    },
+    {
+      "word": "who",
+      "source": "#23 template design",
+      "questions_containing": 2,
+      "distilbert_simple": {
+        "sign": "-",
+        "rank": null,
+        "of": 135
+      },
+      "logreg_simple": {
+        "sign": "-",
+        "rank": 209,
+        "of": 216
+      },
+      "distilbert_multi_source": {
+        "sign": "-",
+        "rank": null,
+        "of": 135
+      },
+      "logreg_multi_source": {
+        "sign": "-",
+        "rank": 210,
+        "of": 216
+      },
+      "distilbert_corpus_wide": {
+        "sign": "+",
+        "rank": null,
+        "of": 135
+      },
+      "logreg_corpus_wide": {
+        "sign": "+",
+        "rank": 2,
+        "of": 216
+      }
+    },
+    {
+      "word": "any",
+      "source": "#23 template design",
+      "questions_containing": 16,
+      "distilbert_simple": {
+        "sign": "-",
+        "rank": 120,
+        "of": 135
+      },
+      "logreg_simple": {
+        "sign": "-",
+        "rank": 192,
+        "of": 216
+      },
+      "distilbert_multi_source": {
+        "sign": "-",
+        "rank": 135,
+        "of": 135
+      },
+      "logreg_multi_source": {
+        "sign": "-",
+        "rank": 199,
+        "of": 216
+      },
+      "distilbert_corpus_wide": {
+        "sign": "+",
+        "rank": 2,
+        "of": 135
+      },
+      "logreg_corpus_wide": {
+        "sign": "+",
+        "rank": 10,
+        "of": 216
+      }
+    },
+    {
+      "word": "compare",
+      "source": "#23 template design",
+      "questions_containing": 4,
+      "distilbert_simple": {
+        "sign": "-",
+        "rank": null,
+        "of": 135
+      },
+      "logreg_simple": {
+        "sign": "-",
+        "rank": 207,
+        "of": 216
+      },
+      "distilbert_multi_source": {
+        "sign": "+",
+        "rank": null,
+        "of": 135
+      },
+      "logreg_multi_source": {
+        "sign": "+",
+        "rank": 3,
+        "of": 216
+      },
+      "distilbert_corpus_wide": {
+        "sign": "-",
+        "rank": null,
+        "of": 135
+      },
+      "logreg_corpus_wide": {
+        "sign": "-",
+        "rank": 195,
+        "of": 216
+      }
+    },
+    {
+      "word": "across",
+      "source": "#23 template design",
+      "questions_containing": 0,
+      "logreg_simple": {
+        "sign": "-",
+        "rank": 195,
+        "of": 216
+      },
+      "logreg_multi_source": {
+        "sign": "+",
+        "rank": 64,
+        "of": 216
+      },
+      "logreg_corpus_wide": {
+        "sign": "+",
+        "rank": 41,
+        "of": 216
+      }
+    },
+    {
+      "word": "each",
+      "source": "post-hoc: chosen after seeing heldout errors",
+      "questions_containing": 5,
+      "distilbert_simple": {
+        "sign": "-",
+        "rank": 108,
+        "of": 135
+      },
+      "distilbert_multi_source": {
+        "sign": "-",
+        "rank": 73,
+        "of": 135
+      },
+      "distilbert_corpus_wide": {
+        "sign": "+",
+        "rank": 27,
+        "of": 135
+      }
+    }
+  ],
+  "top_words": {
+    "simple": [
+      [
+        "fy2024",
+        0.2476
+      ],
+      [
+        "fy2023",
+        0.1576
+      ],
+      [
+        "2023",
+        0.156
+      ],
+      [
+        "2022",
+        0.1253
+      ],
+      [
+        "2024",
+        0.1181
+      ],
+      [
+        "its",
+        0.1173
+      ],
+      [
+        "me",
+        0.1093
+      ],
+      [
+        "track",
+        0.0973
+      ],
+      [
+        "according",
+        0.0961
+      ],
+      [
+        "section",
+        0.0951
+      ]
+    ],
+    "multi_source": [
+      [
+        "summarize",
+        0.2829
+      ],
+      [
+        "pfizer",
+        0.1656
+      ],
+      [
+        "similar",
+        0.1622
+      ],
+      [
+        "walmart",
+        0.1613
+      ],
+      [
+        "vs",
+        0.159
+      ],
+      [
+        "conocophillips",
+        0.1474
+      ],
+      [
+        ".",
+        0.1125
+      ],
+      [
+        "how",
+        0.109
+      ],
+      [
+        "jpmorgan",
+        0.0963
+      ],
+      [
+        "face",
+        0.0836
+      ]
+    ],
+    "corpus_wide": [
+      [
+        "filers",
+        0.1664
+      ],
+      [
+        "any",
+        0.1619
+      ],
+      [
+        "reportable",
+        0.1594
+      ],
+      [
+        "filer",
+        0.1537
+      ],
+      [
+        "which",
+        0.1512
+      ],
+      [
+        "that",
+        0.1249
+      ],
+      [
+        "whose",
+        0.1178
+      ],
+      [
+        "companies",
+        0.1172
+      ],
+      [
+        "among",
+        0.1099
+      ],
+      [
+        "company",
+        0.1029
+      ]
+    ]
+  },
+  "heldout_errors_by_seed": {
+    "42": [
+      {
+        "question_id": "q013",
+        "question": "Into which segments has Amazon organized its operations?",
+        "true": "simple",
+        "predicted": "corpus_wide",
+        "confidence": 0.694,
+        "toward_predicted": [
+          [
+            "into",
+            0.024
+          ],
+          [
+            "which",
+            0.342
+          ],
+          [
+            "segments",
+            0.06
+          ],
+          [
+            "has",
+            -0.096
+          ],
+          [
+            "amazon",
+            -0.133
+          ],
+          [
+            "organized",
+            0.154
+          ],
+          [
+            "its",
+            -0.025
+          ],
+          [
+            "operations",
+            0.096
+          ],
+          [
+            "?",
+            -0.071
+          ]
+        ],
+        "toward_true": [
+          [
+            "into",
+            0.096
+          ],
+          [
+            "which",
+            -0.144
+          ],
+          [
+            "segments",
+            -0.035
+          ],
+          [
+            "has",
+            0.092
+          ],
+          [
+            "amazon",
+            0.167
+          ],
+          [
+            "organized",
+            -0.074
+          ],
+          [
+            "its",
+            0.066
+          ],
+          [
+            "operations",
+            -0.088
+          ],
+          [
+            "?",
+            0.238
+          ]
+        ]
+      },
+      {
+        "question_id": "q026",
+        "question": "Which AMD products did the October 2023 BIS export rules block from shipping to China according to the FY2023 10-K, and how did AMD describe the affected products in its FY2024 10-K?",
+        "true": "multi_source",
+        "predicted": "simple",
+        "confidence": 0.893,
+        "toward_predicted": [
+          [
+            "which",
+            0.02
+          ],
+          [
+            "amd",
+            0.046
+          ],
+          [
+            "products",
+            0.034
+          ],
+          [
+            "did",
+            0.018
+          ],
+          [
+            "the",
+            0.028
+          ],
+          [
+            "october",
+            0.043
+          ],
+          [
+            "2023",
+            0.05
+          ],
+          [
+            "bis",
+            0.019
+          ],
+          [
+            "export",
+            0.016
+          ],
+          [
+            "rules",
+            0.019
+          ],
+          [
+            "block",
+            0.031
+          ],
+          [
+            "from",
+            0.022
+          ],
+          [
+            "shipping",
+            0.01
+          ],
+          [
+            "to",
+            -0.002
+          ],
+          [
+            "china",
+            0.003
+          ],
+          [
+            "according",
+            0.044
+          ],
+          [
+            "to",
+            0.002
+          ],
+          [
+            "the",
+            0.025
+          ],
+          [
+            "fy2023",
+            0.045
+          ],
+          [
+            "10",
+            0.01
+          ],
+          [
+            "-",
+            0.005
+          ],
+          [
+            "k",
+            0.021
+          ],
+          [
+            ",",
+            -0.015
+          ],
+          [
+            "and",
+            0.012
+          ],
+          [
+            "how",
+            0.09
+          ],
+          [
+            "did",
+            0.064
+          ],
+          [
+            "amd",
+            0.032
+          ],
+          [
+            "describe",
+            0.007
+          ],
+          [
+            "the",
+            0.011
+          ],
+          [
+            "affected",
+            0.014
+          ],
+          [
+            "products",
+            -0.004
+          ],
+          [
+            "in",
+            0.009
+          ],
+          [
+            "its",
+            0.042
+          ],
+          [
+            "fy2024",
+            0.036
+          ],
+          [
+            "10",
+            -0.001
+          ],
+          [
+            "-",
+            -0.007
+          ],
+          [
+            "k",
+            0.02
+          ],
+          [
+            "?",
+            0.12
+          ]
+        ],
+        "toward_true": [
+          [
+            "which",
+            -0.201
+          ],
+          [
+            "amd",
+            -0.02
+          ],
+          [
+            "products",
+            0.006
+          ],
+          [
+            "did",
+            -0.03
+          ],
+          [
+            "the",
+            -0.011
+          ],
+          [
+            "october",
+            -0.016
+          ],
+          [
+            "2023",
+            -0.049
+          ],
+          [
+            "bis",
+            -0.008
+          ],
+          [
+            "export",
+            -0.012
+          ],
+          [
+            "rules",
+            -0.038
+          ],
+          [
+            "block",
+            -0.008
+          ],
+          [
+            "from",
+            -0.0
+          ],
+          [
+            "shipping",
+            -0.034
+          ],
+          [
+            "to",
+            0.009
+          ],
+          [
+            "china",
+            -0.033
+          ],
+          [
+            "according",
+            -0.023
+          ],
+          [
+            "to",
+            -0.021
+          ],
+          [
+            "the",
+            -0.011
+          ],
+          [
+            "fy2023",
+            -0.013
+          ],
+          [
+            "10",
+            -0.011
+          ],
+          [
+            "-",
+            -0.025
+          ],
+          [
+            "k",
+            -0.023
+          ],
+          [
+            ",",
+            -0.03
+          ],
+          [
+            "and",
+            -0.004
+          ],
+          [
+            "how",
+            0.073
+          ],
+          [
+            "did",
+            0.001
+          ],
+          [
+            "amd",
+            -0.023
+          ],
+          [
+            "describe",
+            -0.065
+          ],
+          [
+            "the",
+            -0.031
+          ],
+          [
+            "affected",
+            -0.007
+          ],
+          [
+            "products",
+            0.0
+          ],
+          [
+            "in",
+            -0.043
+          ],
+          [
+            "its",
+            -0.028
+          ],
+          [
+            "fy2024",
+            -0.012
+          ],
+          [
+            "10",
+            -0.005
+          ],
+          [
+            "-",
+            -0.008
+          ],
+          [
+            "k",
+            -0.018
+          ],
+          [
+            "?",
+            0.052
+          ]
+        ]
+      },
+      {
+        "question_id": "q030",
+        "question": "What reportable or operating segments do NVIDIA and AMD each use, according to their FY2024 10-Ks?",
+        "true": "multi_source",
+        "predicted": "simple",
+        "confidence": 0.802,
+        "toward_predicted": [
+          [
+            "what",
+            0.232
+          ],
+          [
+            "reportable",
+            0.053
+          ],
+          [
+            "or",
+            -0.057
+          ],
+          [
+            "operating",
+            0.006
+          ],
+          [
+            "segments",
+            -0.004
+          ],
+          [
+            "do",
+            0.083
+          ],
+          [
+            "nvidia",
+            0.04
+          ],
+          [
+            "and",
+            0.06
+          ],
+          [
+            "amd",
+            -0.029
+          ],
+          [
+            "each",
+            0.004
+          ],
+          [
+            "use",
+            -0.01
+          ],
+          [
+            ",",
+            0.041
+          ],
+          [
+            "according",
+            0.026
+          ],
+          [
+            "to",
+            -0.006
+          ],
+          [
+            "their",
+            0.04
+          ],
+          [
+            "fy2024",
+            0.123
+          ],
+          [
+            "10",
+            -0.004
+          ],
+          [
+            "-",
+            0.007
+          ],
+          [
+            "ks",
+            0.011
+          ],
+          [
+            "?",
+            0.165
+          ]
+        ],
+        "toward_true": [
+          [
+            "what",
+            -0.218
+          ],
+          [
+            "reportable",
+            -0.098
+          ],
+          [
+            "or",
+            -0.011
+          ],
+          [
+            "operating",
+            -0.061
+          ],
+          [
+            "segments",
+            -0.042
+          ],
+          [
+            "do",
+            -0.039
+          ],
+          [
+            "nvidia",
+            0.089
+          ],
+          [
+            "and",
+            0.061
+          ],
+          [
+            "amd",
+            0.002
+          ],
+          [
+            "each",
+            -0.11
+          ],
+          [
+            "use",
+            -0.028
+          ],
+          [
+            ",",
+            0.002
+          ],
+          [
+            "according",
+            -0.054
+          ],
+          [
+            "to",
+            -0.018
+          ],
+          [
+            "their",
+            -0.041
+          ],
+          [
+            "fy2024",
+            0.005
+          ],
+          [
+            "10",
+            -0.017
+          ],
+          [
+            "-",
+            -0.025
+          ],
+          [
+            "ks",
+            0.053
+          ],
+          [
+            "?",
+            -0.026
+          ]
+        ]
+      },
+      {
+        "question_id": "q031",
+        "question": "Who is responsible for managing cybersecurity risk at NVIDIA and at AMD, according to their FY2024 10-Ks?",
+        "true": "multi_source",
+        "predicted": "simple",
+        "confidence": 0.912,
+        "toward_predicted": [
+          [
+            "who",
+            0.017
+          ],
+          [
+            "is",
+            0.047
+          ],
+          [
+            "responsible",
+            0.063
+          ],
+          [
+            "for",
+            0.047
+          ],
+          [
+            "managing",
+            0.047
+          ],
+          [
+            "cybersecurity",
+            0.054
+          ],
+          [
+            "risk",
+            -0.021
+          ],
+          [
+            "at",
+            0.06
+          ],
+          [
+            "nvidia",
+            0.09
+          ],
+          [
+            "and",
+            0.002
+          ],
+          [
+            "at",
+            0.027
+          ],
+          [
+            "amd",
+            0.062
+          ],
+          [
+            ",",
+            0.001
+          ],
+          [
+            "according",
+            0.086
+          ],
+          [
+            "to",
+            0.027
+          ],
+          [
+            "their",
+            0.086
+          ],
+          [
+            "fy2024",
+            0.174
+          ],
+          [
+            "10",
+            0.0
+          ],
+          [
+            "-",
+            0.013
+          ],
+          [
+            "ks",
+            0.014
+          ],
+          [
+            "?",
+            0.06
+          ]
+        ],
+        "toward_true": [
+          [
+            "who",
+            -0.141
+          ],
+          [
+            "is",
+            -0.008
+          ],
+          [
+            "responsible",
+            -0.063
+          ],
+          [
+            "for",
+            -0.079
+          ],
+          [
+            "managing",
+            -0.106
+          ],
+          [
+            "cybersecurity",
+            -0.028
+          ],
+          [
+            "risk",
+            0.057
+          ],
+          [
+            "at",
+            -0.065
+          ],
+          [
+            "nvidia",
+            0.066
+          ],
+          [
+            "and",
+            0.033
+          ],
+          [
+            "at",
+            -0.012
+          ],
+          [
+            "amd",
+            -0.002
+          ],
+          [
+            ",",
+            0.03
+          ],
+          [
+            "according",
+            -0.101
+          ],
+          [
+            "to",
+            0.007
+          ],
+          [
+            "their",
+            -0.04
+          ],
+          [
+            "fy2024",
+            -0.05
+          ],
+          [
+            "10",
+            -0.022
+          ],
+          [
+            "-",
+            -0.001
+          ],
+          [
+            "ks",
+            0.062
+          ],
+          [
+            "?",
+            -0.029
+          ]
+        ]
+      },
+      {
+        "question_id": "q039",
+        "question": "What segments do Microsoft and Amazon each report?",
+        "true": "multi_source",
+        "predicted": "simple",
+        "confidence": 0.423,
+        "toward_predicted": [
+          [
+            "what",
+            0.266
+          ],
+          [
+            "segments",
+            -0.005
+          ],
+          [
+            "do",
+            0.081
+          ],
+          [
+            "microsoft",
+            0.056
+          ],
+          [
+            "and",
+            -0.108
+          ],
+          [
+            "amazon",
+            0.055
+          ],
+          [
+            "each",
+            -0.156
+          ],
+          [
+            "report",
+            -0.122
+          ],
+          [
+            "?",
+            0.152
+          ]
+        ],
+        "toward_true": [
+          [
+            "what",
+            -0.123
+          ],
+          [
+            "segments",
+            -0.091
+          ],
+          [
+            "do",
+            0.008
+          ],
+          [
+            "microsoft",
+            0.006
+          ],
+          [
+            "and",
+            0.348
+          ],
+          [
+            "amazon",
+            0.109
+          ],
+          [
+            "each",
+            -0.144
+          ],
+          [
+            "report",
+            -0.147
+          ],
+          [
+            "?",
+            -0.023
+          ]
+        ]
+      },
+      {
+        "question_id": "q040",
+        "question": "What segments do Alphabet and Meta each report in 2024?",
+        "true": "multi_source",
+        "predicted": "simple",
+        "confidence": 0.623,
+        "toward_predicted": [
+          [
+            "what",
+            0.19
+          ],
+          [
+            "segments",
+            0.018
+          ],
+          [
+            "do",
+            0.153
+          ],
+          [
+            "alphabet",
+            0.016
+          ],
+          [
+            "and",
+            0.048
+          ],
+          [
+            "meta",
+            0.07
+          ],
+          [
+            "each",
+            -0.174
+          ],
+          [
+            "report",
+            -0.053
+          ],
+          [
+            "in",
+            -0.01
+          ],
+          [
+            "2024",
+            0.081
+          ],
+          [
+            "?",
+            0.187
+          ]
+        ],
+        "toward_true": [
+          [
+            "what",
+            -0.292
+          ],
+          [
+            "segments",
+            -0.062
+          ],
+          [
+            "do",
+            -0.11
+          ],
+          [
+            "alphabet",
+            -0.022
+          ],
+          [
+            "and",
+            0.083
+          ],
+          [
+            "meta",
+            0.004
+          ],
+          [
+            "each",
+            -0.056
+          ],
+          [
+            "report",
+            -0.175
+          ],
+          [
+            "in",
+            -0.026
+          ],
+          [
+            "2024",
+            -0.097
+          ],
+          [
+            "?",
+            -0.072
+          ]
+        ]
+      }
+    ],
+    "43": [
+      {
+        "question_id": "q013",
+        "question": "Into which segments has Amazon organized its operations?",
+        "true": "simple",
+        "predicted": "corpus_wide",
+        "confidence": 0.804,
+        "toward_predicted": [
+          [
+            "into",
+            0.014
+          ],
+          [
+            "which",
+            0.245
+          ],
+          [
+            "segments",
+            0.166
+          ],
+          [
+            "has",
+            -0.093
+          ],
+          [
+            "amazon",
+            -0.046
+          ],
+          [
+            "organized",
+            0.089
+          ],
+          [
+            "its",
+            -0.069
+          ],
+          [
+            "operations",
+            0.117
+          ],
+          [
+            "?",
+            -0.161
+          ]
+        ],
+        "toward_true": [
+          [
+            "into",
+            0.009
+          ],
+          [
+            "which",
+            -0.272
+          ],
+          [
+            "segments",
+            -0.07
+          ],
+          [
+            "has",
+            0.107
+          ],
+          [
+            "amazon",
+            0.083
+          ],
+          [
+            "organized",
+            -0.043
+          ],
+          [
+            "its",
+            0.157
+          ],
+          [
+            "operations",
+            0.001
+          ],
+          [
+            "?",
+            -0.257
+          ]
+        ]
+      },
+      {
+        "question_id": "q026",
+        "question": "Which AMD products did the October 2023 BIS export rules block from shipping to China according to the FY2023 10-K, and how did AMD describe the affected products in its FY2024 10-K?",
+        "true": "multi_source",
+        "predicted": "simple",
+        "confidence": 0.951,
+        "toward_predicted": [
+          [
+            "which",
+            -0.021
+          ],
+          [
+            "amd",
+            0.024
+          ],
+          [
+            "products",
+            0.05
+          ],
+          [
+            "did",
+            0.002
+          ],
+          [
+            "the",
+            0.057
+          ],
+          [
+            "october",
+            0.031
+          ],
+          [
+            "2023",
+            0.029
+          ],
+          [
+            "bis",
+            0.006
+          ],
+          [
+            "export",
+            0.013
+          ],
+          [
+            "rules",
+            0.016
+          ],
+          [
+            "block",
+            0.01
+          ],
+          [
+            "from",
+            0.01
+          ],
+          [
+            "shipping",
+            0.01
+          ],
+          [
+            "to",
+            0.016
+          ],
+          [
+            "china",
+            0.039
+          ],
+          [
+            "according",
+            0.026
+          ],
+          [
+            "to",
+            0.024
+          ],
+          [
+            "the",
+            0.006
+          ],
+          [
+            "fy2023",
+            0.041
+          ],
+          [
+            "10",
+            0.009
+          ],
+          [
+            "-",
+            0.022
+          ],
+          [
+            "k",
+            0.024
+          ],
+          [
+            ",",
+            -0.015
+          ],
+          [
+            "and",
+            0.005
+          ],
+          [
+            "how",
+            -0.111
+          ],
+          [
+            "did",
+            -0.018
+          ],
+          [
+            "amd",
+            0.034
+          ],
+          [
+            "describe",
+            0.046
+          ],
+          [
+            "the",
+            0.004
+          ],
+          [
+            "affected",
+            0.002
+          ],
+          [
+            "products",
+            0.011
+          ],
+          [
+            "in",
+            0.009
+          ],
+          [
+            "its",
+            0.055
+          ],
+          [
+            "fy2024",
+            0.067
+          ],
+          [
+            "10",
+            -0.001
+          ],
+          [
+            "-",
+            0.026
+          ],
+          [
+            "k",
+            0.02
+          ],
+          [
+            "?",
+            -0.092
+          ]
+        ],
+        "toward_true": [
+          [
+            "which",
+            -0.082
+          ],
+          [
+            "amd",
+            -0.01
+          ],
+          [
+            "products",
+            -0.03
+          ],
+          [
+            "did",
+            0.005
+          ],
+          [
+            "the",
+            -0.022
+          ],
+          [
+            "october",
+            -0.006
+          ],
+          [
+            "2023",
+            0.007
+          ],
+          [
+            "bis",
+            0.006
+          ],
+          [
+            "export",
+            -0.011
+          ],
+          [
+            "rules",
+            -0.023
+          ],
+          [
+            "block",
+            0.009
+          ],
+          [
+            "from",
+            0.007
+          ],
+          [
+            "shipping",
+            -0.014
+          ],
+          [
+            "to",
+            -0.007
+          ],
+          [
+            "china",
+            -0.032
+          ],
+          [
+            "according",
+            -0.019
+          ],
+          [
+            "to",
+            -0.025
+          ],
+          [
+            "the",
+            -0.001
+          ],
+          [
+            "fy2023",
+            -0.002
+          ],
+          [
+            "10",
+            -0.01
+          ],
+          [
+            "-",
+            -0.029
+          ],
+          [
+            "k",
+            -0.017
+          ],
+          [
+            ",",
+            0.013
+          ],
+          [
+            "and",
+            0.033
+          ],
+          [
+            "how",
+            0.173
+          ],
+          [
+            "did",
+            0.027
+          ],
+          [
+            "amd",
+            -0.014
+          ],
+          [
+            "describe",
+            -0.062
+          ],
+          [
+            "the",
+            -0.02
+          ],
+          [
+            "affected",
+            -0.02
+          ],
+          [
+            "products",
+            -0.023
+          ],
+          [
+            "in",
+            -0.013
+          ],
+          [
+            "its",
+            -0.005
+          ],
+          [
+            "fy2024",
+            -0.032
+          ],
+          [
+            "10",
+            -0.003
+          ],
+          [
+            "-",
+            -0.036
+          ],
+          [
+            "k",
+            -0.016
+          ],
+          [
+            "?",
+            0.136
+          ]
+        ]
+      },
+      {
+        "question_id": "q030",
+        "question": "What reportable or operating segments do NVIDIA and AMD each use, according to their FY2024 10-Ks?",
+        "true": "multi_source",
+        "predicted": "simple",
+        "confidence": 0.967,
+        "toward_predicted": [
+          [
+            "what",
+            0.097
+          ],
+          [
+            "reportable",
+            0.022
+          ],
+          [
+            "or",
+            -0.044
+          ],
+          [
+            "operating",
+            0.016
+          ],
+          [
+            "segments",
+            0.004
+          ],
+          [
+            "do",
+            0.055
+          ],
+          [
+            "nvidia",
+            0.095
+          ],
+          [
+            "and",
+            0.01
+          ],
+          [
+            "amd",
+            0.06
+          ],
+          [
+            "each",
+            -0.001
+          ],
+          [
+            "use",
+            0.019
+          ],
+          [
+            ",",
+            0.031
+          ],
+          [
+            "according",
+            0.074
+          ],
+          [
+            "to",
+            0.019
+          ],
+          [
+            "their",
+            0.024
+          ],
+          [
+            "fy2024",
+            0.326
+          ],
+          [
+            "10",
+            0.041
+          ],
+          [
+            "-",
+            0.033
+          ],
+          [
+            "ks",
+            0.019
+          ],
+          [
+            "?",
+            0.01
+          ]
+        ],
+        "toward_true": [
+          [
+            "what",
+            -0.014
+          ],
+          [
+            "reportable",
+            -0.091
+          ],
+          [
+            "or",
+            -0.037
+          ],
+          [
+            "operating",
+            -0.044
+          ],
+          [
+            "segments",
+            -0.037
+          ],
+          [
+            "do",
+            0.043
+          ],
+          [
+            "nvidia",
+            0.009
+          ],
+          [
+            "and",
+            0.058
+          ],
+          [
+            "amd",
+            0.012
+          ],
+          [
+            "each",
+            -0.06
+          ],
+          [
+            "use",
+            -0.026
+          ],
+          [
+            ",",
+            0.053
+          ],
+          [
+            "according",
+            -0.032
+          ],
+          [
+            "to",
+            -0.02
+          ],
+          [
+            "their",
+            -0.088
+          ],
+          [
+            "fy2024",
+            -0.144
+          ],
+          [
+            "10",
+            -0.047
+          ],
+          [
+            "-",
+            -0.04
+          ],
+          [
+            "ks",
+            0.016
+          ],
+          [
+            "?",
+            0.13
+          ]
+        ]
+      },
+      {
+        "question_id": "q031",
+        "question": "Who is responsible for managing cybersecurity risk at NVIDIA and at AMD, according to their FY2024 10-Ks?",
+        "true": "multi_source",
+        "predicted": "simple",
+        "confidence": 0.954,
+        "toward_predicted": [
+          [
+            "who",
+            -0.058
+          ],
+          [
+            "is",
+            0.02
+          ],
+          [
+            "responsible",
+            0.051
+          ],
+          [
+            "for",
+            0.036
+          ],
+          [
+            "managing",
+            0.032
+          ],
+          [
+            "cybersecurity",
+            0.06
+          ],
+          [
+            "risk",
+            -0.027
+          ],
+          [
+            "at",
+            0.039
+          ],
+          [
+            "nvidia",
+            0.089
+          ],
+          [
+            "and",
+            -0.027
+          ],
+          [
+            "at",
+            0.018
+          ],
+          [
+            "amd",
+            0.077
+          ],
+          [
+            ",",
+            0.014
+          ],
+          [
+            "according",
+            0.061
+          ],
+          [
+            "to",
+            0.015
+          ],
+          [
+            "their",
+            0.019
+          ],
+          [
+            "fy2024",
+            0.263
+          ],
+          [
+            "10",
+            0.008
+          ],
+          [
+            "-",
+            0.014
+          ],
+          [
+            "ks",
+            0.023
+          ],
+          [
+            "?",
+            -0.05
+          ]
+        ],
+        "toward_true": [
+          [
+            "who",
+            -0.088
+          ],
+          [
+            "is",
+            -0.014
+          ],
+          [
+            "responsible",
+            -0.102
+          ],
+          [
+            "for",
+            -0.055
+          ],
+          [
+            "managing",
+            -0.071
+          ],
+          [
+            "cybersecurity",
+            -0.024
+          ],
+          [
+            "risk",
+            -0.035
+          ],
+          [
+            "at",
+            -0.058
+          ],
+          [
+            "nvidia",
+            0.053
+          ],
+          [
+            "and",
+            0.027
+          ],
+          [
+            "at",
+            -0.041
+          ],
+          [
+            "amd",
+            0.015
+          ],
+          [
+            ",",
+            0.055
+          ],
+          [
+            "according",
+            0.012
+          ],
+          [
+            "to",
+            0.001
+          ],
+          [
+            "their",
+            -0.057
+          ],
+          [
+            "fy2024",
+            -0.156
+          ],
+          [
+            "10",
+            -0.033
+          ],
+          [
+            "-",
+            -0.025
+          ],
+          [
+            "ks",
+            0.006
+          ],
+          [
+            "?",
+            0.072
+          ]
+        ]
+      },
+      {
+        "question_id": "q040",
+        "question": "What segments do Alphabet and Meta each report in 2024?",
+        "true": "multi_source",
+        "predicted": "corpus_wide",
+        "confidence": 0.552,
+        "toward_predicted": [
+          [
+            "what",
+            -0.013
+          ],
+          [
+            "segments",
+            0.147
+          ],
+          [
+            "do",
+            -0.058
+          ],
+          [
+            "alphabet",
+            -0.045
+          ],
+          [
+            "and",
+            -0.056
+          ],
+          [
+            "meta",
+            -0.073
+          ],
+          [
+            "each",
+            0.14
+          ],
+          [
+            "report",
+            0.2
+          ],
+          [
+            "in",
+            0.061
+          ],
+          [
+            "2024",
+            0.044
+          ],
+          [
+            "?",
+            -0.164
+          ]
+        ],
+        "toward_true": [
+          [
+            "what",
+            -0.02
+          ],
+          [
+            "segments",
+            -0.155
+          ],
+          [
+            "do",
+            0.008
+          ],
+          [
+            "alphabet",
+            -0.009
+          ],
+          [
+            "and",
+            0.02
+          ],
+          [
+            "meta",
+            0.051
+          ],
+          [
+            "each",
+            -0.077
+          ],
+          [
+            "report",
+            -0.271
+          ],
+          [
+            "in",
+            -0.054
+          ],
+          [
+            "2024",
+            -0.169
+          ],
+          [
+            "?",
+            0.165
+          ]
+        ]
+      }
+    ],
+    "44": [
+      {
+        "question_id": "q008",
+        "question": "How many people did Microsoft employ full time as of June 30, 2024, and how were they split between the U.S. and other countries?",
+        "true": "simple",
+        "predicted": "multi_source",
+        "confidence": 0.804,
+        "toward_predicted": [
+          [
+            "how",
+            0.088
+          ],
+          [
+            "many",
+            -0.021
+          ],
+          [
+            "people",
+            -0.037
+          ],
+          [
+            "did",
+            0.03
+          ],
+          [
+            "microsoft",
+            -0.015
+          ],
+          [
+            "employ",
+            0.025
+          ],
+          [
+            "full",
+            -0.032
+          ],
+          [
+            "time",
+            -0.004
+          ],
+          [
+            "as",
+            0.0
+          ],
+          [
+            "of",
+            0.045
+          ],
+          [
+            "june",
+            -0.012
+          ],
+          [
+            "30",
+            -0.004
+          ],
+          [
+            ",",
+            -0.012
+          ],
+          [
+            "2024",
+            0.044
+          ],
+          [
+            ",",
+            0.04
+          ],
+          [
+            "and",
+            0.033
+          ],
+          [
+            "how",
+            0.157
+          ],
+          [
+            "were",
+            -0.04
+          ],
+          [
+            "they",
+            -0.007
+          ],
+          [
+            "split",
+            -0.011
+          ],
+          [
+            "between",
+            0.06
+          ],
+          [
+            "the",
+            0.004
+          ],
+          [
+            "u",
+            0.027
+          ],
+          [
+            ".",
+            0.031
+          ],
+          [
+            "s",
+            0.041
+          ],
+          [
+            ".",
+            0.014
+          ],
+          [
+            "and",
+            0.063
+          ],
+          [
+            "other",
+            0.023
+          ],
+          [
+            "countries",
+            0.003
+          ],
+          [
+            "?",
+            0.078
+          ]
+        ],
+        "toward_true": [
+          [
+            "how",
+            -0.023
+          ],
+          [
+            "many",
+            -0.019
+          ],
+          [
+            "people",
+            0.046
+          ],
+          [
+            "did",
+            0.012
+          ],
+          [
+            "microsoft",
+            0.208
+          ],
+          [
+            "employ",
+            -0.054
+          ],
+          [
+            "full",
+            0.039
+          ],
+          [
+            "time",
+            0.035
+          ],
+          [
+            "as",
+            -0.002
+          ],
+          [
+            "of",
+            -0.021
+          ],
+          [
+            "june",
+            0.022
+          ],
+          [
+            "30",
+            0.009
+          ],
+          [
+            ",",
+            0.049
+          ],
+          [
+            "2024",
+            -0.04
+          ],
+          [
+            ",",
+            -0.037
+          ],
+          [
+            "and",
+            -0.019
+          ],
+          [
+            "how",
+            -0.073
+          ],
+          [
+            "were",
+            0.01
+          ],
+          [
+            "they",
+            -0.003
+          ],
+          [
+            "split",
+            0.031
+          ],
+          [
+            "between",
+            -0.036
+          ],
+          [
+            "the",
+            -0.003
+          ],
+          [
+            "u",
+            -0.012
+          ],
+          [
+            ".",
+            -0.027
+          ],
+          [
+            "s",
+            -0.029
+          ],
+          [
+            ".",
+            -0.013
+          ],
+          [
+            "and",
+            -0.047
+          ],
+          [
+            "other",
+            -0.043
+          ],
+          [
+            "countries",
+            -0.03
+          ],
+          [
+            "?",
+            -0.008
+          ]
+        ]
+      },
+      {
+        "question_id": "q013",
+        "question": "Into which segments has Amazon organized its operations?",
+        "true": "simple",
+        "predicted": "corpus_wide",
+        "confidence": 0.867,
+        "toward_predicted": [
+          [
+            "into",
+            0.019
+          ],
+          [
+            "which",
+            0.318
+          ],
+          [
+            "segments",
+            0.099
+          ],
+          [
+            "has",
+            -0.073
+          ],
+          [
+            "amazon",
+            -0.112
+          ],
+          [
+            "organized",
+            0.1
+          ],
+          [
+            "its",
+            0.053
+          ],
+          [
+            "operations",
+            0.086
+          ],
+          [
+            "?",
+            0.14
+          ]
+        ],
+        "toward_true": [
+          [
+            "into",
+            -0.016
+          ],
+          [
+            "which",
+            -0.297
+          ],
+          [
+            "segments",
+            -0.08
+          ],
+          [
+            "has",
+            -0.035
+          ],
+          [
+            "amazon",
+            0.182
+          ],
+          [
+            "organized",
+            -0.102
+          ],
+          [
+            "its",
+            0.029
+          ],
+          [
+            "operations",
+            -0.014
+          ],
+          [
+            "?",
+            -0.244
+          ]
+        ]
+      },
+      {
+        "question_id": "q026",
+        "question": "Which AMD products did the October 2023 BIS export rules block from shipping to China according to the FY2023 10-K, and how did AMD describe the affected products in its FY2024 10-K?",
+        "true": "multi_source",
+        "predicted": "simple",
+        "confidence": 0.866,
+        "toward_predicted": [
+          [
+            "which",
+            -0.048
+          ],
+          [
+            "amd",
+            0.019
+          ],
+          [
+            "products",
+            0.048
+          ],
+          [
+            "did",
+            0.01
+          ],
+          [
+            "the",
+            0.019
+          ],
+          [
+            "october",
+            0.048
+          ],
+          [
+            "2023",
+            0.013
+          ],
+          [
+            "bis",
+            0.009
+          ],
+          [
+            "export",
+            0.023
+          ],
+          [
+            "rules",
+            0.028
+          ],
+          [
+            "block",
+            0.023
+          ],
+          [
+            "from",
+            0.011
+          ],
+          [
+            "shipping",
+            0.023
+          ],
+          [
+            "to",
+            -0.003
+          ],
+          [
+            "china",
+            0.042
+          ],
+          [
+            "according",
+            0.028
+          ],
+          [
+            "to",
+            0.002
+          ],
+          [
+            "the",
+            -0.014
+          ],
+          [
+            "fy2023",
+            0.045
+          ],
+          [
+            "10",
+            0.005
+          ],
+          [
+            "-",
+            0.014
+          ],
+          [
+            "k",
+            0.028
+          ],
+          [
+            ",",
+            -0.044
+          ],
+          [
+            "and",
+            -0.026
+          ],
+          [
+            "how",
+            -0.106
+          ],
+          [
+            "did",
+            -0.002
+          ],
+          [
+            "amd",
+            0.05
+          ],
+          [
+            "describe",
+            0.036
+          ],
+          [
+            "the",
+            0.008
+          ],
+          [
+            "affected",
+            0.01
+          ],
+          [
+            "products",
+            0.026
+          ],
+          [
+            "in",
+            0.02
+          ],
+          [
+            "its",
+            0.02
+          ],
+          [
+            "fy2024",
+            0.033
+          ],
+          [
+            "10",
+            -0.003
+          ],
+          [
+            "-",
+            0.021
+          ],
+          [
+            "k",
+            0.022
+          ],
+          [
+            "?",
+            -0.068
+          ]
+        ],
+        "toward_true": [
+          [
+            "which",
+            -0.043
+          ],
+          [
+            "amd",
+            -0.002
+          ],
+          [
+            "products",
+            -0.034
+          ],
+          [
+            "did",
+            0.015
+          ],
+          [
+            "the",
+            -0.001
+          ],
+          [
+            "october",
+            -0.043
+          ],
+          [
+            "2023",
+            0.006
+          ],
+          [
+            "bis",
+            -0.002
+          ],
+          [
+            "export",
+            -0.022
+          ],
+          [
+            "rules",
+            -0.037
+          ],
+          [
+            "block",
+            -0.006
+          ],
+          [
+            "from",
+            -0.001
+          ],
+          [
+            "shipping",
+            -0.027
+          ],
+          [
+            "to",
+            0.003
+          ],
+          [
+            "china",
+            -0.04
+          ],
+          [
+            "according",
+            -0.004
+          ],
+          [
+            "to",
+            0.004
+          ],
+          [
+            "the",
+            0.014
+          ],
+          [
+            "fy2023",
+            -0.013
+          ],
+          [
+            "10",
+            -0.003
+          ],
+          [
+            "-",
+            -0.026
+          ],
+          [
+            "k",
+            -0.027
+          ],
+          [
+            ",",
+            0.038
+          ],
+          [
+            "and",
+            0.043
+          ],
+          [
+            "how",
+            0.16
+          ],
+          [
+            "did",
+            0.043
+          ],
+          [
+            "amd",
+            -0.038
+          ],
+          [
+            "describe",
+            -0.039
+          ],
+          [
+            "the",
+            -0.011
+          ],
+          [
+            "affected",
+            -0.022
+          ],
+          [
+            "products",
+            -0.024
+          ],
+          [
+            "in",
+            -0.02
+          ],
+          [
+            "its",
+            -0.011
+          ],
+          [
+            "fy2024",
+            -0.009
+          ],
+          [
+            "10",
+            0.007
+          ],
+          [
+            "-",
+            -0.033
+          ],
+          [
+            "k",
+            -0.023
+          ],
+          [
+            "?",
+            0.108
+          ]
+        ]
+      },
+      {
+        "question_id": "q030",
+        "question": "What reportable or operating segments do NVIDIA and AMD each use, according to their FY2024 10-Ks?",
+        "true": "multi_source",
+        "predicted": "simple",
+        "confidence": 0.923,
+        "toward_predicted": [
+          [
+            "what",
+            0.13
+          ],
+          [
+            "reportable",
+            0.058
+          ],
+          [
+            "or",
+            -0.038
+          ],
+          [
+            "operating",
+            0.059
+          ],
+          [
+            "segments",
+            0.022
+          ],
+          [
+            "do",
+            0.032
+          ],
+          [
+            "nvidia",
+            0.074
+          ],
+          [
+            "and",
+            -0.0
+          ],
+          [
+            "amd",
+            0.022
+          ],
+          [
+            "each",
+            0.004
+          ],
+          [
+            "use",
+            -0.008
+          ],
+          [
+            ",",
+            0.017
+          ],
+          [
+            "according",
+            0.05
+          ],
+          [
+            "to",
+            0.002
+          ],
+          [
+            "their",
+            0.0
+          ],
+          [
+            "fy2024",
+            0.422
+          ],
+          [
+            "10",
+            -0.008
+          ],
+          [
+            "-",
+            0.009
+          ],
+          [
+            "ks",
+            0.024
+          ],
+          [
+            "?",
+            0.021
+          ]
+        ],
+        "toward_true": [
+          [
+            "what",
+            -0.09
+          ],
+          [
+            "reportable",
+            -0.109
+          ],
+          [
+            "or",
+            -0.007
+          ],
+          [
+            "operating",
+            -0.08
+          ],
+          [
+            "segments",
+            -0.04
+          ],
+          [
+            "do",
+            0.019
+          ],
+          [
+            "nvidia",
+            0.011
+          ],
+          [
+            "and",
+            0.046
+          ],
+          [
+            "amd",
+            0.015
+          ],
+          [
+            "each",
+            -0.059
+          ],
+          [
+            "use",
+            0.029
+          ],
+          [
+            ",",
+            0.034
+          ],
+          [
+            "according",
+            0.028
+          ],
+          [
+            "to",
+            0.065
+          ],
+          [
+            "their",
+            -0.014
+          ],
+          [
+            "fy2024",
+            -0.273
+          ],
+          [
+            "10",
+            0.017
+          ],
+          [
+            "-",
+            -0.037
+          ],
+          [
+            "ks",
+            -0.004
+          ],
+          [
+            "?",
+            0.023
+          ]
+        ]
+      },
+      {
+        "question_id": "q031",
+        "question": "Who is responsible for managing cybersecurity risk at NVIDIA and at AMD, according to their FY2024 10-Ks?",
+        "true": "multi_source",
+        "predicted": "simple",
+        "confidence": 0.897,
+        "toward_predicted": [
+          [
+            "who",
+            0.01
+          ],
+          [
+            "is",
+            0.017
+          ],
+          [
+            "responsible",
+            0.051
+          ],
+          [
+            "for",
+            0.023
+          ],
+          [
+            "managing",
+            0.068
+          ],
+          [
+            "cybersecurity",
+            0.103
+          ],
+          [
+            "risk",
+            -0.048
+          ],
+          [
+            "at",
+            0.047
+          ],
+          [
+            "nvidia",
+            0.054
+          ],
+          [
+            "and",
+            -0.055
+          ],
+          [
+            "at",
+            0.004
+          ],
+          [
+            "amd",
+            0.052
+          ],
+          [
+            ",",
+            -0.008
+          ],
+          [
+            "according",
+            0.043
+          ],
+          [
+            "to",
+            -0.02
+          ],
+          [
+            "their",
+            0.014
+          ],
+          [
+            "fy2024",
+            0.293
+          ],
+          [
+            "10",
+            -0.008
+          ],
+          [
+            "-",
+            -0.001
+          ],
+          [
+            "ks",
+            0.025
+          ],
+          [
+            "?",
+            -0.058
+          ]
+        ],
+        "toward_true": [
+          [
+            "who",
+            -0.08
+          ],
+          [
+            "is",
+            0.008
+          ],
+          [
+            "responsible",
+            -0.05
+          ],
+          [
+            "for",
+            0.004
+          ],
+          [
+            "managing",
+            -0.072
+          ],
+          [
+            "cybersecurity",
+            -0.075
+          ],
+          [
+            "risk",
+            0.076
+          ],
+          [
+            "at",
+            -0.038
+          ],
+          [
+            "nvidia",
+            0.004
+          ],
+          [
+            "and",
+            0.075
+          ],
+          [
+            "at",
+            -0.016
+          ],
+          [
+            "amd",
+            -0.028
+          ],
+          [
+            ",",
+            0.027
+          ],
+          [
+            "according",
+            0.013
+          ],
+          [
+            "to",
+            0.063
+          ],
+          [
+            "their",
+            -0.01
+          ],
+          [
+            "fy2024",
+            -0.233
+          ],
+          [
+            "10",
+            0.016
+          ],
+          [
+            "-",
+            -0.013
+          ],
+          [
+            "ks",
+            -0.021
+          ],
+          [
+            "?",
+            0.078
+          ]
+        ]
+      },
+      {
+        "question_id": "q039",
+        "question": "What segments do Microsoft and Amazon each report?",
+        "true": "multi_source",
+        "predicted": "corpus_wide",
+        "confidence": 0.443,
+        "toward_predicted": [
+          [
+            "what",
+            -0.045
+          ],
+          [
+            "segments",
+            0.074
+          ],
+          [
+            "do",
+            -0.112
+          ],
+          [
+            "microsoft",
+            -0.048
+          ],
+          [
+            "and",
+            -0.129
+          ],
+          [
+            "amazon",
+            -0.068
+          ],
+          [
+            "each",
+            0.223
+          ],
+          [
+            "report",
+            0.284
+          ],
+          [
+            "?",
+            0.017
+          ]
+        ],
+        "toward_true": [
+          [
+            "what",
+            -0.009
+          ],
+          [
+            "segments",
+            -0.101
+          ],
+          [
+            "do",
+            0.16
+          ],
+          [
+            "microsoft",
+            0.034
+          ],
+          [
+            "and",
+            0.224
+          ],
+          [
+            "amazon",
+            0.007
+          ],
+          [
+            "each",
+            -0.121
+          ],
+          [
+            "report",
+            -0.299
+          ],
+          [
+            "?",
+            -0.045
+          ]
+        ]
+      },
+      {
+        "question_id": "q040",
+        "question": "What segments do Alphabet and Meta each report in 2024?",
+        "true": "multi_source",
+        "predicted": "corpus_wide",
+        "confidence": 0.54,
+        "toward_predicted": [
+          [
+            "what",
+            -0.025
+          ],
+          [
+            "segments",
+            0.086
+          ],
+          [
+            "do",
+            -0.082
+          ],
+          [
+            "alphabet",
+            0.016
+          ],
+          [
+            "and",
+            -0.098
+          ],
+          [
+            "meta",
+            -0.102
+          ],
+          [
+            "each",
+            0.228
+          ],
+          [
+            "report",
+            0.205
+          ],
+          [
+            "in",
+            0.078
+          ],
+          [
+            "2024",
+            0.04
+          ],
+          [
+            "?",
+            -0.04
+          ]
+        ],
+        "toward_true": [
+          [
+            "what",
+            -0.099
+          ],
+          [
+            "segments",
+            -0.129
+          ],
+          [
+            "do",
+            0.007
+          ],
+          [
+            "alphabet",
+            -0.02
+          ],
+          [
+            "and",
+            0.085
+          ],
+          [
+            "meta",
+            0.103
+          ],
+          [
+            "each",
+            -0.066
+          ],
+          [
+            "report",
+            -0.259
+          ],
+          [
+            "in",
+            -0.072
+          ],
+          [
+            "2024",
+            -0.128
+          ],
+          [
+            "?",
+            0.032
+          ]
+        ]
+      }
+    ]
+  }
+}
