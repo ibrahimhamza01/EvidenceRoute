@@ -101,3 +101,36 @@ Gate 2 round one was operationally successful with research-quality acceptance s
 Gate 2 round two completed all 19 provider requests and all three final syntheses. No provider errors, timeouts, truncations, malformed responses, global token overruns, unknown usage, or publication removals occurred. NII used six attempts, 22,055 tokens, 19 corpus operations, 48.99 seconds, and $0.110824. Exclusivity used seven attempts, 28,999 tokens, 15 operations, 71.74 seconds, and $0.180480. Repurchases used six attempts, 28,304 tokens, 12 operations, 51.61 seconds, and $0.143326. The combined reported cost was $0.434630.
 
 **Exclusivity passed its agreed core content criteria.** The investigation delivered Pfizer's patent table and qualifying passages, and Johnson & Johnson's Stelara discussion. The answer correctly reported Ibrance's regional dates and distinguished the FY2024 European share loss from the FY2025 launch outlook. The trace demonstrates useful scoped reinvestigation. Coverage was sampled, and secondary questions such as quantified revenue impact and mitigation remain limited. The next paid checks are NII and repurchases under their original ceilings. Inspect those two fresh outputs before Gate 3.
+
+## Section preferences and widening
+
+The planner's `section_ids` are preferences. Only Items named in the question are binding (`scope.explicit_section_ids`). The Gate 2 repurchase run (`gate2-repurchase-r3-20261201T020113Z-EYJDtv`) searched only Items 7 and 8 for Apple and Intel. The answer therefore missed Item 5 repurchase and authorization disclosure. The prior fallback fired only on empty evidence, so partial evidence from the wrong sections was never widened.
+
+When no section is named, a depth-1 investigation now also runs its first query on each assigned filing without a section filter. It interleaves those passages with the preferred-section passages in the same `passages_per_call` window. Widening needs spare corpus operations after reserving one search for every filing not yet searched. A section named in the question stays a hard limit, and follow-ups are unchanged.
+
+Cost: widening adds one search per filing. On a 75-filing run under the Gate 3 ceiling of 350 operations, that is 75 more (75 to 150 in `test_widening_is_limited_by_run_size_and_spare_budget`), which takes 21% of the budget from follow-ups. To avoid that, a run with more than six filings in scope (`_WIDEN_MAX_FILINGS`) widens only when the preferred sections return nothing. Small comparisons such as Intel vs Apple always widen, at a cost of two operations.
+
+The synthesis prompt also says to attribute a funding source or cause only when a cited passage states it. Otherwise the answer should say that the filing gives general liquidity disclosure only.
+
+## Remaining limitations
+
+- Coverage is sampled. The repurchase run's evidence was 34 of 480 eligible chunks, and the Coverage line reports this on every answer.
+- A search miss is not evidence of absence or novelty. Historical comparisons need excerpts from each period.
+- Apple's funding attribution in the r3 answer (commercial paper and securities sales funding repurchases) went beyond what the cited passages state. The new prompt sentence targets this and has not yet been checked live.
+- Widening is validated only offline. Re-run Gate 2 repurchase live and review it against the filings before Gate 3.
+
+## Gate 3 results (`.rlm-runs/repaired-corpus-q1`)
+
+Gate 3 ran the corpus-wide supply-chain question under the original ceilings (350 operations, 350,000 tokens, 60 s request timeout). It recorded `verification_status=partial`, 54 provider attempts, 299,397 tokens, 238 corpus operations, 725 seconds and an estimated $1.65. All 75 filings were reviewed and cited. The published table has 24 of 25 companies.
+
+**Final synthesis did not time out.** Four aggregation calls took 3.7–9.5 s and were accepted. The first final call (9,563 input tokens) stopped at `max_tokens` after 4,000 output tokens in 48.8 s. The reserved retry then produced the compact table in 40.9 s (3,414 output tokens, `end_turn`). The report lists no errors and no unknown usage. Output ran at about 82 tokens per second in both calls. A 4,000-token final therefore needs about 49 s, close to the 60 s limit. Use `--request-timeout-seconds 90` for 4,000-token final calls and keep 60 s for investigation calls.
+
+**JPMorgan was omitted by the model, not by a cap.** JPM's chunks (`E55`–`E58`) and one conclusion reached the final packet and consolidation batch `agg-1-1`. The truncated prose draft covered JPM. The compact-table retry returned 24 rows without JPM, and publication kept those 24 rows. The packet's only JPM conclusion was a non-disclosure claim. Its two positive findings (FY2023 climate-related supply chain wording and FY2024 third-party risk) were among the 16 of 42 conclusions the packet builder omitted. This is a size trade-off and a weakness of the one-row-per-source recovery format. No code was changed.
+
+## Gate 3 limitations
+
+- Coverage is sampled: 383 of 24,766 eligible chunks. The Coverage line says so, but company and year claims still rest on those excerpts.
+- Deere FY2024 and UnitedHealth FY2023 are thin. The Deere row reports FY2022 and FY2023 only, and the UnitedHealth row skips FY2023.
+- The answer states absences from sampled excerpts, for example that Visa's FY2023 filing "contained no disclosures" and that JPMorgan's filings "do not contain explicit disclosures". Excerpts that did not show a disclosure do not prove the filing lacks it. Both the investigation and synthesis prompts now say: never state that a filing lacks a disclosure; say the reviewed excerpts did not show it. This has been tested offline only.
+- The compact-table recovery format can drop a source, as it did for JPMorgan. Publication also removed the uncited lead paragraph, so the published answer starts with the table.
+- A re-run of Gate 3 is needed to confirm the prompt change and the section widening.

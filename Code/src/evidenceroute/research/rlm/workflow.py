@@ -40,6 +40,7 @@ from evidenceroute.schemas import Chunk, Filing, ResearchResponse
 
 _AGGREGATION_INPUT_CAP = 6000
 _RETRY_INPUT_MARGIN = 100
+_WIDEN_MAX_FILINGS = 6  # larger runs widen only when preferred sections return nothing
 _FALLBACK = "The research did not produce cited findings for this question."
 _GROUPED_ALIASES = re.compile(r"\[[ \t]*(E[0-9]+(?:[ \t]*,[ \t]*E[0-9]+)*)[ \t]*\]")
 _NUMBER_LITERAL = re.compile(r"\d+(?:,\d{3})*(?:\.\d+)?")
@@ -265,11 +266,17 @@ def _run_task(task, question, corpus, client, budget, state, scope, seen, *, fol
         spare_operations = limits.max_corpus_operations - budget.corpus_operations - (
             len(scope.filings) - len(state.searched)
         )
-        if (not evidence and not state.corpus_limited and task.depth == 1 and task.section_ids
+        # Planner section choices are preferences. Retrieve once without the filter when the preferred
+        # sections found nothing, or when the run is small enough to afford it. Broad runs keep their
+        # operations for follow-ups. A section named in the question is never widened.
+        if ((not evidence or len(scope.filings) <= _WIDEN_MAX_FILINGS)
+                and not state.corpus_limited and task.depth == 1 and task.section_ids
                 and not scope.explicit_section_ids and spare_operations >= len(task.document_ids)):
             task = replace(task, section_ids=(), queries=task.queries[:1])
             seen.add(task.signature())
-            evidence = _collect_evidence(task, corpus, budget, state, limits)
+            widened = _collect_evidence(task, corpus, budget, state, limits)
+            merged = list({chunk.chunk_id: chunk for chunk in _interleave([evidence, widened])}.values())
+            evidence = merged[:limits.passages_per_call]
     except BudgetExceeded as exc:
         _stop(state, task, exc.code)
         return []

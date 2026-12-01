@@ -918,7 +918,7 @@ def test_only_explicit_sections_remain_binding_for_follow_ups(explicit):
     )
     assert result.report["scope"]["section_ids"] == ["item_1a"]
     initial, child_prompt = _users(transport)[1:3]
-    assert "Alpha pricing discussion" not in initial
+    assert ("Alpha pricing discussion" in initial) is not explicit
     assert ("Alpha pricing discussion" in child_prompt) is not explicit
     child = next(task for task in result.report["tasks"] if task["parent_id"] == "p1" and task["status"] == "completed")
     assert child["section_ids"] == (["item_1a"] if explicit else [])
@@ -1391,7 +1391,8 @@ def test_gate2_archived_evidence_reaches_final_prompt_without_known_information_
 
     class RecordedRankings:
         def search(self, query, top_k, filters):
-            ids = recorded_hits[query, filters.document_ids[0], tuple(sorted(filters.section_ids or ()))]
+            # Archived runs predate widening, so an unrecorded unfiltered search returns nothing.
+            ids = recorded_hits.get((query, filters.document_ids[0], tuple(sorted(filters.section_ids or ()))), [])
             return [_hit(gate2_corpus.get_chunk(ident)) for ident in ids[:top_k]]
 
     monkeypatch.setattr(gate2_corpus, "_retriever", RecordedRankings())
@@ -1450,7 +1451,8 @@ def test_gate2_archived_evidence_reaches_final_prompt_without_known_information_
         assert all(word not in archive_answer for word in ("Ibrance", "Stelara"))
         assert "supplies the Ibrance evidence" in final_prompt
         assert "supplies the Stelara evidence" in final_prompt
-        assert result.report["corpus_operations"] == report["corpus_operations"] + 2
+        # Two probe follow-ups, plus one unfiltered widening search for each of the two filings.
+        assert result.report["corpus_operations"] == report["corpus_operations"] + 4
         assert sum(task["depth"] == 2 and task["status"] == "completed" for task in result.report["tasks"]) == 2
     if case == "repurchase":
         assert "cash flows improve" in final_prompt and "$7.2 billion" in final_prompt
@@ -1480,7 +1482,7 @@ def test_gate2_round_two_replay_preserves_supported_evidence_and_stops_unproduct
 
     class RecordedRankings:
         def search(self, query, top_k, filters):
-            ids = ranks[query, filters.document_ids[0], tuple(sorted(filters.section_ids or ()))]
+            ids = ranks.get((query, filters.document_ids[0], tuple(sorted(filters.section_ids or ()))), [])
             return [_hit(gate2_corpus.get_chunk(ident)) for ident in ids[:top_k]]
 
     monkeypatch.setattr(gate2_corpus, "_retriever", RecordedRankings())
@@ -1535,3 +1537,89 @@ def test_fallback_keeps_uncertainty_without_repeating_flagged_assertion():
     assert "gives no unit count" in result.response.answer
     assert "82 million units" in result.report["findings"][0]["claim"]
     assert result.report["verification_status"] == "partial"
+
+
+def _section_corpus():
+    partial = _chunk(ALPHA, "Alpha management discussion of pricing.", "c-mdna", section_id="item_7")
+    market = _chunk(ALPHA, "Alpha repurchase table in market disclosures.", "c-item5", section_id="item_5")
+    return partial, market
+
+
+def test_planner_section_preference_is_widened_even_when_evidence_is_partial():
+    partial, market = _section_corpus()
+    result, transport = _run(
+        "What did Alpha Industries report about pricing?",
+        [ALPHA],
+        [partial, market],
+        [_plan(section_ids=["item_7"]), _analysis([_finding("Alpha reported pricing.", "E1")]),
+         "Alpha reported pricing. [chunk:c-mdna]"],
+        [("pricing", [_hit(partial), _hit(market)])],
+    )
+    assert result.report["scope"]["section_ids"] == ["item_7"]
+    investigation = next(text for text in _users(transport) if "Task:" in text)
+    assert "Alpha management discussion" in investigation
+    assert "Alpha repurchase table" in investigation
+    searched = [event["section_ids"] for event in result.trace if event["event"] == "retrieval"]
+    assert searched == [["item_7"], []]
+
+
+def test_section_named_in_the_question_is_never_widened():
+    partial, market = _section_corpus()
+    result, transport = _run(
+        "What did Alpha Industries report about pricing? Limit to Item 7.",
+        [ALPHA],
+        [partial, market],
+        [_plan(section_ids=["item_7"]), _analysis([_finding("Alpha reported pricing.", "E1")]),
+         "Alpha reported pricing. [chunk:c-mdna]"],
+        [("pricing", [_hit(partial), _hit(market)])],
+    )
+    assert result.report["scope"]["section_ids"] == ["item_7"]
+    investigation = next(text for text in _users(transport) if "Task:" in text)
+    assert "Alpha repurchase table" not in investigation
+    searched = [event["section_ids"] for event in result.trace if event["event"] == "retrieval"]
+    assert searched == [["item_7"]]
+
+
+def test_widening_is_limited_by_run_size_and_spare_budget(monkeypatch):
+    # 25 companies x 3 years under the Gate 3 ceiling of 350 corpus operations.
+    filings = [_filing(f"C{index:02d}", year, f"Company {index:02d}") for index in range(25) for year in (2022, 2023, 2024)]
+    chunks = []
+    for filing in filings:
+        partial = _chunk(filing, f"{filing.ticker} {filing.fiscal_year} pricing discussion.", f"m-{filing.document_id}")
+        chunks.append(partial)
+    hits = {chunk.document_id: [_hit(chunk)] for chunk in chunks}
+
+    class PerFilingRetriever:
+        def search(self, query, top_k=10, filters=None):
+            ident = filters.document_ids[0]
+            rows = hits.get(ident, [])
+            return [row for row in rows if filters.matches(row.chunk)][:top_k]
+
+    def operations(**overrides):
+        transport = ScriptedTransport([_plan(section_ids=["item_7"])] + [_analysis([])] * 25)
+        corpus = CorpusView(filings, chunks, retriever=PerFilingRetriever())
+        result = run_research(
+            "Across all companies in the corpus, how did pricing disclosures change?", corpus, transport,
+            limits=_limits(max_depth=3, max_partitions=25, max_provider_attempts=60, max_corpus_operations=350,
+                           max_tokens=350_000, deadline_seconds=600, passages_per_call=9, max_queries=3),
+        )
+        return result.report["corpus_operations"], [e for e in result.trace if e["event"] == "retrieval"]
+
+    used, events = operations()
+    assert used == 75  # one search per filing, no widening on a broad run
+    assert all(event["section_ids"] == ["item_7"] for event in events)
+
+    monkeypatch.setattr("evidenceroute.research.rlm.workflow._WIDEN_MAX_FILINGS", 75)
+    widened, _events = operations()
+    assert widened == 150  # widening every filing would spend 75 more of the 350 operations
+
+
+def test_absence_rule_is_in_investigation_and_every_synthesis_prompt():
+    from evidenceroute.research.rlm.prompts import ANALYSIS_SYSTEM, final_retry_prompt, synthesize_prompt
+
+    rule = "Never state that a filing lacks a disclosure; say the reviewed excerpts did not show it."
+    final, _ = synthesize_prompt("q", [], final=True, output_tokens=1000, coverage_facts="", aliases={})
+    aggregate, _ = synthesize_prompt("q", [], final=False, output_tokens=1000, coverage_facts="", aliases={})
+    retry, _ = final_retry_prompt("user", 1000)
+    for system in (ANALYSIS_SYSTEM, final, aggregate, retry):
+        assert rule in system
