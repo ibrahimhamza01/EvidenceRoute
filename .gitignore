@@ -219,6 +219,7 @@ __marimo__/
 /data/processed/
 /data/indexes/
 /data/benchmarks/
+/data/models/
 
 .DS_Store
 .Rhistory
