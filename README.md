@@ -8,5 +8,6 @@ Start with the [Code quick start](Code/README.md) for setup, the canonical 75-fi
 - [SEC ingestion](Code/docs/ingestion.md)
 - [Hybrid retrieval](Code/docs/retrieval.md)
 - [Standard RAG](Code/docs/standard-rag.md)
+- [RLM-inspired research](Code/docs/rlm.md)
 - [Question routing](Code/docs/routing.md)
 - [Evaluation utilities](Code/docs/evaluation.md)
