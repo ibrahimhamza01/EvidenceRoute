@@ -112,6 +112,20 @@ New Issue #15 live workflows use Claude Sonnet 4.5.
 
     python Code/scripts/run_agentic_rag.py --question "Compare NVIDIA and AMD risks" --provider mock
 
-Configure ANTHROPIC_API_KEY for live Claude execution.
+For live execution using AWS Bedrock, configure authorized AWS
+credentials and set the following environment variables:
+
+    export CLAUDE_PROVIDER=bedrock
+    export BEDROCK_REGION=us-east-1
+    export BEDROCK_MODEL_ID=us.anthropic.claude-sonnet-4-5-20250929-v1:0
+
+Use --provider claude in the RAG CLI.
+Live execution makes paid Bedrock requests.
+Never commit AWS credentials.
+
+For direct Anthropic API access, set CLAUDE_PROVIDER=anthropic
+and configure ANTHROPIC_API_KEY securely.
+ANTHROPIC_BASE_URL and ANTHROPIC_MODEL are optional.
+
 See the full-corpus Standard RAG and Agentic RAG guides
 for configuration, benchmarks and validation limitations.

@@ -109,8 +109,21 @@ when using full-corpus hybrid retrieval.
 
 ## Live Claude execution
 
-Configure ANTHROPIC_API_KEY securely in the environment.
-For compatible shared endpoints, configure ANTHROPIC_BASE_URL.
+For live execution using AWS Bedrock, configure authorized AWS
+credentials and set the following environment variables:
+
+    export CLAUDE_PROVIDER=bedrock
+    export BEDROCK_REGION=us-east-1
+    export BEDROCK_MODEL_ID=us.anthropic.claude-sonnet-4-5-20250929-v1:0
+
+Use --provider claude in the RAG CLI.
+Live execution makes paid Bedrock requests.
+Never commit AWS credentials.
+
+For direct Anthropic API access, set CLAUDE_PROVIDER=anthropic
+and configure ANTHROPIC_API_KEY securely.
+ANTHROPIC_BASE_URL and ANTHROPIC_MODEL are optional.
+
 The default model is claude-sonnet-4-5.
 
     python Code/scripts/run_agentic_rag.py \
@@ -237,7 +250,7 @@ The focused regression suite passed all 136 tests.
 
 ## Known limitations and outstanding validation
 
-- Live Claude access has not been configured.
+- Live Claude Sonnet 4.5 execution validated using AWS Bedrock.
 - Full semantic index construction was interrupted.
 - Semantic hybrid and cross-encoder reranking still require
   end-to-end validation.
@@ -252,3 +265,21 @@ The focused regression suite passed all 136 tests.
 - The installed PyArrow version differs from the pinned
   requirements; its relationship to checksum failures is
   not established.
+
+## Live validation
+
+The BM25 agentic workflow was validated with Claude Sonnet 4.5
+on AWS Bedrock against the full 24,766-chunk SEC corpus.
+
+- All four research tasks completed.
+- Retrieved 15 unique evidence chunks.
+- Returned 14 citations covering NVIDIA and AMD for FY2022-2024.
+- Completed using two LLM calls without reported errors.
+- Used --max-output-tokens 4096 for complete synthesis.
+
+Planner section identifiers are normalized to canonical corpus IDs.
+Retrieval retries relax section filters while retaining company
+and fiscal-year constraints.
+
+Citation ID validation does not establish factual entailment.
+Semantic retrieval and reranking validation remain pending.

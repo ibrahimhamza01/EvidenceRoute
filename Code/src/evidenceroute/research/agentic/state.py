@@ -2,7 +2,7 @@
 
 from typing import TypedDict
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from evidenceroute.schemas import RetrievalResult
 
@@ -14,6 +14,28 @@ class ResearchTask(BaseModel):
     tickers: list[str] | None = None
     fiscal_years: list[int] | None = None
     section_ids: list[str] | None = None
+
+    @field_validator("section_ids")
+    @classmethod
+    def normalize_section_ids(cls, values):
+        if values is None:
+            return None
+
+        normalized = []
+
+        for value in values:
+            value = value.strip().lower()
+            value = value.replace(" ", "_")
+
+            if not value:
+                continue
+
+            if not value.startswith("item_"):
+                value = "item_" + value
+
+            normalized.append(value)
+
+        return list(dict.fromkeys(normalized)) or None
 
 
 class ResearchPlan(BaseModel):

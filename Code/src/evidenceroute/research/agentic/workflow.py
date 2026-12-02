@@ -158,7 +158,11 @@ def build_research_workflow(
                     ),
                     tickers=task.tickers,
                     fiscal_years=task.fiscal_years,
-                    section_ids=task.section_ids,
+                    section_ids=(
+                        task.section_ids
+                        if attempts[index] == 1
+                        else None
+                    ),
                 )
 
                 results = invoke_tool(

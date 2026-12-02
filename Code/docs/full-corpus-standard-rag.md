@@ -52,9 +52,21 @@ Indexes are stored locally and excluded from Git.
 
 New live research workflows use Claude Sonnet 4.5.
 
-Configure ANTHROPIC_API_KEY in the environment.
-ANTHROPIC_BASE_URL is optional for compatible shared endpoints.
-ANTHROPIC_MODEL defaults to claude-sonnet-4-5.
+For live execution using AWS Bedrock, configure authorized AWS
+credentials and set the following environment variables:
+
+    export CLAUDE_PROVIDER=bedrock
+    export BEDROCK_REGION=us-east-1
+    export BEDROCK_MODEL_ID=us.anthropic.claude-sonnet-4-5-20250929-v1:0
+
+Use --provider claude in the RAG CLI.
+Live execution makes paid Bedrock requests.
+Never commit AWS credentials.
+
+For direct Anthropic API access, set CLAUDE_PROVIDER=anthropic
+and configure ANTHROPIC_API_KEY securely.
+ANTHROPIC_BASE_URL and ANTHROPIC_MODEL are optional.
+
 
 Never commit API credentials.
 
@@ -141,7 +153,7 @@ See [Agentic RAG](agentic-rag.md).
 - BM25 full-corpus integration validated.
 - Hashing-based hybrid integration validated.
 - Claude client validated using mocked SDK responses.
-- Live Claude execution awaits provider credentials.
+- Live Claude Sonnet 4.5 execution validated using AWS Bedrock.
 - Full semantic indexing and reranking validation remain pending.
 - Valid citation IDs do not establish factual entailment.
 - Local corpus checksum regression failures remain unresolved.
