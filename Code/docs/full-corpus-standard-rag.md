@@ -48,13 +48,13 @@ not a semantic embedding model.
 Semantic retrieval uses BAAI/bge-small-en-v1.5 by default.
 Indexes are stored locally and excluded from Git.
 
-## Claude Sonnet 4.6
+## Claude Sonnet 4.5
 
-New live research workflows use Claude Sonnet 4.6.
+New live research workflows use Claude Sonnet 4.5.
 
 Configure ANTHROPIC_API_KEY in the environment.
 ANTHROPIC_BASE_URL is optional for compatible shared endpoints.
-ANTHROPIC_MODEL defaults to claude-sonnet-4-6.
+ANTHROPIC_MODEL defaults to claude-sonnet-4-5.
 
 Never commit API credentials.
 

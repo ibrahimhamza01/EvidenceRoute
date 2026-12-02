@@ -114,7 +114,7 @@ def test_metrics_record_llm_token_usage(monkeypatch):
         kwargs["llm_result_callback"](
             LLMResult(
                 text="Test answer",
-                model_name="claude-sonnet-4-6",
+                model_name="claude-sonnet-4-5",
                 latency_seconds=0.25,
                 input_tokens=120,
                 output_tokens=80,
@@ -143,7 +143,7 @@ def test_metrics_record_llm_token_usage(monkeypatch):
 
     metrics = collected[0]
 
-    assert metrics.model_name == "claude-sonnet-4-6"
+    assert metrics.model_name == "claude-sonnet-4-5"
     assert metrics.input_tokens == 120
     assert metrics.output_tokens == 80
     assert metrics.total_tokens == 200

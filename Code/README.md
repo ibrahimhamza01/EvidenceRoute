@@ -91,7 +91,7 @@ PYTHONPATH=Code/src python Code/scripts/train_routers.py --questions data/benchm
 
 ## Full-corpus research workflows
 
-New Issue #15 live workflows use Claude Sonnet 4.6.
+New Issue #15 live workflows use Claude Sonnet 4.5.
 
     python Code/scripts/run_standard_rag.py --question "NVIDIA export risks" --provider mock
 

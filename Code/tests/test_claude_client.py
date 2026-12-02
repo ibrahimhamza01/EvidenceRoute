@@ -30,7 +30,7 @@ def test_empty_prompt(mock_sdk):
 def test_claude_generation(mock_sdk):
     mock_sdk.return_value.messages.create.return_value = (
         SimpleNamespace(
-            model="claude-sonnet-4-6",
+            model="claude-sonnet-4-5",
             content=[
                 SimpleNamespace(
                     type="text",
@@ -46,14 +46,14 @@ def test_claude_generation(mock_sdk):
 
     client = ClaudeClient(
         api_key="test-key",
-        model_name="claude-sonnet-4-6",
+        model_name="claude-sonnet-4-5",
         max_tokens=512,
     )
 
     result = client.generate("Analyze SEC evidence.")
 
     assert result.text == "Supported SEC answer [chunk:a1]."
-    assert result.model_name == "claude-sonnet-4-6"
+    assert result.model_name == "claude-sonnet-4-5"
     assert result.input_tokens == 100
     assert result.output_tokens == 25
     assert result.latency_seconds >= 0
@@ -61,7 +61,7 @@ def test_claude_generation(mock_sdk):
     request = mock_sdk.return_value.messages.create.call_args.kwargs
 
     assert request["max_tokens"] == 512
-    assert request["model"] == "claude-sonnet-4-6"
+    assert request["model"] == "claude-sonnet-4-5"
 
 
 @patch("anthropic.Anthropic")

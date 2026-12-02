@@ -111,7 +111,7 @@ when using full-corpus hybrid retrieval.
 
 Configure ANTHROPIC_API_KEY securely in the environment.
 For compatible shared endpoints, configure ANTHROPIC_BASE_URL.
-The default model is claude-sonnet-4-6.
+The default model is claude-sonnet-4-5.
 
     python Code/scripts/run_agentic_rag.py \
       --question "Compare NVIDIA and AMD export control risks across FY2022-2024." \

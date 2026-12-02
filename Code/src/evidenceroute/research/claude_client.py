@@ -28,7 +28,7 @@ class ClaudeClient:
         self.model_name = (
             model_name
             or os.getenv("ANTHROPIC_MODEL")
-            or "claude-sonnet-4-6"
+            or "claude-sonnet-4-5"
         )
 
         self.base_url = (

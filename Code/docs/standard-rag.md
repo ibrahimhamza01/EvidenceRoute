@@ -1,7 +1,7 @@
 # Standard RAG — EvidenceRoute
 
 > **Issue #15 update:** New full-corpus live workflows use Claude
-> Sonnet 4.6. See the [full-corpus Standard RAG guide](full-corpus-standard-rag.md)
+> Sonnet 4.5. See the [full-corpus Standard RAG guide](full-corpus-standard-rag.md)
 > and [Agentic RAG guide](agentic-rag.md).
 > Gemini documentation below describes the legacy Issue #5 interface.
 
