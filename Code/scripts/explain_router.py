@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Integrated Gradients for the main-run DistilBERT routers (Issue #23). No training.
 
-Models: data/models/transformer-router/seed_{42,43,44} (routing train only).
+Models: data/models/routing_transformer/seed_{42,43,44} (routing train only).
 Questions: routing test (112) and benchmark dev (44); on heldout, only the questions each
 seed already misrouted in Code/results/routing_transformer/metrics.json, with that seed's model.
 
@@ -33,7 +33,7 @@ from evidenceroute.routing.transformer import LABELS, TransformerRouter
 ROOT = Path(__file__).resolve().parents[2]
 ROUTING = ROOT / "data/routing/questions.csv"
 BENCHMARK = ROOT / "data/benchmark/questions.csv"
-MODEL_DIR = ROOT / "data/models/transformer-router"
+MODEL_DIR = ROOT / "data/models/routing_transformer"
 RESULTS = ROOT / "Code/results/routing_transformer"
 SEEDS = [42, 43, 44]
 N_STEPS = 50
