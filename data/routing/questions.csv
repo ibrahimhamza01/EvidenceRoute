@@ -1,0 +1,400 @@
+question_id,question,scope,template_id,split,review_status
+r0001,What was ExxonMobil's number of employees in FY2022?,simple,rt_s01,train,approved
+r0002,What was AMD's operating income in fiscal 2024?,simple,rt_s01,train,approved
+r0003,What was Pfizer's share repurchases in FY2023?,simple,rt_s01,train,approved
+r0004,What was Procter & Gamble's total revenue in 2024?,simple,rt_s01,train,approved
+r0005,What was Walmart's goodwill in fiscal 2022?,simple,rt_s01,train,approved
+r0006,What was Apple's research and development spending in fiscal year 2023?,simple,rt_s01,train,approved
+r0007,What was ExxonMobil's research and development spending in 2023?,simple,rt_s01,train,approved
+r0008,How does Cisco describe its climate-related risks in its fiscal year 2022 10-K?,simple,rt_s02,train,approved
+r0009,How does Alphabet describe its reportable segments in its 2024 10-K?,simple,rt_s02,train,approved
+r0010,How does Goldman Sachs describe its export control risks in its FY2024 10-K?,simple,rt_s02,train,approved
+r0011,How does UnitedHealth describe its regulatory risks in its fiscal year 2024 10-K?,simple,rt_s02,train,approved
+r0012,How does Meta describe its major customers in its fiscal 2022 10-K?,simple,rt_s02,train,approved
+r0013,How does Deere describe its artificial intelligence strategy in its fiscal 2023 10-K?,simple,rt_s02,train,approved
+r0014,How does AMD describe its capital allocation priorities in its FY2022 10-K?,simple,rt_s02,train,approved
+r0015,"In fiscal year 2024, what did Amazon report about foreign currency risk?",simple,rt_s03,train,approved
+r0016,"In FY2022, what did Bank of America report about artificial intelligence strategy?",simple,rt_s03,train,approved
+r0017,"In fiscal year 2022, what did Cisco report about major customers?",simple,rt_s03,train,approved
+r0018,"In fiscal 2022, what did Caterpillar report about reportable segments?",simple,rt_s03,train,approved
+r0019,"In fiscal year 2023, what did JPMorgan Chase report about cybersecurity risks?",simple,rt_s03,train,approved
+r0020,"In FY2023, what did Johnson & Johnson report about inflation risks?",simple,rt_s03,train,approved
+r0021,"In 2022, what did AMD report about competitive risks?",simple,rt_s03,train,approved
+r0022,What were AMD's capital expenditures and operating income in 2023?,simple,rt_s04,train,approved
+r0023,What were Intel's goodwill and share repurchases in fiscal 2022?,simple,rt_s04,train,approved
+r0024,What were Microsoft's long-term debt and net income in FY2024?,simple,rt_s04,train,approved
+r0025,What were Pfizer's inventory and share repurchases in fiscal year 2022?,simple,rt_s04,train,approved
+r0026,What were Costco's cash and cash equivalents and inventory in fiscal 2022?,simple,rt_s04,train,approved
+r0027,What were Microsoft's dividend payments and cash and cash equivalents in fiscal year 2024?,simple,rt_s04,train,approved
+r0028,What were Amazon's capital expenditures and share repurchases in FY2024?,simple,rt_s04,train,approved
+r0029,Summarize the MD&A of Goldman Sachs's fiscal 2023 filing.,simple,rt_s05,eval,approved
+r0030,Summarize the MD&A of Meta's fiscal 2024 filing.,simple,rt_s05,eval,approved
+r0031,Summarize the business overview of AMD's FY2023 filing.,simple,rt_s05,eval,approved
+r0032,Summarize the MD&A of Home Depot's 2023 filing.,simple,rt_s05,eval,approved
+r0033,Summarize the risk factors section of JPMorgan Chase's FY2023 filing.,simple,rt_s05,eval,approved
+r0034,Summarize the risk factors section of AMD's fiscal year 2023 filing.,simple,rt_s05,eval,approved
+r0035,Summarize the risk factors section of Procter & Gamble's 2023 filing.,simple,rt_s05,eval,approved
+r0036,"According to Meta's fiscal year 2023 annual report, how did its cash and cash equivalents change from the prior year?",simple,rt_s06,eval,approved
+r0037,"According to Apple's 2024 annual report, how did its total revenue change from the prior year?",simple,rt_s06,eval,approved
+r0038,"According to Microsoft's fiscal year 2022 annual report, how did its inventory change from the prior year?",simple,rt_s06,eval,approved
+r0039,"According to ConocoPhillips's 2024 annual report, how did its long-term debt change from the prior year?",simple,rt_s06,eval,approved
+r0040,"According to NVIDIA's 2023 annual report, how did its dividend payments change from the prior year?",simple,rt_s06,eval,approved
+r0041,"According to Walmart's fiscal year 2022 annual report, how did its net income change from the prior year?",simple,rt_s06,eval,approved
+r0042,"According to AMD's FY2023 annual report, how did its dividend payments change from the prior year?",simple,rt_s06,eval,approved
+r0043,Does Alphabet's FY2022 10-K mention reportable segments?,simple,rt_s07,train,approved
+r0044,Does Apple's 2024 10-K mention pricing pressure?,simple,rt_s07,train,approved
+r0045,Does Amazon's FY2023 10-K mention major customers?,simple,rt_s07,train,approved
+r0046,Does Cisco's FY2022 10-K mention export control risks?,simple,rt_s07,train,approved
+r0047,Does JPMorgan Chase's 2022 10-K mention cybersecurity risks?,simple,rt_s07,train,approved
+r0048,Does Goldman Sachs's FY2024 10-K mention reportable segments?,simple,rt_s07,train,approved
+r0049,Does Goldman Sachs's FY2023 10-K mention interest rate risk?,simple,rt_s07,train,approved
+r0050,Which risks related to climate-related risks does Chevron list in FY2023?,simple,rt_s08,train,approved
+r0051,Which risks related to export control risks does Intel list in fiscal year 2023?,simple,rt_s08,train,approved
+r0052,Which risks related to supply chain risks does AMD list in FY2022?,simple,rt_s08,train,approved
+r0053,Which risks related to litigation risks does Cisco list in 2022?,simple,rt_s08,train,approved
+r0054,Which risks related to export control risks does UnitedHealth list in fiscal 2022?,simple,rt_s08,train,approved
+r0055,Which risks related to cybersecurity risks does Microsoft list in fiscal year 2024?,simple,rt_s08,train,approved
+r0056,Which risks related to supply chain risks does JPMorgan Chase list in 2023?,simple,rt_s08,train,approved
+r0057,Who oversees data privacy at ConocoPhillips according to its 2024 filing?,simple,rt_s09,train,approved
+r0058,Who oversees climate-related risk at Costco according to its 2023 filing?,simple,rt_s09,train,approved
+r0059,Who oversees enterprise risk management at Meta according to its fiscal year 2023 filing?,simple,rt_s09,train,approved
+r0060,Who oversees internal controls over financial reporting at Caterpillar according to its 2023 filing?,simple,rt_s09,train,approved
+r0061,Who oversees internal controls over financial reporting at Cisco according to its fiscal year 2024 filing?,simple,rt_s09,train,approved
+r0062,Who oversees enterprise risk management at Costco according to its FY2023 filing?,simple,rt_s09,train,approved
+r0063,Who oversees climate-related risk at Caterpillar according to its 2022 filing?,simple,rt_s09,train,approved
+r0064,"Walmart, FY2024: supply chain risks?",simple,rt_s10,eval,approved
+r0065,"Walmart, fiscal year 2022: regulatory risks?",simple,rt_s10,eval,approved
+r0066,"Meta, 2023: climate-related risks?",simple,rt_s10,eval,approved
+r0067,"Pfizer, FY2024: reportable segments?",simple,rt_s10,eval,approved
+r0068,"Pfizer, FY2022: regulatory risks?",simple,rt_s10,eval,approved
+r0069,"Meta, 2023: reportable segments?",simple,rt_s10,eval,approved
+r0070,"ConocoPhillips, FY2024: inflation risks?",simple,rt_s10,eval,approved
+r0071,Tell me about ExxonMobil's cybersecurity risks and how it affects the business in fiscal year 2022.,simple,rt_s11,train,approved
+r0072,Tell me about ConocoPhillips's pricing pressure and how it affects the business in fiscal 2022.,simple,rt_s11,train,approved
+r0073,Tell me about NVIDIA's inflation risks and how it affects the business in fiscal 2024.,simple,rt_s11,train,approved
+r0074,Tell me about Amazon's climate-related risks and how it affects the business in fiscal year 2023.,simple,rt_s11,train,approved
+r0075,Tell me about Meta's litigation risks and how it affects the business in 2024.,simple,rt_s11,train,approved
+r0076,Tell me about Amazon's pricing pressure and how it affects the business in fiscal 2023.,simple,rt_s11,train,approved
+r0077,Tell me about ExxonMobil's inflation risks and how it affects the business in FY2024.,simple,rt_s11,train,approved
+r0078,What does NVIDIA say about export control risks and litigation risks in its 2022 risk factors?,simple,rt_s12,train,approved
+r0079,What does Apple say about inflation risks and export control risks in its 2023 risk factors?,simple,rt_s12,train,approved
+r0080,What does Alphabet say about cybersecurity risks and interest rate risk in its fiscal year 2023 risk factors?,simple,rt_s12,train,approved
+r0081,What does Pfizer say about inflation risks and competitive risks in its fiscal year 2023 risk factors?,simple,rt_s12,train,approved
+r0082,What does ConocoPhillips say about foreign currency risk and supply chain risks in its 2023 risk factors?,simple,rt_s12,train,approved
+r0083,What does AMD say about cybersecurity risks and inflation risks in its 2022 risk factors?,simple,rt_s12,train,approved
+r0084,What does Microsoft say about cybersecurity risks and foreign currency risk in its 2024 risk factors?,simple,rt_s12,train,approved
+r0085,Give the figure UnitedHealth reported for number of employees in fiscal 2024.,simple,rt_s13,eval,approved
+r0086,Give the figure Meta reported for share repurchases in fiscal year 2022.,simple,rt_s13,eval,approved
+r0087,Give the figure Cisco reported for research and development spending in fiscal 2022.,simple,rt_s13,eval,approved
+r0088,Give the figure Alphabet reported for dividend payments in fiscal 2023.,simple,rt_s13,eval,approved
+r0089,Give the figure Microsoft reported for inventory in fiscal year 2023.,simple,rt_s13,eval,approved
+r0090,Give the figure Goldman Sachs reported for cash and cash equivalents in fiscal year 2023.,simple,rt_s13,eval,approved
+r0091,Give the figure Pfizer reported for cash and cash equivalents in 2024.,simple,rt_s13,eval,approved
+r0092,Is export control risks discussed in Cisco's Item 1C cybersecurity section for fiscal 2024?,simple,rt_s14,eval,approved
+r0093,Is litigation risks discussed in Pfizer's MD&A for 2023?,simple,rt_s14,eval,approved
+r0094,Is capital allocation priorities discussed in Home Depot's risk factors section for fiscal year 2023?,simple,rt_s14,eval,approved
+r0095,Is sustainability goals discussed in Deere's financial statements for 2022?,simple,rt_s14,eval,approved
+r0096,Is human capital programs discussed in Bank of America's Item 1C cybersecurity section for fiscal year 2024?,simple,rt_s14,eval,approved
+r0097,Is climate-related risks discussed in UnitedHealth's risk factors section for 2024?,simple,rt_s14,eval,approved
+r0098,Is competitive risks discussed in AMD's business overview for FY2024?,simple,rt_s14,eval,approved
+r0099,List the significant subsidiaries disclosed by JPMorgan Chase in fiscal 2024.,simple,rt_s15,train,approved
+r0100,List the manufacturing locations disclosed by ConocoPhillips in fiscal 2023.,simple,rt_s15,train,approved
+r0101,List the manufacturing locations disclosed by Amazon in fiscal 2024.,simple,rt_s15,train,approved
+r0102,List the manufacturing locations disclosed by Pfizer in fiscal year 2022.,simple,rt_s15,train,approved
+r0103,List the reportable segments disclosed by Alphabet in fiscal 2022.,simple,rt_s15,train,approved
+r0104,List the significant subsidiaries disclosed by NVIDIA in fiscal 2024.,simple,rt_s15,train,approved
+r0105,List the reportable segments disclosed by Visa in fiscal year 2024.,simple,rt_s15,train,approved
+r0106,"Did Procter & Gamble change its approach to pricing pressure during fiscal 2022, based on that year's 10-K?",simple,rt_s16,train,approved
+r0107,"Did Amazon change its approach to human capital programs during fiscal year 2024, based on that year's 10-K?",simple,rt_s16,train,approved
+r0108,"Did ExxonMobil change its approach to reportable segments during FY2023, based on that year's 10-K?",simple,rt_s16,train,approved
+r0109,"Did JPMorgan Chase change its approach to artificial intelligence strategy during fiscal year 2024, based on that year's 10-K?",simple,rt_s16,train,approved
+r0110,"Did Microsoft change its approach to export control risks during fiscal 2024, based on that year's 10-K?",simple,rt_s16,train,approved
+r0111,"Did Chevron change its approach to litigation risks during fiscal year 2024, based on that year's 10-K?",simple,rt_s16,train,approved
+r0112,"Did Intel change its approach to regulatory risks during fiscal year 2023, based on that year's 10-K?",simple,rt_s16,train,approved
+r0113,What explanation does JPMorgan Chase give for its cash and cash equivalents in fiscal year 2024?,simple,rt_s17,train,approved
+r0114,What explanation does Costco give for its cash and cash equivalents in 2024?,simple,rt_s17,train,approved
+r0115,What explanation does Caterpillar give for its dividend payments in FY2023?,simple,rt_s17,train,approved
+r0116,What explanation does UnitedHealth give for its cash and cash equivalents in fiscal 2022?,simple,rt_s17,train,approved
+r0117,What explanation does UnitedHealth give for its operating income in fiscal year 2022?,simple,rt_s17,train,approved
+r0118,What explanation does Goldman Sachs give for its number of employees in fiscal 2023?,simple,rt_s17,train,approved
+r0119,What explanation does Deere give for its net income in 2022?,simple,rt_s17,train,approved
+r0120,How much did Johnson & Johnson report for net income in fiscal 2023?,simple,rt_s18,train,approved
+r0121,How much did Costco report for goodwill in 2024?,simple,rt_s18,train,approved
+r0122,How much did Costco report for net income in fiscal 2023?,simple,rt_s18,train,approved
+r0123,How much did Visa report for number of employees in FY2023?,simple,rt_s18,train,approved
+r0124,How much did Intel report for number of employees in FY2022?,simple,rt_s18,train,approved
+r0125,How much did Alphabet report for inventory in 2023?,simple,rt_s18,train,approved
+r0126,How much did Bank of America report for capital expenditures in fiscal 2024?,simple,rt_s18,train,approved
+r0127,Compare Bank of America and AMD on climate-related risks in 2024.,multi_source,rt_m01,train,approved
+r0128,Compare ExxonMobil and Intel on major customers in fiscal 2022.,multi_source,rt_m01,train,approved
+r0129,Compare Visa and ExxonMobil on pricing pressure in FY2023.,multi_source,rt_m01,train,approved
+r0130,Compare JPMorgan Chase and Deere on artificial intelligence strategy in fiscal year 2022.,multi_source,rt_m01,train,approved
+r0131,Compare Caterpillar and Chevron on climate-related risks in FY2024.,multi_source,rt_m01,train,approved
+r0132,Compare UnitedHealth and ConocoPhillips on artificial intelligence strategy in fiscal 2022.,multi_source,rt_m01,train,approved
+r0133,Compare Walmart and Meta on foreign currency risk in FY2022.,multi_source,rt_m01,train,approved
+r0134,How did Visa's inventory change from 2022 to FY2024?,multi_source,rt_m02,train,approved
+r0135,How did ConocoPhillips's total revenue change from FY2022 to 2023?,multi_source,rt_m02,train,approved
+r0136,How did Deere's capital expenditures change from fiscal year 2022 to 2024?,multi_source,rt_m02,train,approved
+r0137,How did Deere's research and development spending change from fiscal year 2023 to fiscal 2024?,multi_source,rt_m02,train,approved
+r0138,How did Johnson & Johnson's capital expenditures change from fiscal year 2022 to 2024?,multi_source,rt_m02,train,approved
+r0139,How did JPMorgan Chase's total revenue change from 2023 to fiscal year 2024?,multi_source,rt_m02,train,approved
+r0140,How did Microsoft's net income change from FY2022 to FY2023?,multi_source,rt_m02,train,approved
+r0141,Which of Goldman Sachs or ConocoPhillips reported higher dividend payments in fiscal 2024?,multi_source,rt_m03,train,approved
+r0142,Which of Alphabet or Johnson & Johnson reported higher net income in FY2023?,multi_source,rt_m03,train,approved
+r0143,Which of JPMorgan Chase or ExxonMobil reported higher net income in fiscal 2023?,multi_source,rt_m03,train,approved
+r0144,Which of NVIDIA or UnitedHealth reported higher research and development spending in fiscal 2024?,multi_source,rt_m03,train,approved
+r0145,Which of Visa or Johnson & Johnson reported higher total revenue in 2024?,multi_source,rt_m03,train,approved
+r0146,Which of Microsoft or Home Depot reported higher cash and cash equivalents in fiscal year 2024?,multi_source,rt_m03,train,approved
+r0147,Which of Costco or ExxonMobil reported higher goodwill in FY2023?,multi_source,rt_m03,train,approved
+r0148,"What do Walmart, Intel and AMD say about artificial intelligence strategy in their 2023 filings?",multi_source,rt_m04,eval,approved
+r0149,"What do Walmart, Home Depot and Deere say about inflation risks in their fiscal year 2022 filings?",multi_source,rt_m04,eval,approved
+r0150,"What do Costco, Meta and Goldman Sachs say about sustainability goals in their fiscal year 2024 filings?",multi_source,rt_m04,eval,approved
+r0151,"What do UnitedHealth, Meta and Johnson & Johnson say about regulatory risks in their fiscal year 2022 filings?",multi_source,rt_m04,eval,approved
+r0152,"What do ConocoPhillips, JPMorgan Chase and Meta say about sustainability goals in their fiscal 2023 filings?",multi_source,rt_m04,eval,approved
+r0153,"What do Microsoft, Chevron and ExxonMobil say about major customers in their FY2024 filings?",multi_source,rt_m04,eval,approved
+r0154,"What do AMD, Alphabet and Microsoft say about sustainability goals in their fiscal 2023 filings?",multi_source,rt_m04,eval,approved
+r0155,"How has Bank of America described major customers across fiscal 2022, 2023 and 2024?",multi_source,rt_m05,train,approved
+r0156,"How has NVIDIA described regulatory risks across fiscal 2022, 2023 and 2024?",multi_source,rt_m05,train,approved
+r0157,"How has ConocoPhillips described climate-related risks across fiscal 2022, 2023 and 2024?",multi_source,rt_m05,train,approved
+r0158,"How has ConocoPhillips described litigation risks across fiscal 2022, 2023 and 2024?",multi_source,rt_m05,train,approved
+r0159,"How has Alphabet described sustainability goals across fiscal 2022, 2023 and 2024?",multi_source,rt_m05,train,approved
+r0160,"How has ConocoPhillips described reportable segments across fiscal 2022, 2023 and 2024?",multi_source,rt_m05,train,approved
+r0161,"How has Bank of America described interest rate risk across fiscal 2022, 2023 and 2024?",multi_source,rt_m05,train,approved
+r0162,"In fiscal year 2024, did Walmart or Meta discuss sustainability goals more extensively?",multi_source,rt_m06,train,approved
+r0163,"In FY2024, did Amazon or Alphabet discuss major customers more extensively?",multi_source,rt_m06,train,approved
+r0164,"In fiscal year 2024, did Costco or Pfizer discuss cybersecurity risks more extensively?",multi_source,rt_m06,train,approved
+r0165,"In 2022, did Goldman Sachs or ExxonMobil discuss capital allocation priorities more extensively?",multi_source,rt_m06,train,approved
+r0166,"In FY2023, did Meta or Bank of America discuss foreign currency risk more extensively?",multi_source,rt_m06,train,approved
+r0167,"In 2022, did Alphabet or Deere discuss artificial intelligence strategy more extensively?",multi_source,rt_m06,train,approved
+r0168,"In FY2022, did Alphabet or Apple discuss reportable segments more extensively?",multi_source,rt_m06,train,approved
+r0169,Contrast the capital allocation priorities disclosures of Goldman Sachs with those of Visa for fiscal 2022.,multi_source,rt_m07,train,approved
+r0170,Contrast the capital allocation priorities disclosures of Pfizer with those of Home Depot for 2024.,multi_source,rt_m07,train,approved
+r0171,Contrast the sustainability goals disclosures of Alphabet with those of Amazon for 2022.,multi_source,rt_m07,train,approved
+r0172,Contrast the inflation risks disclosures of Walmart with those of Microsoft for fiscal 2024.,multi_source,rt_m07,train,approved
+r0173,Contrast the major customers disclosures of Costco with those of Johnson & Johnson for fiscal 2023.,multi_source,rt_m07,train,approved
+r0174,Contrast the artificial intelligence strategy disclosures of Goldman Sachs with those of Visa for fiscal year 2024.,multi_source,rt_m07,train,approved
+r0175,Contrast the litigation risks disclosures of Pfizer with those of Costco for fiscal 2023.,multi_source,rt_m07,train,approved
+r0176,How does Pfizer's risk factors discussion of litigation risks compare with its MD&A in fiscal year 2023?,multi_source,rt_m08,train,approved
+r0177,How does Meta's risk factors discussion of climate-related risks compare with its MD&A in FY2024?,multi_source,rt_m08,train,approved
+r0178,How does Bank of America's risk factors discussion of regulatory risks compare with its MD&A in 2023?,multi_source,rt_m08,train,approved
+r0179,How does Johnson & Johnson's risk factors discussion of interest rate risk compare with its MD&A in 2022?,multi_source,rt_m08,train,approved
+r0180,How does Goldman Sachs's risk factors discussion of regulatory risks compare with its MD&A in fiscal year 2023?,multi_source,rt_m08,train,approved
+r0181,How does Home Depot's risk factors discussion of cybersecurity risks compare with its MD&A in 2024?,multi_source,rt_m08,train,approved
+r0182,How does AMD's risk factors discussion of competitive risks compare with its MD&A in fiscal year 2024?,multi_source,rt_m08,train,approved
+r0183,"Amazon vs Johnson & Johnson: regulatory risks, FY2024.",multi_source,rt_m09,eval,approved
+r0184,"ExxonMobil vs Cisco: artificial intelligence strategy, 2024.",multi_source,rt_m09,eval,approved
+r0185,"Meta vs JPMorgan Chase: foreign currency risk, fiscal year 2023.",multi_source,rt_m09,eval,approved
+r0186,"Cisco vs Johnson & Johnson: interest rate risk, FY2023.",multi_source,rt_m09,eval,approved
+r0187,"Caterpillar vs Walmart: regulatory risks, fiscal year 2023.",multi_source,rt_m09,eval,approved
+r0188,"Bank of America vs Amazon: interest rate risk, 2024.",multi_source,rt_m09,eval,approved
+r0189,"Walmart vs Pfizer: human capital programs, fiscal year 2023.",multi_source,rt_m09,eval,approved
+r0190,Was Alphabet's capital expenditures larger in 2022 or fiscal year 2024?,multi_source,rt_m10,train,approved
+r0191,Was Pfizer's goodwill larger in fiscal 2023 or 2024?,multi_source,rt_m10,train,approved
+r0192,Was Procter & Gamble's goodwill larger in fiscal year 2023 or FY2024?,multi_source,rt_m10,train,approved
+r0193,Was Goldman Sachs's long-term debt larger in FY2023 or FY2024?,multi_source,rt_m10,train,approved
+r0194,Was Visa's cash and cash equivalents larger in FY2022 or FY2023?,multi_source,rt_m10,train,approved
+r0195,Was Visa's goodwill larger in fiscal 2022 or 2024?,multi_source,rt_m10,train,approved
+r0196,Was Alphabet's operating income larger in fiscal 2022 or 2023?,multi_source,rt_m10,train,approved
+r0197,Track Caterpillar's reportable segments over the three years in the corpus.,multi_source,rt_m11,eval,approved
+r0198,Track Walmart's sustainability goals over the three years in the corpus.,multi_source,rt_m11,eval,approved
+r0199,Track Alphabet's human capital programs over the three years in the corpus.,multi_source,rt_m11,eval,approved
+r0200,Track Bank of America's human capital programs over the three years in the corpus.,multi_source,rt_m11,eval,approved
+r0201,Track Intel's reportable segments over the three years in the corpus.,multi_source,rt_m11,eval,approved
+r0202,Track UnitedHealth's competitive risks over the three years in the corpus.,multi_source,rt_m11,eval,approved
+r0203,Track Intel's competitive risks over the three years in the corpus.,multi_source,rt_m11,eval,approved
+r0204,Do Chevron and Visa face similar export control risks?,multi_source,rt_m12,eval,approved
+r0205,Do ExxonMobil and Chevron face similar foreign currency risk?,multi_source,rt_m12,eval,approved
+r0206,Do Goldman Sachs and Cisco face similar competitive risks?,multi_source,rt_m12,eval,approved
+r0207,Do Amazon and Intel face similar competitive risks?,multi_source,rt_m12,eval,approved
+r0208,Do Chevron and UnitedHealth face similar litigation risks?,multi_source,rt_m12,eval,approved
+r0209,Do NVIDIA and Intel face similar regulatory risks?,multi_source,rt_m12,eval,approved
+r0210,Do Deere and Walmart face similar export control risks?,multi_source,rt_m12,eval,approved
+r0211,What changed in Deere's reportable segments between its FY2023 and fiscal 2024 annual reports?,multi_source,rt_m13,train,approved
+r0212,What changed in Pfizer's foreign currency risk between its 2022 and FY2023 annual reports?,multi_source,rt_m13,train,approved
+r0213,What changed in ExxonMobil's capital allocation priorities between its fiscal year 2023 and FY2024 annual reports?,multi_source,rt_m13,train,approved
+r0214,What changed in Goldman Sachs's major customers between its fiscal 2022 and fiscal 2024 annual reports?,multi_source,rt_m13,train,approved
+r0215,What changed in ExxonMobil's supply chain risks between its fiscal year 2022 and fiscal 2024 annual reports?,multi_source,rt_m13,train,approved
+r0216,What changed in Goldman Sachs's supply chain risks between its fiscal year 2022 and fiscal 2023 annual reports?,multi_source,rt_m13,train,approved
+r0217,What changed in Meta's foreign currency risk between its fiscal year 2022 and fiscal year 2024 annual reports?,multi_source,rt_m13,train,approved
+r0218,"Who reported more goodwill in fiscal year 2022, Home Depot or Procter & Gamble?",multi_source,rt_m14,train,approved
+r0219,"Who reported more goodwill in fiscal 2022, Procter & Gamble or Johnson & Johnson?",multi_source,rt_m14,train,approved
+r0220,"Who reported more goodwill in 2024, Apple or Visa?",multi_source,rt_m14,train,approved
+r0221,"Who reported more share repurchases in FY2022, Johnson & Johnson or Pfizer?",multi_source,rt_m14,train,approved
+r0222,"Who reported more inventory in fiscal year 2024, Meta or Pfizer?",multi_source,rt_m14,train,approved
+r0223,"Who reported more number of employees in fiscal year 2022, Caterpillar or Home Depot?",multi_source,rt_m14,train,approved
+r0224,"Who reported more long-term debt in 2022, Bank of America or Goldman Sachs?",multi_source,rt_m14,train,approved
+r0225,Both Microsoft and Amazon mention human capital programs in fiscal year 2023; how do their descriptions differ?,multi_source,rt_m15,train,approved
+r0226,Both Bank of America and Home Depot mention export control risks in FY2022; how do their descriptions differ?,multi_source,rt_m15,train,approved
+r0227,Both Visa and JPMorgan Chase mention sustainability goals in fiscal 2024; how do their descriptions differ?,multi_source,rt_m15,train,approved
+r0228,Both JPMorgan Chase and Procter & Gamble mention major customers in 2022; how do their descriptions differ?,multi_source,rt_m15,train,approved
+r0229,Both Amazon and Goldman Sachs mention reportable segments in 2023; how do their descriptions differ?,multi_source,rt_m15,train,approved
+r0230,Both Amazon and Cisco mention foreign currency risk in fiscal 2023; how do their descriptions differ?,multi_source,rt_m15,train,approved
+r0231,Both Costco and UnitedHealth mention artificial intelligence strategy in FY2023; how do their descriptions differ?,multi_source,rt_m15,train,approved
+r0232,How do Goldman Sachs's risk factors on export control risks relate to what its MD&A says in 2024?,multi_source,rt_m16,eval,approved
+r0233,How do Procter & Gamble's risk factors on litigation risks relate to what its MD&A says in FY2024?,multi_source,rt_m16,eval,approved
+r0234,How do Walmart's risk factors on climate-related risks relate to what its MD&A says in fiscal year 2024?,multi_source,rt_m16,eval,approved
+r0235,How do Procter & Gamble's risk factors on litigation risks relate to what its MD&A says in 2023?,multi_source,rt_m16,eval,approved
+r0236,How do ExxonMobil's risk factors on climate-related risks relate to what its MD&A says in fiscal 2024?,multi_source,rt_m16,eval,approved
+r0237,How do NVIDIA's risk factors on competitive risks relate to what its MD&A says in 2023?,multi_source,rt_m16,eval,approved
+r0238,How do Goldman Sachs's risk factors on cybersecurity risks relate to what its MD&A says in FY2024?,multi_source,rt_m16,eval,approved
+r0239,"Rank Intel, Visa and Goldman Sachs by net income in 2023.",multi_source,rt_m17,eval,approved
+r0240,"Rank ConocoPhillips, Apple and NVIDIA by inventory in FY2022.",multi_source,rt_m17,eval,approved
+r0241,"Rank JPMorgan Chase, Bank of America and Cisco by research and development spending in 2024.",multi_source,rt_m17,eval,approved
+r0242,"Rank Bank of America, Pfizer and JPMorgan Chase by goodwill in FY2022.",multi_source,rt_m17,eval,approved
+r0243,"Rank Johnson & Johnson, Meta and Home Depot by dividend payments in fiscal year 2022.",multi_source,rt_m17,eval,approved
+r0244,"Rank UnitedHealth, Procter & Gamble and Pfizer by share repurchases in FY2023.",multi_source,rt_m17,eval,approved
+r0245,"Rank Apple, Cisco and Walmart by share repurchases in FY2024.",multi_source,rt_m17,eval,approved
+r0246,Did Pfizer's view of interest rate risk shift after FY2022?,multi_source,rt_m18,train,approved
+r0247,Did UnitedHealth's view of foreign currency risk shift after 2022?,multi_source,rt_m18,train,approved
+r0248,Did Goldman Sachs's view of litigation risks shift after FY2022?,multi_source,rt_m18,train,approved
+r0249,Did Pfizer's view of inflation risks shift after fiscal 2022?,multi_source,rt_m18,train,approved
+r0250,Did JPMorgan Chase's view of cybersecurity risks shift after fiscal year 2023?,multi_source,rt_m18,train,approved
+r0251,Did Deere's view of interest rate risk shift after FY2023?,multi_source,rt_m18,train,approved
+r0252,Did Home Depot's view of litigation risks shift after fiscal 2023?,multi_source,rt_m18,train,approved
+r0253,What does Amazon say about competitive risks?,multi_source,rt_m19,train,approved
+r0254,What does Pfizer say about human capital programs?,multi_source,rt_m19,train,approved
+r0255,What does ConocoPhillips say about supply chain risks?,multi_source,rt_m19,train,approved
+r0256,What does Procter & Gamble say about inflation risks?,multi_source,rt_m19,train,approved
+r0257,What does Costco say about regulatory risks?,multi_source,rt_m19,train,approved
+r0258,What does Bank of America say about litigation risks?,multi_source,rt_m19,train,approved
+r0259,What does Home Depot say about human capital programs?,multi_source,rt_m19,train,approved
+r0260,How does NVIDIA approach competitive risks in its 10-Ks?,multi_source,rt_m20,train,approved
+r0261,How does JPMorgan Chase approach competitive risks in its 10-Ks?,multi_source,rt_m20,train,approved
+r0262,How does Walmart approach climate-related risks in its 10-Ks?,multi_source,rt_m20,train,approved
+r0263,How does ExxonMobil approach foreign currency risk in its 10-Ks?,multi_source,rt_m20,train,approved
+r0264,How does Home Depot approach inflation risks in its 10-Ks?,multi_source,rt_m20,train,approved
+r0265,How does Intel approach human capital programs in its 10-Ks?,multi_source,rt_m20,train,approved
+r0266,How does Cisco approach major customers in its 10-Ks?,multi_source,rt_m20,train,approved
+r0267,Summarize JPMorgan Chase's disclosures on capital allocation priorities.,multi_source,rt_m21,train,approved
+r0268,Summarize AMD's disclosures on reportable segments.,multi_source,rt_m21,train,approved
+r0269,Summarize Walmart's disclosures on artificial intelligence strategy.,multi_source,rt_m21,train,approved
+r0270,Summarize Cisco's disclosures on cybersecurity risks.,multi_source,rt_m21,train,approved
+r0271,Summarize Meta's disclosures on interest rate risk.,multi_source,rt_m21,train,approved
+r0272,Summarize JPMorgan Chase's disclosures on climate-related risks.,multi_source,rt_m21,train,approved
+r0273,Summarize Meta's disclosures on competitive risks.,multi_source,rt_m21,train,approved
+r0274,Which companies report cybersecurity risks in 2024?,corpus_wide,rt_c01,train,approved
+r0275,Which companies report regulatory risks in fiscal 2024?,corpus_wide,rt_c01,train,approved
+r0276,Which companies report artificial intelligence strategy in 2022?,corpus_wide,rt_c01,train,approved
+r0277,Which companies report pricing pressure in 2023?,corpus_wide,rt_c01,train,approved
+r0278,Which companies report supply chain risks in fiscal 2023?,corpus_wide,rt_c01,train,approved
+r0279,Which companies report export control risks in fiscal year 2024?,corpus_wide,rt_c01,train,approved
+r0280,Which companies report regulatory risks in FY2024?,corpus_wide,rt_c01,train,approved
+r0281,Who mentions litigation risks in their fiscal year 2023 10-K?,corpus_wide,rt_c02,train,approved
+r0282,Who mentions regulatory risks in their fiscal 2022 10-K?,corpus_wide,rt_c02,train,approved
+r0283,Who mentions pricing pressure in their 2023 10-K?,corpus_wide,rt_c02,train,approved
+r0284,Who mentions foreign currency risk in their FY2023 10-K?,corpus_wide,rt_c02,train,approved
+r0285,Who mentions interest rate risk in their 2022 10-K?,corpus_wide,rt_c02,train,approved
+r0286,Who mentions export control risks in their 2022 10-K?,corpus_wide,rt_c02,train,approved
+r0287,Who mentions pricing pressure in their fiscal 2022 10-K?,corpus_wide,rt_c02,train,approved
+r0288,"Among the oil and gas producers, which ones discuss capital allocation priorities?",corpus_wide,rt_c03,eval,approved
+r0289,"Among the healthcare companies, which ones discuss competitive risks?",corpus_wide,rt_c03,eval,approved
+r0290,"Among the healthcare companies, which ones discuss reportable segments?",corpus_wide,rt_c03,eval,approved
+r0291,"Among the oil and gas producers, which ones discuss human capital programs?",corpus_wide,rt_c03,eval,approved
+r0292,"Among the oil and gas producers, which ones discuss major customers?",corpus_wide,rt_c03,eval,approved
+r0293,"Among the technology firms, which ones discuss human capital programs?",corpus_wide,rt_c03,eval,approved
+r0294,"Among the drugmakers, which ones discuss sustainability goals?",corpus_wide,rt_c03,eval,approved
+r0295,Does any filer describe competitive risks?,corpus_wide,rt_c04,train,approved
+r0296,Does any filer describe artificial intelligence strategy?,corpus_wide,rt_c04,train,approved
+r0297,Does any filer describe regulatory risks?,corpus_wide,rt_c04,train,approved
+r0298,Does any filer describe cybersecurity risks?,corpus_wide,rt_c04,train,approved
+r0299,Does any filer describe inflation risks?,corpus_wide,rt_c04,train,approved
+r0300,Does any filer describe human capital programs?,corpus_wide,rt_c04,train,approved
+r0301,Does any filer describe supply chain risks?,corpus_wide,rt_c04,train,approved
+r0302,Which filings mention litigation risks?,corpus_wide,rt_c05,train,approved
+r0303,Which filings mention supply chain risks?,corpus_wide,rt_c05,train,approved
+r0304,Which filings mention climate-related risks?,corpus_wide,rt_c05,train,approved
+r0305,Which filings mention interest rate risk?,corpus_wide,rt_c05,train,approved
+r0306,Which filings mention export control risks?,corpus_wide,rt_c05,train,approved
+r0307,Which filings mention human capital programs?,corpus_wide,rt_c05,train,approved
+r0308,Which filings mention regulatory risks?,corpus_wide,rt_c05,train,approved
+r0309,Is there a filer whose FY2024 report highlights foreign currency risk?,corpus_wide,rt_c06,eval,approved
+r0310,Is there a filer whose 2024 report highlights supply chain risks?,corpus_wide,rt_c06,eval,approved
+r0311,Is there a filer whose fiscal year 2024 report highlights litigation risks?,corpus_wide,rt_c06,eval,approved
+r0312,Is there a filer whose FY2023 report highlights inflation risks?,corpus_wide,rt_c06,eval,approved
+r0313,Is there a filer whose fiscal 2023 report highlights inflation risks?,corpus_wide,rt_c06,eval,approved
+r0314,Is there a filer whose 2023 report highlights export control risks?,corpus_wide,rt_c06,eval,approved
+r0315,Is there a filer whose 2024 report highlights reportable segments?,corpus_wide,rt_c06,eval,approved
+r0316,List every firm that discloses export control risks in fiscal 2024.,corpus_wide,rt_c07,train,approved
+r0317,List every firm that discloses foreign currency risk in fiscal year 2023.,corpus_wide,rt_c07,train,approved
+r0318,List every firm that discloses interest rate risk in fiscal year 2023.,corpus_wide,rt_c07,train,approved
+r0319,List every firm that discloses foreign currency risk in FY2022.,corpus_wide,rt_c07,train,approved
+r0320,List every firm that discloses export control risks in FY2024.,corpus_wide,rt_c07,train,approved
+r0321,List every firm that discloses human capital programs in 2023.,corpus_wide,rt_c07,train,approved
+r0322,List every firm that discloses supply chain risks in fiscal year 2024.,corpus_wide,rt_c07,train,approved
+r0323,"Besides Microsoft, who else reports inflation risks?",corpus_wide,rt_c08,train,approved
+r0324,"Besides AMD, who else reports export control risks?",corpus_wide,rt_c08,train,approved
+r0325,"Besides Procter & Gamble, who else reports artificial intelligence strategy?",corpus_wide,rt_c08,train,approved
+r0326,"Besides Meta, who else reports regulatory risks?",corpus_wide,rt_c08,train,approved
+r0327,"Besides Cisco, who else reports artificial intelligence strategy?",corpus_wide,rt_c08,train,approved
+r0328,"Besides AMD, who else reports capital allocation priorities?",corpus_wide,rt_c08,train,approved
+r0329,"Besides Alphabet, who else reports export control risks?",corpus_wide,rt_c08,train,approved
+r0330,How many of the filers discuss inflation risks in FY2022?,corpus_wide,rt_c09,train,approved
+r0331,How many of the filers discuss reportable segments in 2023?,corpus_wide,rt_c09,train,approved
+r0332,How many of the filers discuss supply chain risks in fiscal 2024?,corpus_wide,rt_c09,train,approved
+r0333,How many of the filers discuss interest rate risk in fiscal 2022?,corpus_wide,rt_c09,train,approved
+r0334,How many of the filers discuss artificial intelligence strategy in fiscal year 2023?,corpus_wide,rt_c09,train,approved
+r0335,How many of the filers discuss major customers in fiscal 2022?,corpus_wide,rt_c09,train,approved
+r0336,How many of the filers discuss regulatory risks in fiscal 2024?,corpus_wide,rt_c09,train,approved
+r0337,"Across all the 10-Ks, where is export control risks discussed?",corpus_wide,rt_c10,train,approved
+r0338,"Across all the 10-Ks, where is regulatory risks discussed?",corpus_wide,rt_c10,train,approved
+r0339,"Across all the 10-Ks, where is sustainability goals discussed?",corpus_wide,rt_c10,train,approved
+r0340,"Across all the 10-Ks, where is competitive risks discussed?",corpus_wide,rt_c10,train,approved
+r0341,"Across all the 10-Ks, where is artificial intelligence strategy discussed?",corpus_wide,rt_c10,train,approved
+r0342,"Across all the 10-Ks, where is inflation risks discussed?",corpus_wide,rt_c10,train,approved
+r0343,"Across all the 10-Ks, where is reportable segments discussed?",corpus_wide,rt_c10,train,approved
+r0344,Which of the chipmakers reported the highest dividend payments in fiscal 2023?,corpus_wide,rt_c11,eval,approved
+r0345,Which of the technology firms reported the highest inventory in fiscal 2023?,corpus_wide,rt_c11,eval,approved
+r0346,Which of the chipmakers reported the highest total revenue in FY2024?,corpus_wide,rt_c11,eval,approved
+r0347,Which of the chipmakers reported the highest capital expenditures in FY2022?,corpus_wide,rt_c11,eval,approved
+r0348,Which of the industrial manufacturers reported the highest share repurchases in 2022?,corpus_wide,rt_c11,eval,approved
+r0349,Which of the banks reported the highest operating income in FY2024?,corpus_wide,rt_c11,eval,approved
+r0350,Which of the oil and gas producers reported the highest goodwill in fiscal year 2024?,corpus_wide,rt_c11,eval,approved
+r0351,Who in the retailers group mentions major customers?,corpus_wide,rt_c12,train,approved
+r0352,Who in the oil and gas producers group mentions foreign currency risk?,corpus_wide,rt_c12,train,approved
+r0353,Who in the energy companies group mentions regulatory risks?,corpus_wide,rt_c12,train,approved
+r0354,Who in the financial firms group mentions major customers?,corpus_wide,rt_c12,train,approved
+r0355,Who in the retailers group mentions competitive risks?,corpus_wide,rt_c12,train,approved
+r0356,Who in the drugmakers group mentions artificial intelligence strategy?,corpus_wide,rt_c12,train,approved
+r0357,Who in the healthcare companies group mentions major customers?,corpus_wide,rt_c12,train,approved
+r0358,Which annual reports from fiscal 2022 talk about reportable segments?,corpus_wide,rt_c13,train,approved
+r0359,Which annual reports from fiscal year 2024 talk about litigation risks?,corpus_wide,rt_c13,train,approved
+r0360,Which annual reports from FY2024 talk about regulatory risks?,corpus_wide,rt_c13,train,approved
+r0361,Which annual reports from fiscal year 2024 talk about reportable segments?,corpus_wide,rt_c13,train,approved
+r0362,Which annual reports from FY2024 talk about foreign currency risk?,corpus_wide,rt_c13,train,approved
+r0363,Which annual reports from fiscal year 2023 talk about cybersecurity risks?,corpus_wide,rt_c13,train,approved
+r0364,Which annual reports from fiscal year 2022 talk about cybersecurity risks?,corpus_wide,rt_c13,train,approved
+r0365,Find all disclosures of major customers in the FY2022 filings.,corpus_wide,rt_c14,train,approved
+r0366,Find all disclosures of foreign currency risk in the fiscal year 2024 filings.,corpus_wide,rt_c14,train,approved
+r0367,Find all disclosures of regulatory risks in the fiscal year 2024 filings.,corpus_wide,rt_c14,train,approved
+r0368,Find all disclosures of regulatory risks in the fiscal year 2023 filings.,corpus_wide,rt_c14,train,approved
+r0369,Find all disclosures of foreign currency risk in the fiscal 2023 filings.,corpus_wide,rt_c14,train,approved
+r0370,Find all disclosures of reportable segments in the FY2022 filings.,corpus_wide,rt_c14,train,approved
+r0371,Find all disclosures of climate-related risks in the FY2022 filings.,corpus_wide,rt_c14,train,approved
+r0372,Are there any banks that flag foreign currency risk as a risk?,corpus_wide,rt_c15,eval,approved
+r0373,Are there any chipmakers that flag cybersecurity risks as a risk?,corpus_wide,rt_c15,eval,approved
+r0374,Are there any energy companies that flag supply chain risks as a risk?,corpus_wide,rt_c15,eval,approved
+r0375,Are there any financial firms that flag supply chain risks as a risk?,corpus_wide,rt_c15,eval,approved
+r0376,Are there any retailers that flag export control risks as a risk?,corpus_wide,rt_c15,eval,approved
+r0377,Are there any financial firms that flag interest rate risk as a risk?,corpus_wide,rt_c15,eval,approved
+r0378,Are there any industrial manufacturers that flag interest rate risk as a risk?,corpus_wide,rt_c15,eval,approved
+r0379,"In the FY2023 reports, who describes reportable segments and inflation risks?",corpus_wide,rt_c16,train,approved
+r0380,"In the FY2023 reports, who describes interest rate risk and climate-related risks?",corpus_wide,rt_c16,train,approved
+r0381,"In the fiscal year 2024 reports, who describes foreign currency risk and cybersecurity risks?",corpus_wide,rt_c16,train,approved
+r0382,"In the fiscal 2024 reports, who describes export control risks and capital allocation priorities?",corpus_wide,rt_c16,train,approved
+r0383,"In the FY2023 reports, who describes major customers and export control risks?",corpus_wide,rt_c16,train,approved
+r0384,"In the FY2023 reports, who describes climate-related risks and litigation risks?",corpus_wide,rt_c16,train,approved
+r0385,"In the fiscal year 2024 reports, who describes artificial intelligence strategy and regulatory risks?",corpus_wide,rt_c16,train,approved
+r0386,Which issuers changed their significant subsidiaries between fiscal 2023 and fiscal 2024?,corpus_wide,rt_c17,train,approved
+r0387,Which issuers changed their principal products between fiscal 2023 and fiscal 2024?,corpus_wide,rt_c17,train,approved
+r0388,Which issuers changed their manufacturing locations between fiscal 2023 and fiscal 2024?,corpus_wide,rt_c17,train,approved
+r0389,Which issuers changed their reportable segments between fiscal 2023 and fiscal 2024?,corpus_wide,rt_c17,train,approved
+r0390,Which issuers changed their pending legal proceedings between fiscal 2023 and fiscal 2024?,corpus_wide,rt_c17,train,approved
+r0391,Which issuers changed their acquisitions between fiscal 2023 and fiscal 2024?,corpus_wide,rt_c17,train,approved
+r0392,Which issuers changed their major customers between fiscal 2023 and fiscal 2024?,corpus_wide,rt_c17,train,approved
+r0393,Show me any company in the dataset that discusses human capital programs.,corpus_wide,rt_c18,eval,approved
+r0394,Show me any company in the dataset that discusses climate-related risks.,corpus_wide,rt_c18,eval,approved
+r0395,Show me any company in the dataset that discusses competitive risks.,corpus_wide,rt_c18,eval,approved
+r0396,Show me any company in the dataset that discusses inflation risks.,corpus_wide,rt_c18,eval,approved
+r0397,Show me any company in the dataset that discusses sustainability goals.,corpus_wide,rt_c18,eval,approved
+r0398,Show me any company in the dataset that discusses export control risks.,corpus_wide,rt_c18,eval,approved
+r0399,Show me any company in the dataset that discusses regulatory risks.,corpus_wide,rt_c18,eval,approved

@@ -219,6 +219,7 @@ __marimo__/
 /data/processed/
 /data/indexes/
 /data/benchmarks/
+/data/models/
 .rlm-runs/
 
 .DS_Store

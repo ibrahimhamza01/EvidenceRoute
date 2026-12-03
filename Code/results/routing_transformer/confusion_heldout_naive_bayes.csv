@@ -1,0 +1,4 @@
+true \ predicted,simple,multi_source,corpus_wide
+simple,6,1,2
+multi_source,4,3,0
+corpus_wide,1,0,4
