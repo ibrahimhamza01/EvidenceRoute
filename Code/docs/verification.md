@@ -270,6 +270,35 @@ python Code/scripts/verification_data.py validate-extraction data/verification/e
      - A second reviewer labels a fresh copy of `labels.csv` and merges with `--second`, which fills
        `second_label` and `second_reviewer`.
   4. Run `validate`.
+- **Extra held-out claims (added after the first labeling round).**
+  - **Why.** Two reviewers labeled the first 120 claims (kappa 0.943), but held-out had only 1
+    `insufficient_evidence` claim against the target of 8.
+  - **What was added.** `Code/scripts/add_heldout_claims.py` appended 14 constructed held-out claims,
+    with labels left blank:
+    - 5 real held-out claims re-cited to an off-topic chunk of the same filing (its cybersecurity section or
+      exhibit index), as `constructed_perturbation` with the original as parent;
+    - 3 cited claims about a metric the cited chunk does not report;
+    - 2 uncited claims about things absent from the answer's generation evidence;
+    - 4 claims of other kinds, mixed in so the labeler cannot assume what the new claims are: 2 faithful
+      restatements, 1 changed figure and 1 added unbacked detail.
+  - **Intent is not a label.** Each claim's intended type is recorded only in `perturbations.csv`. The gold
+    label is what the reviewers decide from the evidence, so some of these may not end up
+    `insufficient_evidence`.
+  - **How to recognise them.** Their IDs end in `-e1` (perturbations) or contain `-e1m` (hand-written).
+  - **Append-only.** The script only appends rows to `claims.csv` and `perturbations.csv`. It checks that the
+    existing rows are byte-for-byte unchanged, and refuses to run again once the IDs exist.
+  - **Labeling.** They are labeled from a separate sheet that leaves out the first round's claims and uses
+    new sheet IDs (`E001`…), then merged with the same `merge-labels` command:
+
+    ```bash
+    python Code/scripts/verification_data.py labeling-sheet --out-dir ~/er-verification-runs/labeling-extra \
+      --exclude-key ~/er-verification-runs/labeling/labeling-key.csv --id-prefix E --seed 31
+    python Code/scripts/verification_data.py merge-labels ~/er-verification-runs/labeling-extra/labels.csv \
+      --key ~/er-verification-runs/labeling-extra/labeling-key.csv            # add --second for reviewer 2
+    ```
+
+  - **Caveat for reporting.** These claims were designed after the first labels were seen, to fill one
+    label. Held-out results should be reported both with and without them.
 - **Extraction check.** Precision and recall of `extract_claims` against `is_factual_claim = yes` rows
   (matched by normalized span text), plus citation-association accuracy (`expected_chunk_ids`, with `none`
   for uncited). These are computed only for answers whose rows are all annotated.
@@ -283,7 +312,7 @@ python Code/scripts/verification_data.py validate-extraction data/verification/e
 - **Generation context.** Only RLM reports in the current format (`inspected_evidence_ids`) carry their
   generation context. Older RLM answers have context `not_checked`.
 - **Dev context.** Most dev claims come from older-format RLM answers, so their uncited claims cannot be judged
-  against generation evidence. Dev is therefore almost all cited claims. Held-out has 17 uncited claims.
+  against generation evidence. Dev is therefore almost all cited claims. Held-out has 19 uncited claims, 2 of them from the extra round.
 - **Labeling bias from pairs.** A perturbed claim and its parent both appear in the sheet, shuffled apart.
   Seeing a near-identical claim may hint that one of the two was edited. Label each claim from its own
   evidence only.

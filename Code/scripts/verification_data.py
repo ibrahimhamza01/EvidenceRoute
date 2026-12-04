@@ -193,6 +193,11 @@ def labeling_sheet(args) -> int:
         print(f"labeling files exist in {out_dir}; pass --force to overwrite", file=sys.stderr)
         return 1
     rows = dataset.read_rows(args.claims)
+    done = {row["claim_id"] for path in args.exclude_key for row in dataset.read_rows(path)}
+    rows = [row for row in rows if row["claim_id"] not in done]
+    if not rows:
+        print("no claims left to label", file=sys.stderr)
+        return 1
     corpus = _corpus(args.chunks)
     order = list(rows)
     random.Random(args.seed).shuffle(order)
@@ -210,7 +215,7 @@ def labeling_sheet(args) -> int:
     ]
     labels, key = [], []
     for number, row in enumerate(order, start=1):
-        sheet_id = f"L{number:03d}"
+        sheet_id = f"{args.id_prefix}{number:03d}"
         key.append({"sheet_id": sheet_id, "claim_id": row["claim_id"]})
         labels.append({**dict.fromkeys(dataset.LABEL_SHEET_COLUMNS, ""), "sheet_id": sheet_id,
                        "question": row["question"], "claim": row["claim_text"]})
@@ -318,6 +323,9 @@ def main(argv=None) -> int:
     sub.add_argument("--chunks", type=Path, default=DEFAULT_CORPUS)
     sub.add_argument("--out-dir", type=Path, required=True)
     sub.add_argument("--seed", type=int, default=30)
+    sub.add_argument("--exclude-key", type=Path, action="append", default=[],
+                     help="labeling-key.csv of an earlier round: its claims are left out (repeatable)")
+    sub.add_argument("--id-prefix", default="L", help="prefix of the sheet IDs, e.g. E for a later round")
     sub.add_argument("--force", action="store_true")
     sub.set_defaults(func=labeling_sheet)
 

@@ -45,3 +45,17 @@ rlm-f6ab4e54-c94f7ebe4d-c006-x1,rlm-f6ab4e54-c94f7ebe4d-c006,added_corpus_wide_s
 rlm-f6ab4e54-c94f7ebe4d-c020-x1,rlm-f6ab4e54-c94f7ebe4d-c020,citation_swap,e0ec543a580b908a6602bba5 -> a99251609c7c8d07cddc933f
 rlm-ff192423-077af77015-c005-x1,rlm-ff192423-077af77015-c005,direction_flip,increased -> decreased
 rlm-ffe37fc1-89be0ab6f2-c002-x1,rlm-ffe37fc1-89be0ab6f2-c002,added_corpus_wide_scope,and no other company in the collection discloses this
+agentic_rag-3ea404cd-224c677c6a-c003-e1,agentic_rag-3ea404cd-224c677c6a-c003,off_topic_citation,de663844a5ea84c9e78babbc -> 27a866af2c545992f9901948
+agentic_rag-5c160577-e8e5f9fac0-c001-e1,agentic_rag-5c160577-e8e5f9fac0-c001,off_topic_citation,e7de7e9271bb086e46599108 -> 3af6e7aab34fee64fc8f5f90
+agentic_rag-7ad3a4c0-66a43c9f30-c006-e1,agentic_rag-7ad3a4c0-66a43c9f30-c006,off_topic_citation,6788591bef9f23f43a4faef1 -> 9e746b7173b387488469fc73
+agentic_rag-86951202-ea99a045d7-c017-e1,agentic_rag-86951202-ea99a045d7-c017,off_topic_citation,93bb3fcf7a7c6ce35a125b4b -> 6b863ddfa4e546d03c8ecf82
+agentic_rag-bf718e05-1ba111e5fd-c004-e1,agentic_rag-bf718e05-1ba111e5fd-c004,off_topic_citation,c3eb6d21b4968a58906efbc2 -> bd955aa386d3ec04aff0fc6d
+manual-q008-e1m1,,metric_not_in_chunk,hand-written
+manual-q003-e1m2,,metric_not_in_chunk,hand-written
+manual-q049-e1m3,,metric_not_in_chunk,hand-written
+manual-q025-e1m4,,uncited_outside_generation_evidence,hand-written
+manual-q041-e1m5,,uncited_outside_generation_evidence,hand-written
+manual-q027-e1m6,,faithful_restatement,hand-written
+manual-q049-e1m7,,faithful_restatement,hand-written
+manual-q008-e1m8,,number_change,hand-written
+manual-q003-e1m9,,added_unsupported_detail,hand-written

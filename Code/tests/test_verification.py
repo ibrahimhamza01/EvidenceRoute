@@ -597,3 +597,64 @@ def test_merge_labels_round_trip_conflicts_and_second_reviewer(tmp_path):
     dataset.write_rows(labels_path, [{**labels[0], "gold_label": "true"}], dataset.LABEL_SHEET_COLUMNS)
     assert module.main([*args, "--force"]) == 1  # invalid label: nothing written
     assert dataset.read_rows(claims)[0]["gold_label"] == "supported"
+
+
+def test_labeling_sheet_can_leave_out_an_earlier_round(tmp_path, monkeypatch):
+    module = _script()
+    monkeypatch.setattr(module, "_corpus", lambda path: CORPUS)
+    claims, rows = _claims_for_sheet(tmp_path)
+    earlier = tmp_path / "earlier-key.csv"
+    dataset.write_rows(earlier, [{"sheet_id": "L001", "claim_id": rows[0]["claim_id"]}], ("sheet_id", "claim_id"))
+    out = tmp_path / "extra"
+    assert module.main(["labeling-sheet", "--claims", str(claims), "--out-dir", str(out), "--exclude-key", str(earlier),
+                        "--id-prefix", "E"]) == 0
+    key = dataset.read_rows(out / "labeling-key.csv")
+    assert [row["sheet_id"] for row in key] == ["E001", "E002"]
+    assert {row["claim_id"] for row in key} == {row["claim_id"] for row in rows[1:]}
+
+
+def _add_script():
+    spec = importlib.util.spec_from_file_location("add_heldout_claims", ROOT / "Code/scripts/add_heldout_claims.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.skipif(not (ROOT / "data/verification/claims.csv").is_file(), reason="claim dataset not present")
+def test_extra_heldout_claims_follow_split_and_parent_rules_and_append_only(tmp_path, monkeypatch):
+    import shutil
+
+    module = _add_script()
+    source = ROOT / "data/verification"
+    claims = [row for row in dataset.read_rows(source / "claims.csv") if not row["claim_id"].endswith("e1")
+              and "-e1m" not in row["claim_id"]]
+    records = {record.answer_id: (path, record) for path, record in dataset.load_records([source / "answers"]).items()}
+    benchmark = dataset.load_benchmark(ROOT / "data/benchmark/questions.csv")
+    groups = dataset.load_groups(source / "question_groups.csv")
+    rows, intents = module.build_rows(claims, records, None, benchmark, groups, "data/verification/answers")
+    parents = {row["claim_id"]: row for row in claims}
+    assert len(rows) == len(intents) == 14 and {row["split"] for row in rows} == {"heldout"}
+    assert all(row[name] == "" for row in rows for name in dataset.HUMAN_FIELDS)
+    assert not {row["claim_id"] for row in rows} & set(parents)
+    for row in rows:
+        if row["claim_origin"] == "constructed_perturbation":
+            assert parents[row["derived_from_claim_id"]]["split"] == "heldout"
+            assert row["claim_text"] == parents[row["derived_from_claim_id"]]["claim_text"]
+            assert row["cited_chunk_ids"] != parents[row["derived_from_claim_id"]]["cited_chunk_ids"]
+
+    # Appending twice is refused, and the existing rows stay byte-for-byte the same.
+    work = tmp_path / "verification"
+    work.mkdir()
+    for name in ("claims.csv", "perturbations.csv", "question_groups.csv"):
+        shutil.copy2(source / name, work / name)
+    shutil.copytree(source / "answers", work / "answers")
+    monkeypatch.setattr(module, "load_chunks", lambda path: None)
+    monkeypatch.chdir(ROOT)
+    before = (work / "claims.csv").read_bytes()
+    if any(row["claim_id"].endswith("-e1") for row in dataset.read_rows(work / "claims.csv")):
+        assert module.main(["--dir", str(work)]) == 1
+        assert (work / "claims.csv").read_bytes() == before
+    else:
+        assert module.main(["--dir", str(work)]) == 0
+        assert (work / "claims.csv").read_bytes().startswith(before)
+        assert module.main(["--dir", str(work)]) == 1
