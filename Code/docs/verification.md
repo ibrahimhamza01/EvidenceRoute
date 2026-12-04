@@ -53,9 +53,9 @@ verifier-only reasons `provider_error`, `malformed_output` and `budget_exhausted
   year is `unsupported` (`wrong_attribution`). Fiscal and calendar years differ by company (NVIDIA's fiscal
   2024 ends January 2024), so follow the filing's wording.
 - **Contradictions.** Always `unsupported` with reason `contradicted`, even if other parts are right.
-- **Tables.** Each data row is one claim, read with its header row. All cells must be supported. A row whose
-  value is right but whose "as of" date is wrong is `partially_supported`, unless the date is the core of the
-  claim.
+- **Tables.** Each data row is one claim, read with its header row. All cells must be supported. If the
+  evidence gives a different "as of" date than the row, the row is `unsupported` with reason `contradicted`.
+  If the value is supported but the evidence does not state the date at all, the row is `partially_supported`.
 - **Comparisons and conclusions** ("larger than", "the only", "more than doubled"). Both sides and the
   direction must be supported. A comparison drawn from values that are each supported, but for different
   periods or units, is `unsupported` (`unsupported_comparison`).
@@ -76,7 +76,10 @@ Not claims, so the extractor skips them and they are not labeled:
 - table separator rows and header rows (the header is kept as context for its rows);
 - lead-ins ending in ":" ("Key points:");
 - fixed abstention and service messages ("Insufficient evidence in the supplied SEC filings…") and RLM
-  coverage notes ("**Coverage.** …");
+  run notes ("**Coverage.** …");
+- other sentences starting "Insufficient evidence", "Insufficient verified evidence" or "Coverage:", but
+  only when they have no citation marker and no figure other than a year. "Insufficient evidence for AMD,
+  but NVIDIA reported revenue of $60.9 billion [chunk:abc]." is a claim;
 - fragments with fewer than three words.
 
 A sentence, bullet or table row that contains a digit or a citation marker is **never** skipped as short, as a

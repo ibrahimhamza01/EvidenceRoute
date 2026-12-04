@@ -106,6 +106,24 @@ def test_only_fixed_messages_give_no_claims():
     assert extract_claims("## Heading\n\n---\n\n```\ncode 123\n```") == []
 
 
+@pytest.mark.parametrize("sentence, kept", [
+    ("Insufficient evidence for AMD, but NVIDIA reported revenue of $60.9 billion [chunk:abc].", True),
+    ("Insufficient evidence for AMD, but NVIDIA reported revenue of $60.9 billion.", True),
+    ("Insufficient evidence about Apple's suppliers was found [chunk:abc].", True),
+    ("Coverage: 25 of 25 filings reviewed.", True),
+    ("Insufficient evidence to compare AMD and NVIDIA in fiscal 2024.", False),
+    ("Insufficient verified evidence: the cited excerpts did not support the synthesized claims.", False),
+    ("Coverage: all requested filings were searched.", False),
+    ("**Coverage.** 25 of 25 filings reviewed, 3 sections each.", False),
+    (ABSTENTION_MESSAGE, False),
+])
+def test_prefix_notes_are_skipped_only_without_markers_or_figures(sentence, kept):
+    claims = extract_claims(sentence)
+    assert (len(claims) == 1) is kept
+    if kept and "[chunk:abc]" in sentence:
+        assert claims[0].chunk_ids == ["abc"] and claims[0].citation_status == "cited"
+
+
 # --- Provenance and interface -------------------------------------------------------------------------------
 
 def test_provenance_is_checked_against_the_corpus_and_kept_apart_from_support():
@@ -286,6 +304,16 @@ def test_rlm_reports_current_and_older_format():
     assert record.cited_chunks[0]["text_sha256"] and record.cited_chunks[0]["ticker"] == "NVDA"
     replay = dataset.record_from_rlm_report({"replay_mode": "offline_fake_converse", **older["result"]["research"]}, "r")
     assert replay.test_data
+
+
+@pytest.mark.parametrize("marker", [{"replay": {"source": "x"}}, {"replay_mode": "scripted"},
+                                    {"mode": "live-response-replay"}, {"mode": "Replay Bedrock"}])
+def test_replayed_reports_are_test_data_even_with_a_claude_model(marker):
+    report = {"question": "Q?", "answer": "A [chunk:a].", "model_name": "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+              **marker}
+    assert dataset.record_from_rlm_report(report, "r").test_data
+    live = {key: value for key, value in report.items() if key not in marker}
+    assert not dataset.record_from_rlm_report(live, "r").test_data
 
 
 def test_extraction_check_template_and_scores():

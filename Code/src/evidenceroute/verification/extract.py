@@ -6,7 +6,8 @@ without its own marker is uncited, even when another sentence on the same line i
 the markers in that row; its header row is kept as context.
 
 Skipped: headings, horizontal rules, code fences, table separators and header rows, bold labels, fixed
-abstention and service messages, run coverage notes, lead-ins ending in ":" and fragments with fewer than
+abstention and service messages, "**Coverage." run notes, "Insufficient evidence"/"Coverage:" notes with no
+citation marker and no figure other than a year, lead-ins ending in ":" and fragments with fewer than
 three words. A unit that contains a digit or a citation marker is never skipped as a lead-in, label or short
 fragment.
 """
@@ -24,7 +25,9 @@ from evidenceroute.research.standard_rag import ABSTENTION_MESSAGE, BUDGET_ERROR
 from evidenceroute.verification.schemas import Claim
 
 FIXED_MESSAGES = (ABSTENTION_MESSAGE, BUDGET_ERROR_MESSAGE, SERVICE_ERROR_MESSAGE, RETRIEVAL_ERROR_MESSAGE)
-NON_FACTUAL_PREFIXES = ("insufficient evidence", "insufficient verified evidence", "**coverage.", "coverage:")
+RUN_NOTE_PREFIXES = ("**coverage.",)  # RLM run notes: always skipped
+# Skipped only when the sentence has no citation marker and no figure other than a year after the prefix.
+GUARDED_PREFIXES = ("insufficient evidence", "insufficient verified evidence", "coverage:")
 
 _HEADING = re.compile(r"^\s*#{1,6}(?:\s|$)")
 _RULE = re.compile(r"^\s*([-*_])(?:\s*\1){2,}\s*$")
@@ -33,6 +36,7 @@ _TABLE_SEPARATOR = re.compile(r"\|?(?:\s*:?-+:?\s*\|)+(?:\s*:?-+:?\s*)?")
 _BULLET = re.compile(r"^\s*(?:[-*•+]|\d{1,2}[.)])\s+")
 _BOLD_LABEL = re.compile(r"^\s*(\*\*|__)[^*_]+\1\s*:?\s*$")
 _WORD = re.compile(r"[A-Za-z][A-Za-z'’-]{2,}")
+_NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
 
 
 @dataclass(frozen=True)
@@ -64,6 +68,12 @@ def _row_text(line: str) -> str:
     return " | ".join(cell for cell in cells if cell)
 
 
+def _has_figure(text: str) -> bool:
+    """A number other than a bare year (1990-2039)."""
+    return any(not (number.isdigit() and len(number) == 4 and 1990 <= int(number) <= 2039)
+               for number in _NUMBER.findall(text))
+
+
 def _skip_reason(raw: str, kind: str) -> str | None:
     text = _row_text(raw) if kind == "table_row" else clean_text(raw)
     if not text:
@@ -71,7 +81,10 @@ def _skip_reason(raw: str, kind: str) -> str | None:
     lowered = text.lower()
     if lowered in {" ".join(message.split()).lower() for message in FIXED_MESSAGES}:
         return "fixed_message"
-    if lowered.lstrip("*_ ").startswith(NON_FACTUAL_PREFIXES) or raw.strip().lower().startswith(NON_FACTUAL_PREFIXES):
+    if raw.strip().lower().startswith(RUN_NOTE_PREFIXES):
+        return "non_factual_note"
+    prefix = next((item for item in GUARDED_PREFIXES if lowered.lstrip("*_ ").startswith(item)), None)
+    if prefix and not CITATION_PATTERN.search(raw) and not _has_figure(lowered.lstrip("*_ ")[len(prefix):]):
         return "non_factual_note"
     if CITATION_PATTERN.search(raw) or any(char.isdigit() for char in text):
         return None

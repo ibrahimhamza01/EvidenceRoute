@@ -120,7 +120,7 @@ def record_from_rlm_report(data: dict, source: str) -> AnswerRecord:
     """Read a saved RLM report: the current ``_report`` format or an older nested one.
 
     Generation evidence is taken from ``inspected_evidence_ids`` when present; otherwise it is unknown and the
-    context check will be ``not_checked``. Runs that were not live Bedrock calls are marked as test data.
+    context check will be ``not_checked``. Runs that were not live Bedrock calls, and any replay, are marked as test data.
     """
 
     node = _answer_node(data)
@@ -134,8 +134,11 @@ def record_from_rlm_report(data: dict, source: str) -> AnswerRecord:
         references.setdefault(ident, {"chunk_id": ident})
     inspected = node.get("inspected_evidence_ids")
     model = node.get("model_name") or data.get("model_name")
-    live = str(data.get("mode") or "").startswith("live") or str(model or "").startswith(
-        ("us.anthropic.", "anthropic.", "claude-"))
+    # A replay (a "replay" key, or a mode mentioning replay) is test data even when it names a Claude model.
+    replay = any("replay" in str(key).lower() for key in (*data, *node)) or any(
+        "replay" in str(source.get("mode") or "").lower() for source in (data, node))
+    live = not replay and (str(data.get("mode") or "").startswith("live") or str(model or "").startswith(
+        ("us.anthropic.", "anthropic.", "claude-")))
     settings = {"source_format": "rlm_report"}
     if isinstance(data.get("retrieval"), dict):  # settings only; some reports also keep retrieved results here
         settings["retrieval"] = {key: value for key, value in data["retrieval"].items()
