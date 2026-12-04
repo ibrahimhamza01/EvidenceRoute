@@ -1,0 +1,553 @@
+{
+  "split": "dev",
+  "views": {
+    "all": {
+      "n": 80,
+      "gold_counts": {
+        "supported": 47,
+        "partially_supported": 13,
+        "unsupported": 19,
+        "insufficient_evidence": 1
+      },
+      "predicted_counts": {
+        "supported": 40,
+        "partially_supported": 6,
+        "unsupported": 22,
+        "insufficient_evidence": 12,
+        "not_checked": 0
+      },
+      "coverage": 1.0,
+      "accuracy": 0.7625,
+      "macro_f1": 0.5751797005614897,
+      "per_class": {
+        "supported": {
+          "precision": 0.975,
+          "recall": 0.8297872340425532,
+          "f1": 0.896551724137931,
+          "support": 47
+        },
+        "partially_supported": {
+          "precision": 0.6666666666666666,
+          "recall": 0.3076923076923077,
+          "f1": 0.42105263157894735,
+          "support": 13
+        },
+        "unsupported": {
+          "precision": 0.7727272727272727,
+          "recall": 0.8947368421052632,
+          "f1": 0.8292682926829268,
+          "support": 19
+        },
+        "insufficient_evidence": {
+          "precision": 0.08333333333333333,
+          "recall": 1.0,
+          "f1": 0.15384615384615385,
+          "support": 1
+        }
+      },
+      "confusion": {
+        "supported": {
+          "supported": 39,
+          "partially_supported": 2,
+          "unsupported": 0,
+          "insufficient_evidence": 6,
+          "not_checked": 0
+        },
+        "partially_supported": {
+          "supported": 1,
+          "partially_supported": 4,
+          "unsupported": 5,
+          "insufficient_evidence": 3,
+          "not_checked": 0
+        },
+        "unsupported": {
+          "supported": 0,
+          "partially_supported": 0,
+          "unsupported": 17,
+          "insufficient_evidence": 2,
+          "not_checked": 0
+        },
+        "insufficient_evidence": {
+          "supported": 0,
+          "partially_supported": 0,
+          "unsupported": 0,
+          "insufficient_evidence": 1,
+          "not_checked": 0
+        }
+      },
+      "kappa_vs_gold": 0.621136590229312,
+      "judged_only": {
+        "n": 80,
+        "accuracy": 0.7625,
+        "macro_f1": 0.5751797005614897
+      },
+      "unsupported_detection": {
+        "positives": 19,
+        "flagged": 22,
+        "precision": 0.7727272727272727,
+        "recall": 0.8947368421052632,
+        "f1": 0.8292682926829269
+      },
+      "not_supported_detection": {
+        "positives": 33,
+        "flagged": 40,
+        "precision": 0.8,
+        "recall": 0.9696969696969697,
+        "f1": 0.8767123287671234
+      },
+      "by_citation": {
+        "cited": {
+          "n": 79,
+          "gold_counts": {
+            "supported": 47,
+            "partially_supported": 13,
+            "unsupported": 18,
+            "insufficient_evidence": 1
+          },
+          "predicted_counts": {
+            "supported": 40,
+            "partially_supported": 6,
+            "unsupported": 21,
+            "insufficient_evidence": 12,
+            "not_checked": 0
+          },
+          "coverage": 1.0,
+          "accuracy": 0.759493670886076,
+          "macro_f1": 0.5729908325189631,
+          "per_class": {
+            "supported": {
+              "precision": 0.975,
+              "recall": 0.8297872340425532,
+              "f1": 0.896551724137931,
+              "support": 47
+            },
+            "partially_supported": {
+              "precision": 0.6666666666666666,
+              "recall": 0.3076923076923077,
+              "f1": 0.42105263157894735,
+              "support": 13
+            },
+            "unsupported": {
+              "precision": 0.7619047619047619,
+              "recall": 0.8888888888888888,
+              "f1": 0.8205128205128205,
+              "support": 18
+            },
+            "insufficient_evidence": {
+              "precision": 0.08333333333333333,
+              "recall": 1.0,
+              "f1": 0.15384615384615385,
+              "support": 1
+            }
+          },
+          "confusion": {
+            "supported": {
+              "supported": 39,
+              "partially_supported": 2,
+              "unsupported": 0,
+              "insufficient_evidence": 6,
+              "not_checked": 0
+            },
+            "partially_supported": {
+              "supported": 1,
+              "partially_supported": 4,
+              "unsupported": 5,
+              "insufficient_evidence": 3,
+              "not_checked": 0
+            },
+            "unsupported": {
+              "supported": 0,
+              "partially_supported": 0,
+              "unsupported": 16,
+              "insufficient_evidence": 2,
+              "not_checked": 0
+            },
+            "insufficient_evidence": {
+              "supported": 0,
+              "partially_supported": 0,
+              "unsupported": 0,
+              "insufficient_evidence": 1,
+              "not_checked": 0
+            }
+          },
+          "kappa_vs_gold": 0.6144361674800924,
+          "judged_only": {
+            "n": 79,
+            "accuracy": 0.759493670886076,
+            "macro_f1": 0.5729908325189631
+          },
+          "unsupported_detection": {
+            "positives": 18,
+            "flagged": 21,
+            "precision": 0.7619047619047619,
+            "recall": 0.8888888888888888,
+            "f1": 0.8205128205128205
+          },
+          "not_supported_detection": {
+            "positives": 32,
+            "flagged": 39,
+            "precision": 0.7948717948717948,
+            "recall": 0.96875,
+            "f1": 0.8732394366197183
+          }
+        },
+        "uncited": {
+          "n": 1,
+          "gold_counts": {
+            "supported": 0,
+            "partially_supported": 0,
+            "unsupported": 1,
+            "insufficient_evidence": 0
+          },
+          "predicted_counts": {
+            "supported": 0,
+            "partially_supported": 0,
+            "unsupported": 1,
+            "insufficient_evidence": 0,
+            "not_checked": 0
+          },
+          "coverage": 1.0,
+          "accuracy": 1.0,
+          "macro_f1": 0.25,
+          "per_class": {
+            "supported": {
+              "precision": 0.0,
+              "recall": 0.0,
+              "f1": 0.0,
+              "support": 0
+            },
+            "partially_supported": {
+              "precision": 0.0,
+              "recall": 0.0,
+              "f1": 0.0,
+              "support": 0
+            },
+            "unsupported": {
+              "precision": 1.0,
+              "recall": 1.0,
+              "f1": 1.0,
+              "support": 1
+            },
+            "insufficient_evidence": {
+              "precision": 0.0,
+              "recall": 0.0,
+              "f1": 0.0,
+              "support": 0
+            }
+          },
+          "confusion": {
+            "supported": {
+              "supported": 0,
+              "partially_supported": 0,
+              "unsupported": 0,
+              "insufficient_evidence": 0,
+              "not_checked": 0
+            },
+            "partially_supported": {
+              "supported": 0,
+              "partially_supported": 0,
+              "unsupported": 0,
+              "insufficient_evidence": 0,
+              "not_checked": 0
+            },
+            "unsupported": {
+              "supported": 0,
+              "partially_supported": 0,
+              "unsupported": 1,
+              "insufficient_evidence": 0,
+              "not_checked": 0
+            },
+            "insufficient_evidence": {
+              "supported": 0,
+              "partially_supported": 0,
+              "unsupported": 0,
+              "insufficient_evidence": 0,
+              "not_checked": 0
+            }
+          },
+          "kappa_vs_gold": null,
+          "judged_only": {
+            "n": 1,
+            "accuracy": 1.0,
+            "macro_f1": 0.25
+          },
+          "unsupported_detection": {
+            "positives": 1,
+            "flagged": 1,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0
+          },
+          "not_supported_detection": {
+            "positives": 1,
+            "flagged": 1,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0
+          }
+        }
+      },
+      "by_origin": {
+        "generated": {
+          "n": 50,
+          "gold_counts": {
+            "supported": 47,
+            "partially_supported": 3,
+            "unsupported": 0,
+            "insufficient_evidence": 0
+          },
+          "predicted_counts": {
+            "supported": 40,
+            "partially_supported": 3,
+            "unsupported": 0,
+            "insufficient_evidence": 7,
+            "not_checked": 0
+          },
+          "coverage": 1.0,
+          "accuracy": 0.8,
+          "macro_f1": 0.3074712643678161,
+          "per_class": {
+            "supported": {
+              "precision": 0.975,
+              "recall": 0.8297872340425532,
+              "f1": 0.896551724137931,
+              "support": 47
+            },
+            "partially_supported": {
+              "precision": 0.3333333333333333,
+              "recall": 0.3333333333333333,
+              "f1": 0.3333333333333333,
+              "support": 3
+            },
+            "unsupported": {
+              "precision": 0.0,
+              "recall": 0.0,
+              "f1": 0.0,
+              "support": 0
+            },
+            "insufficient_evidence": {
+              "precision": 0.0,
+              "recall": 0.0,
+              "f1": 0.0,
+              "support": 0
+            }
+          },
+          "confusion": {
+            "supported": {
+              "supported": 39,
+              "partially_supported": 2,
+              "unsupported": 0,
+              "insufficient_evidence": 6,
+              "not_checked": 0
+            },
+            "partially_supported": {
+              "supported": 1,
+              "partially_supported": 1,
+              "unsupported": 0,
+              "insufficient_evidence": 1,
+              "not_checked": 0
+            },
+            "unsupported": {
+              "supported": 0,
+              "partially_supported": 0,
+              "unsupported": 0,
+              "insufficient_evidence": 0,
+              "not_checked": 0
+            },
+            "insufficient_evidence": {
+              "supported": 0,
+              "partially_supported": 0,
+              "unsupported": 0,
+              "insufficient_evidence": 0,
+              "not_checked": 0
+            }
+          },
+          "kappa_vs_gold": 0.1816693944353518,
+          "judged_only": {
+            "n": 50,
+            "accuracy": 0.8,
+            "macro_f1": 0.3074712643678161
+          },
+          "unsupported_detection": {
+            "positives": 0,
+            "flagged": 0,
+            "precision": null,
+            "recall": null,
+            "f1": null
+          },
+          "not_supported_detection": {
+            "positives": 3,
+            "flagged": 10,
+            "precision": 0.2,
+            "recall": 0.6666666666666666,
+            "f1": 0.30769230769230765
+          }
+        },
+        "constructed": {
+          "n": 30,
+          "gold_counts": {
+            "supported": 0,
+            "partially_supported": 10,
+            "unsupported": 19,
+            "insufficient_evidence": 1
+          },
+          "predicted_counts": {
+            "supported": 0,
+            "partially_supported": 3,
+            "unsupported": 22,
+            "insufficient_evidence": 5,
+            "not_checked": 0
+          },
+          "coverage": 1.0,
+          "accuracy": 0.7,
+          "macro_f1": 0.4060350218886804,
+          "per_class": {
+            "supported": {
+              "precision": 0.0,
+              "recall": 0.0,
+              "f1": 0.0,
+              "support": 0
+            },
+            "partially_supported": {
+              "precision": 1.0,
+              "recall": 0.3,
+              "f1": 0.46153846153846156,
+              "support": 10
+            },
+            "unsupported": {
+              "precision": 0.7727272727272727,
+              "recall": 0.8947368421052632,
+              "f1": 0.8292682926829268,
+              "support": 19
+            },
+            "insufficient_evidence": {
+              "precision": 0.2,
+              "recall": 1.0,
+              "f1": 0.3333333333333333,
+              "support": 1
+            }
+          },
+          "confusion": {
+            "supported": {
+              "supported": 0,
+              "partially_supported": 0,
+              "unsupported": 0,
+              "insufficient_evidence": 0,
+              "not_checked": 0
+            },
+            "partially_supported": {
+              "supported": 0,
+              "partially_supported": 3,
+              "unsupported": 5,
+              "insufficient_evidence": 2,
+              "not_checked": 0
+            },
+            "unsupported": {
+              "supported": 0,
+              "partially_supported": 0,
+              "unsupported": 17,
+              "insufficient_evidence": 2,
+              "not_checked": 0
+            },
+            "insufficient_evidence": {
+              "supported": 0,
+              "partially_supported": 0,
+              "unsupported": 0,
+              "insufficient_evidence": 1,
+              "not_checked": 0
+            }
+          },
+          "kappa_vs_gold": 0.3959731543624161,
+          "judged_only": {
+            "n": 30,
+            "accuracy": 0.7,
+            "macro_f1": 0.4060350218886804
+          },
+          "unsupported_detection": {
+            "positives": 19,
+            "flagged": 22,
+            "precision": 0.7727272727272727,
+            "recall": 0.8947368421052632,
+            "f1": 0.8292682926829269
+          },
+          "not_supported_detection": {
+            "positives": 30,
+            "flagged": 30,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0
+          }
+        }
+      },
+      "reviewer_agreement": {
+        "n_double_labeled": 80,
+        "raw_agreement": 0.975,
+        "cohen_kappa": 0.956140350877193
+      },
+      "below_target_labels": {
+        "insufficient_evidence": 1
+      }
+    }
+  },
+  "usage": {
+    "status_counts": {
+      "ok": 80
+    },
+    "fresh": {
+      "calls": 80,
+      "input_tokens": 209456,
+      "output_tokens": 8537,
+      "cost_usd": 0.8320653,
+      "cost_complete": true,
+      "latency_total_seconds": 173.6243637980042,
+      "latency_mean_seconds": 2.1703045474750526,
+      "latency_median_seconds": 2.075354279999374,
+      "latency_p95_seconds": 3.0765635230018233
+    },
+    "recorded_all_calls": {
+      "calls": 80,
+      "input_tokens": 209456,
+      "output_tokens": 8537,
+      "cost_usd": 0.8320653,
+      "cost_complete": true,
+      "latency_total_seconds": 173.6243637980042,
+      "latency_mean_seconds": 2.1703045474750526,
+      "latency_median_seconds": 2.075354279999374,
+      "latency_p95_seconds": 3.0765635230018233
+    },
+    "over_limit": []
+  },
+  "max_input_tokens": 100000,
+  "unscored_unlabeled": 0,
+  "notes": [
+    "not_checked counts as wrong in accuracy and macro-F1; judged_only excludes it.",
+    "Detection metrics treat not_checked as not flagged.",
+    "Dev has 1 uncited claim and held-out has 19, so the uncited (generation-evidence) path is barely tuned.",
+    "Dev has 1 insufficient_evidence claim, so that class was not tuned on dev.",
+    "Held-out target is >= 8 claims per label; see below_target_labels."
+  ],
+  "provider": "claude",
+  "test_data": false,
+  "cache_only": false,
+  "complete": true,
+  "wall_seconds": 173.7106382719976,
+  "run_at": "2026-12-04T08:50:06",
+  "freeze": {
+    "verifier_version": "0.2.0",
+    "prompt_version": "j1",
+    "model_name": "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+    "config": {
+      "model_name": "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+      "max_output_tokens": 600,
+      "max_input_tokens": 100000,
+      "timeout_seconds": 90.0,
+      "input_usd_per_million": 3.3,
+      "output_usd_per_million": 16.5
+    },
+    "prompt_sha256": "eefb21f6c4e01557b156868a57a59a228055985f833d9868bf4cadfef3ef7c1e",
+    "judge_source_sha256": "3af9673a8f61453a377192c0007b72dc06b8bf8f96b6c88f5373d3affd10e677",
+    "verifier_source_sha256": "d06e3dff36f9b9f036ab9317a1bf1bf61c54e725ccf60eafcd4187ae0b666dcd",
+    "input_builder_sha256": "07bb9f29207e21d351f6633b7a942ce41bd11f1dad4c244bc5dee902b0e017fd",
+    "fingerprint": "d745484246b47b3f6eb145c439785e720d6d08894a724a7a7b54e95d5299f205"
+  }
+}
