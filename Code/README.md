@@ -95,7 +95,7 @@ Real-filing regressions require original HTML; corpus integration tests require 
 - [Hybrid retrieval — Issue #4](docs/retrieval.md): BM25, embeddings, Qdrant, RRF, filtering, reproducible indexes and tests.
 - [Standard RAG — Issue #5](docs/standard-rag.md): prompts, Gemini, citations, abstention, tests and limitations.
 - [RLM-inspired research — Issue #16](docs/rlm.md): how to run it, architecture, pipeline stages, budgets, outputs, measured results and limitations.
-- [Question routing — Issues #6, #18 and #23](docs/routing.md): TF-IDF classifiers, DistilBERT router, routing dataset, training, metrics, Integrated Gradients and results.
+- [Question routing — Issues #6, #18, #23 and #24](docs/routing.md): TF-IDF classifiers, DistilBERT router, routing dataset, training, metrics, Integrated Gradients, results and router-to-strategy integration.
 - [Evaluation — Issues #10 and #18](docs/evaluation.md): full-corpus benchmark, labeling guidelines, annotation requirements, evidence mapping, metrics, validation and limitations.
 - [Claim verification — Issue #30](docs/verification.md): labeling guidelines, claim extraction, citation provenance, the verification interface and status mapping, the claim dataset tooling, the LLM claim judge, and its evaluation (`Code/scripts/evaluate_verification.py`, results in `Code/results/verification/`). The doc opens with a summary of held-out results and known weaknesses.
 
@@ -106,6 +106,16 @@ PYTHONPATH=Code/src python Code/scripts/validate_benchmark.py --benchmark data/b
 PYTHONPATH=Code/src python Code/scripts/train_routers.py --questions data/benchmark/questions.csv --out-dir Code/results/routing_full --seed 42
 ```
 
+
+## Ask a question (routed, Issue #24)
+
+```bash
+PYTHONPATH=Code/src python Code/scripts/ask.py --question "What was Apple's net sales in fiscal 2023?"                   # routed, mock LLM
+PYTHONPATH=Code/src python Code/scripts/ask.py --provider claude --question "..."                                        # routed, live (paid)
+PYTHONPATH=Code/src python Code/scripts/ask.py --strategy agentic --json --question "..."                                # forced strategy, JSON
+```
+
+The LogReg router picks the strategy (simple to Standard RAG, multi-source to Agentic RAG, corpus-wide to RLM) and the routing decision, fallbacks, latency and token usage are printed with the answer. See [routing](docs/routing.md#router-to-strategy-integration-issue-24).
 
 ## Full-corpus research workflows
 
