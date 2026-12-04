@@ -359,3 +359,20 @@ def test_abstention_rule_ignores_partial_absence_in_substantive_answers():
     assert detect_abstention("Insufficient evidence: no filings in the corpus match this scope.", has_citations=True)
     assert detect_abstention("The supplied filings do not contain Tesla's 2019 revenue, so I cannot answer this.",
                              has_citations=False)
+
+
+def test_run_driver_moves_error_records_aside(tmp_path):
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parents[1] / "scripts" / "run_strategy_eval.py"
+    spec = importlib.util.spec_from_file_location("run_strategy_eval_errors", path)
+    driver = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(driver)
+
+    out = tmp_path / "rag.records.jsonl"
+    write_records(out, [_rec(qid="s1"), _rec(qid="s2").model_copy(update={"error": "generation_error"})])
+    assert driver.split_errored(out) == {"s1"}
+    assert [r.question_id for r in read_records(out)] == ["s1"]
+    assert [r.question_id for r in read_records(tmp_path / "rag.errors.jsonl")] == ["s2"]
+    assert driver.split_errored(out) == {"s1"}  # idempotent

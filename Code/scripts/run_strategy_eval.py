@@ -186,6 +186,38 @@ def run_rlm(args, row, common) -> object:
                            raw_trace_path=str(report_path.relative_to(ROOT)), **common)
 
 
+def preflight(args) -> None:
+    """One tiny Bedrock call before a paid run, so credential or access problems stop the run
+    with the real error instead of being recorded as generation errors for every question."""
+    from evidenceroute.research.claude_client import ClaudeClient
+    try:
+        result = ClaudeClient(provider="bedrock", max_tokens=8, timeout_seconds=60).generate("Reply with OK.")
+    except Exception as exc:
+        cause = exc.__cause__ or exc.__context__
+        detail = f"{type(exc).__name__}: {exc}" + (f" (caused by {type(cause).__name__}: {cause})" if cause else "")
+        raise SystemExit(f"Bedrock check failed, nothing was run. {detail}\n"
+                         "Check: AWS keys exported in this terminal (aws sts get-caller-identity), "
+                         "BEDROCK_REGION, and model access for BEDROCK_MODEL_ID.")
+    print(f"Bedrock check passed ({result.model_name}).")
+
+
+def split_errored(out: Path) -> set[str]:
+    """Keep finished records; move error records aside so a rerun retries those questions."""
+    if not out.exists():
+        return set()
+    records = read_records(out)
+    errored = [r for r in records if r.error is not None]
+    if errored:
+        aside = out.with_name(out.name.replace(".records.jsonl", ".errors.jsonl"))
+        with aside.open("a", encoding="utf-8") as f:
+            for r in errored:
+                f.write(r.model_dump_json() + "\n")
+        kept = [r for r in records if r.error is None]
+        out.write_text("".join(r.model_dump_json() + "\n" for r in kept), encoding="utf-8")
+        print(f"Moved {len(errored)} error records to {aside}; those questions will be retried.")
+    return {r.question_id for r in read_records(out)}
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--strategy", choices=["rag", "agentic", "rlm"], required=True)
@@ -226,12 +258,15 @@ def main(argv=None) -> int:
 
     args.output_dir = args.output_dir or RESULTS / args.run_id
     out = args.output_dir / f"{args.strategy}.records.jsonl"
-    done = {r.question_id for r in read_records(out)} if out.exists() else set()
+    done = split_errored(out)
     rows = [r for r in select_questions(read_csv(args.questions), args.split, args.question_ids, args.limit)
             if r["question_id"] not in done]
     print(f"{args.strategy}: {len(rows)} questions to run, {len(done)} already in {out}")
     if not rows:
         return 0
+
+    if args.provider == "claude" and args.strategy != "rlm":  # rlm.py checks its own setup
+        preflight(args)
 
     corpus = retriever = None
     if args.strategy in ("rag", "agentic"):
@@ -241,6 +276,7 @@ def main(argv=None) -> int:
                        retrieval_config=retrieval_label(args.retrieval, args.rerank_candidates),
                        git_sha=git_sha(), runner_filters=None)
     failures = 0
+    recent_errors: list[str] = []
     for i, row in enumerate(rows, 1):
         common = dict(common_base, question_id=row["question_id"],
                       created_at=datetime.now(timezone.utc).isoformat(timespec="seconds"))
@@ -261,6 +297,11 @@ def main(argv=None) -> int:
         print(f"[{i}/{len(rows)}] {row['question_id']} {record.status} abstained={record.abstained} "
               f"cited={len(record.cited)} tokens={record.cost.total_tokens} "
               f"{time.perf_counter() - started:.1f}s")
+        recent_errors = (recent_errors + [record.error])[-3:] if record.error else []
+        if len(recent_errors) == 3 and len(set(recent_errors)) == 1:
+            print(f"Stopping: three questions in a row ended with {recent_errors[0]}. "
+                  "Fix the cause and rerun the same command; errored questions are retried.", file=sys.stderr)
+            return 1
     print(f"Wrote {out}. Failed questions: {failures}.")
     return 1 if failures else 0
 
