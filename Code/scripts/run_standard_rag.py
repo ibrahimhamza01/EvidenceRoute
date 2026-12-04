@@ -18,6 +18,7 @@ from evidenceroute.research.pipeline import run_standard_rag
 from evidenceroute.retrieval import load_chunks
 from evidenceroute.research.retriever import (
     build_research_retriever,
+    DEFAULT_RERANK_CANDIDATES,
     RETRIEVAL_METHODS,
 )
 
@@ -69,6 +70,10 @@ def main(argv: list[str] | None = None) -> int:
         default=ROOT / "data/indexes/full-v1",
     )
     parser.add_argument("--rebuild-index", action="store_true")
+    parser.add_argument(
+        "--rerank-candidates", type=int, default=DEFAULT_RERANK_CANDIDATES,
+        help="Hybrid candidates the cross-encoder rescores (hybrid-rerank only).",
+    )
     parser.add_argument("--ticker", action="append")
     parser.add_argument("--year", type=int, action="append")
     parser.add_argument(
@@ -88,6 +93,7 @@ def main(argv: list[str] | None = None) -> int:
     config = StandardRAGConfig(
         corpus_path=args.chunks,
         retrieval_method=args.retrieval,
+        rerank_candidates=args.rerank_candidates,
         embedder_name=args.embedder,
         index_dir=args.index_dir,
         rebuild_index=args.rebuild_index,
@@ -110,6 +116,7 @@ def main(argv: list[str] | None = None) -> int:
         embedder_name=config.embedder_name,
         index_dir=config.index_dir,
         rebuild=config.rebuild_index,
+        rerank_candidates=config.rerank_candidates,
     )
 
     llm = (

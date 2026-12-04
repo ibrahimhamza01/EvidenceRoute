@@ -14,6 +14,9 @@ RETRIEVAL_METHODS = (
 
 DEFAULT_INDEX_DIR = Path("data/indexes/full-v1")
 
+# Matches the RLM default so every strategy reranks the same candidate depth.
+DEFAULT_RERANK_CANDIDATES = 20
+
 
 def build_research_retriever(
     corpus,
@@ -22,6 +25,7 @@ def build_research_retriever(
     embedder_name=DEFAULT_MODEL,
     index_dir=DEFAULT_INDEX_DIR,
     rebuild=False,
+    rerank_candidates=DEFAULT_RERANK_CANDIDATES,
 ):
     """Construct a research retriever using existing retrieval components."""
 
@@ -66,7 +70,7 @@ def build_research_retriever(
 
         retriever = build_reranking_retriever(
             retriever,
-            RerankConfig(enabled=True),
+            RerankConfig(enabled=True, candidate_k=rerank_candidates),
         )
 
     return retriever

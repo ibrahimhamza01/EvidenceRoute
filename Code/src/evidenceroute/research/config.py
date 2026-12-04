@@ -19,6 +19,8 @@ class StandardRAGConfig(BaseModel):
         "bm25", "hybrid", "hybrid-rerank"
     ] = "bm25"
 
+    rerank_candidates: int = Field(default=20, ge=1, strict=True)
+
     embedder_name: str = "BAAI/bge-small-en-v1.5"
 
     index_dir: Path = Path("data/indexes/full-v1")

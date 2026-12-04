@@ -77,3 +77,32 @@ def test_invalid_retrieval_method():
 def test_config_supports_retrieval_methods(method):
     config = StandardRAGConfig(retrieval_method=method)
     assert config.retrieval_method == method
+
+
+def test_hybrid_reranking_uses_twenty_candidates_by_default(tmp_path):
+    with patch("evidenceroute.retrieval.factory.build_hybrid_retriever"), patch(
+        "evidenceroute.retrieval.rerank.build_reranking_retriever"
+    ) as reranker:
+        build_research_retriever(
+            Mock(), "hybrid-rerank", embedder_name="hashing", index_dir=tmp_path,
+        )
+
+    assert reranker.call_args.args[1].candidate_k == 20
+
+
+def test_hybrid_reranking_candidate_depth_is_configurable(tmp_path):
+    with patch("evidenceroute.retrieval.factory.build_hybrid_retriever"), patch(
+        "evidenceroute.retrieval.rerank.build_reranking_retriever"
+    ) as reranker:
+        build_research_retriever(
+            Mock(), "hybrid-rerank", embedder_name="hashing", index_dir=tmp_path,
+            rerank_candidates=50,
+        )
+
+    assert reranker.call_args.args[1].candidate_k == 50
+
+
+def test_config_rerank_candidates_default_and_validation():
+    assert StandardRAGConfig().rerank_candidates == 20
+    with pytest.raises(ValueError):
+        StandardRAGConfig(rerank_candidates=0)
