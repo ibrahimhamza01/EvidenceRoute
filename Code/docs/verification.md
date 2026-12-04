@@ -67,6 +67,31 @@ verifier-only reasons `provider_error`, `malformed_output` and `budget_exhausted
 - **Claims beyond the evidence.** Interpretation or forecasting that the filing does not state is
   `unsupported` (`beyond_evidence`) when the evidence covers the topic, and `insufficient_evidence` otherwise.
 
+### Clarifications added after labeling (judge prompt `j2`)
+
+These points were written after both reviewers had labeled every claim, while tuning the judge on dev errors.
+They spell out cases the rules above leave open. They match how the dev labels were already assigned. No label
+was changed because of them.
+
+- **The question is context, not a requirement.** Judge only what the claim asserts. Conditions in the question
+  ("the largest", "new in FY2024", "not present in FY2023") do not apply to a claim that does not state them,
+  and a claim that does not answer the question is judged on what it does say. A table row asserts only its
+  cells. "We" or "the company" refers to the filer of the evidence.
+- **A supported part plus an unverifiable ranking, comparison or absence statement is `partially_supported`.**
+  This holds when the evidence supports the claim's own figure or fact but cannot check the attached "second
+  largest", "more than its peers" or "no other company disclosed it". Use reason `unsupported_comparison` or
+  `absence_not_established`. `insufficient_evidence` is only for a claim of which no part is covered by the
+  evidence, such as a claim that is nothing but an absence statement. This narrows "Corpus-wide and absence
+  claims" above: its `insufficient_evidence` case applies when the claim has no other supported part.
+- **An added detail the evidence does not mention is `partially_supported`.** This covers an added cause or
+  interpretation, with reason `beyond_evidence`. It is `unsupported` only if the evidence states something
+  incompatible with it. Evidence that gives one cause does not, by itself, rule out a different added cause. This
+  narrows "Claims beyond the evidence" above: its `unsupported` case applies when the interpretation is the
+  claim's core assertion, not a detail added to a supported fact.
+- **The same statement under another company or year is `unsupported` (`wrong_attribution`).** If the evidence
+  contains the claimed fact or statement but for a different company, segment or fiscal year than the claim
+  names, the evidence covers the subject and places it elsewhere. That is not `insufficient_evidence`.
+
 ### What counts as a factual claim
 
 A factual claim is a statement about the filings or the companies that could be true or false: figures,
@@ -174,7 +199,8 @@ report = verify_answer(question, answer, citations, corpus=corpus, generation_ev
   temperature 0, through `ClaudeClient`. `JudgeConfig` holds the defaults: 600 max output tokens, a 100k
   estimated input-token limit per prompt, a 90 s timeout, and $3.3/M input and $16.5/M output.
 - **Prompt.** One call per claim. The prompt is `JUDGE_SYSTEM`, rendered by `render_prompt`, version
-  `JUDGE_PROMPT_VERSION`. It condenses section 1 of these guidelines. Its worked examples are about an invented
+  `JUDGE_PROMPT_VERSION` (currently `j2`). It condenses section 1 of these guidelines, including the
+  clarifications added after labeling. Its worked examples are about an invented
   company, so no dataset chunk or claim appears in it (a test checks this). After the instructions come:
   - the question;
   - the claim, with citation markers removed, and its table header if it is a table row;
@@ -429,3 +455,8 @@ python Code/scripts/evaluate_verification.py run --split dev --provider mock --o
 - **Judge evidence size.** An uncited claim's prompt carries the whole generation evidence. The one dev uncited
   claim's prompt is about 90k estimated tokens. A prompt over the limit is `not_checked` and is listed in the
   metrics.
+- **Prompt history.**
+  - `j1` was written from the guidelines alone. On dev it scored 0.762 accuracy and 0.575 macro-F1.
+  - `j2` is one tuning round on `j1`'s dev errors. It covers the four clarifications in section 1. Its rules
+    and examples are general, use invented companies, and contain no dataset text.
+  - Dev results for `j2` are therefore optimistic. Held-out was not read while tuning.
