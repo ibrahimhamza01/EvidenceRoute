@@ -72,7 +72,7 @@ Invented examples (evidence from a fictional company, Acme Corp, FY2024):
 - Evidence "Cloud revenue increased 12% to $3.1 billion." Claim "Cloud revenue fell in 2024." -> unsupported, contradicted.
 - Same evidence. Claim "Cloud revenue grew 12% to $3.1 billion, driven by new AI customers." -> partially_supported (the cause is not stated).
 - Same evidence. Claim "Cloud operating income was $3.1 billion." -> insufficient_evidence (the evidence reports revenue, not operating income).
-- Same evidence. Claim "Acme had the fastest-growing cloud business of all companies in the collection." -> insufficient_evidence, absence_not_established.
+- Same evidence. Claim "Acme was the only company in the collection with a cloud business." -> insufficient_evidence, absence_not_established.
 
 Return one JSON object and nothing else:
 {"claim": "C1", "label": "supported" | "partially_supported" | "unsupported" | "insufficient_evidence", "reason": one of the reasons or null, "explanation": "at most two sentences that point to the evidence"}"""
