@@ -95,7 +95,7 @@ Answer evaluation also needs factual correctness, completeness, evidence support
 
 ## End-to-end strategy evaluation (Issue #25)
 
-Status: the scoring pipeline is in place and tested with synthetic outputs. Standard RAG, Agentic RAG (#15), RLM (#16) and the routed system (#24) are not on `main` yet, so no live results exist and the tables below this section are still to be produced.
+Status: Standard RAG and Agentic RAG (#21) and RLM (#28) are on `main`, and the adapters match their merged output formats. The routed system (#24) is not on `main` yet. No live results exist yet; the tables below this section are still to be produced.
 
 ### Pipeline
 
@@ -111,8 +111,9 @@ strategy run -> adapter -> StrategyRecord (records.jsonl) -> judge (judgments.js
 | `evaluation/strategy_scoring.py` | Per-question scores, summaries by split, system and scope, routing gap, coverage checks |
 | `evaluation/companies.py` | Company aliases for the 25 filers |
 | `evaluation/resources/corpus_wide_answer_sets.csv` | Qualifying and distractor companies per answerable corpus-wide question (draft, needs review) |
+| `scripts/run_strategy_eval.py` | Runs one strategy over benchmark questions and appends records; resumable. RLM runs go through `scripts/rlm.py` and are converted from `report.json` |
 | `scripts/make_mock_strategy_outputs.py` | Synthetic records for testing only; never report them as results |
-| `scripts/judge_strategies.py` | Judges records not yet in the cache (`--judge mock` offline; `--judge claude` after #15 is merged) |
+| `scripts/judge_strategies.py` | Judges records not yet in the cache (`--judge mock` offline; `--judge claude` uses the shared `ClaudeClient`) |
 | `scripts/score_strategies.py` | Scores cached records and judgments; makes no API calls |
 
 Records store no question labels. The scorer joins split, scope, answerability and gold evidence from `data/benchmark/`, so a record cannot carry a stale label. Records are unique per `(run_id, system, question_id)`.
@@ -160,12 +161,12 @@ python Code/scripts/score_strategies.py --records /tmp/er_mock/records.jsonl --j
 python -m pytest Code/tests/test_strategy_evaluation.py
 ```
 
-### Known limitations of the strategy outputs (as of the open #15 and #16 branches)
+### Known limitations of the strategy outputs (as merged on `main`, 2026-12-03)
 
 - Standard RAG and Agentic RAG replace an answer with the abstention message when a citation ID is invalid (`unsupported`). Those cases count as abstentions with status `unsupported`, so false abstention partly reflects citation failures; report both.
 - Standard RAG keeps only citations that were retrieved, so its `citation_validity` is 1 by construction.
-- RLM reports a combined token count without an input/output split.
-- The RLM branch has no reranker; until it does, the shared configuration is hybrid retrieval without reranking.
+- RLM records are built from the run's `report.json` (`from_rlm_report`), so saved runs can be converted without rerunning. Its retrieved IDs are the chunks the recursive analysis read (`inspected_evidence_ids`), not a ranked list, so ranked retrieval metrics do not apply to RLM. A run stopped by a budget keeps its partial answer and gets status `incomplete_<reason>`.
+- Shared retrieval configuration for the comparison: hybrid retrieval plus `bge-reranker-base` over 20 candidates for every strategy (Standard and Agentic RAG: `--retrieval hybrid-rerank --rerank-candidates 20`; RLM: its default). The reranker gain in [retrieval](retrieval.md) was measured at 50 candidates. Each record stores `retrieval_config`, so a no-rerank ablation can be added later.
 
 ## Current limitations
 

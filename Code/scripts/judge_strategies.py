@@ -1,8 +1,8 @@
 """Judge cached strategy outputs and append to a judgment cache (Issue #25).
 
 Already-judged items are skipped, so the command can be resumed. ``--judge mock`` runs
-offline. ``--judge claude`` uses the Claude client from #15 once it is on main; until
-then it exits with an explanation instead of guessing an API.
+offline. ``--judge claude`` uses the shared ``ClaudeClient`` (Anthropic API or Bedrock,
+selected by ``CLAUDE_PROVIDER``).
 
     PYTHONPATH=Code/src python Code/scripts/judge_strategies.py --judge mock \
         --records Code/results/strategy_eval/mock/records.jsonl \
@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class ClaudeJudge:
-    """Adapter from the #15 ClaudeClient (``generate(prompt) -> LLMResult``) to ``complete``."""
+    """Adapter from the shared ClaudeClient (``generate(prompt) -> LLMResult``) to ``complete``."""
 
     def __init__(self):
         try:

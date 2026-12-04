@@ -16,7 +16,7 @@ from evidenceroute.evaluation.judge import (
     parse_json_object, read_judgments, run_judge,
 )
 from evidenceroute.evaluation.strategy_adapters import (
-    RAG_ABSTENTION_MESSAGE, RAG_BUDGET_MESSAGE, detect_abstention, from_agentic_state, from_rlm_result,
+    RAG_ABSTENTION_MESSAGE, RAG_BUDGET_MESSAGE, detect_abstention, from_agentic_state, from_rlm_report, from_rlm_result,
     from_standard_rag,
 )
 from evidenceroute.evaluation.strategy_records import (
@@ -127,18 +127,48 @@ def test_agentic_adapter_with_routing_sets_routed_system():
     assert rec.system == "routed_oracle" and rec.cited_chunk_ids == ["a"]
 
 
-def test_rlm_adapter_insufficient_evidence_and_total_tokens():
-    result = SimpleNamespace(
-        response=SimpleNamespace(answer="The filings do not contain this.", citations=[]),
-        research=SimpleNamespace(publication_state="insufficient_evidence", execution_status="finished",
-                                 assessed_chunk_ids=("a", "b", "a")),
-        usage=SimpleNamespace(provider_attempts=12, reported_tokens=9000, attempts_with_missing_usage=1,
-                              elapsed_seconds=80.0),
-    )
-    rec = from_rlm_result(result, question_id="c1", run_id="r", retrieval_config="hybrid", provider="bedrock")
-    assert rec.status == "insufficient_evidence" and rec.abstained
-    assert rec.retrieved_chunk_ids == ["a", "b"]
-    assert rec.cost.total_tokens == 9000 and rec.cost.input_tokens is None and not rec.cost.usage_complete
+def _rlm_report(**overrides):
+    report = {
+        "question_id": "c1", "model_name": "claude-sonnet-4.5", "retrieval_mode": "hybrid+rerank",
+        "scope": {"assigned_documents": [{"document_id": "NVDA_2024"}]},
+        "answer": "NVIDIA and AMD both disclose it [chunk:a].",
+        "citation_ids": ["a", "a"], "inspected_evidence_ids": ["a", "b", "a"],
+        "provider_attempts": 12, "input_tokens": 8000, "output_tokens": 1000, "total_tokens": 9000,
+        "unknown_usage_attempts": 0, "latency_seconds": 80.0,
+        "incomplete": {"stopped_reason": None}, "errors": [],
+    }
+    report.update(overrides)
+    return report
+
+
+def test_rlm_adapter_reads_saved_report():
+    rec = from_rlm_report(_rlm_report(), run_id="r", provider="bedrock")
+    assert rec.question_id == "c1" and rec.status == "success" and not rec.abstained
+    assert rec.retrieval_config == "hybrid+rerank" and rec.model == "claude-sonnet-4.5"
+    assert rec.retrieved_chunk_ids == ["a", "b"] and rec.cited_chunk_ids == ["a"]
+    assert rec.cost.input_tokens == 8000 and rec.cost.total_tokens == 9000 and rec.cost.usage_complete
+    assert rec.error is None
+
+
+def test_rlm_adapter_out_of_scope_and_stopped_runs():
+    out = from_rlm_report(_rlm_report(scope={"assigned_documents": []}, citation_ids=[],
+                                      answer="Insufficient evidence: no filings in the corpus match the "
+                                             "company and year scope of this question."),
+                          run_id="r", provider="bedrock")
+    assert out.status == "insufficient_evidence" and out.abstained
+    stopped = from_rlm_report(_rlm_report(incomplete={"stopped_reason": "token_limit"}, unknown_usage_attempts=1,
+                                          errors=["provider timeout"]),
+                              run_id="r", provider="bedrock", retrieval_config="hybrid-rerank@20")
+    assert stopped.status == "incomplete_token_limit" and stopped.error == "provider timeout"
+    assert stopped.retrieval_config == "hybrid-rerank@20" and not stopped.cost.usage_complete
+
+
+def test_rlm_adapter_prefers_response_citation_metadata():
+    chunk = SimpleNamespace(chunk_id="a", document_id="NVDA_2024", ticker="NVDA", fiscal_year=2024,
+                            source_url="https://sec.gov/x")
+    result = SimpleNamespace(report=_rlm_report(), response=SimpleNamespace(answer="Final.", citations=[chunk]))
+    rec = from_rlm_result(result, run_id="r", provider="bedrock")
+    assert rec.answer == "Final." and rec.cited[0].ticker == "NVDA"
 
 
 def test_detect_abstention():
@@ -298,3 +328,23 @@ def test_corpus_wide_answer_sets_match_benchmark():
         q = bench.questions[qid]
         assert q["scope"] == "corpus_wide" and q["answerable"] == "true"
         assert answer_set.qualifying and not (answer_set.qualifying & answer_set.distractors)
+
+
+def test_run_driver_labels_and_question_selection():
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parents[1] / "scripts" / "run_strategy_eval.py"
+    spec = importlib.util.spec_from_file_location("run_strategy_eval", path)
+    driver = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(driver)
+
+    assert driver.retrieval_label("hybrid-rerank", 20) == "hybrid-rerank@20"
+    assert driver.retrieval_label("bm25", 20) == "bm25"
+    rows = [{"question_id": "a", "eval_split": "dev"}, {"question_id": "b", "eval_split": "heldout"},
+            {"question_id": "c", "eval_split": "dev"}]
+    assert [r["question_id"] for r in driver.select_questions(rows, "dev", None, None)] == ["a", "c"]
+    assert [r["question_id"] for r in driver.select_questions(rows, "dev", None, 1)] == ["a"]
+    assert [r["question_id"] for r in driver.select_questions(rows, "all", ["b"], None)] == ["b"]
+    with pytest.raises(SystemExit):
+        driver.select_questions(rows, "all", ["zz"], None)

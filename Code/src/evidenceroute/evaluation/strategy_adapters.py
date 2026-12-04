@@ -4,7 +4,7 @@ The adapters only read attributes and dict keys, so they work with the objects f
 #15 (Standard RAG, Agentic RAG) and #16 (RLM) without importing those branches. When
 a strategy's output format changes, only its adapter needs updating.
 
-Native formats these adapters target (checked against the open branches on 2026-11-29):
+Native formats these adapters target (checked against main after #21 and #28 merged, 2026-12-03):
 
 * Standard RAG: ``run_standard_rag`` returns a ``ResearchResponse``; retrieved evidence
   is the ranked ``retriever.search`` result; cost arrives through ``metrics_callback``
@@ -12,9 +12,9 @@ Native formats these adapters target (checked against the open branches on 2026-
 * Agentic RAG: ``run_agentic_rag`` returns an ``AgentState`` dict with ``response``
   (dumped ``ResearchResponse``), ``evidence`` (``RetrievalResult`` list in the order it
   was gathered, not a ranking), ``status`` and ``budget`` (``ExecutionBudget.snapshot``).
-* RLM: ``research_question`` returns a ``QuestionResearchResult`` with ``.response``,
-  ``.research`` (``CorpusResearchResult`` with ``assessed_chunk_ids`` and
-  ``publication_state``) and ``.usage`` (``CorpusUsage``; total tokens only).
+* RLM: ``research.rlm.workflow.run_research`` returns a ``ResearchResult`` with
+  ``.response`` (``ResearchResponse``) and ``.report``. The report is a dict that is also
+  written to ``report_path``, so a record can be rebuilt from the saved JSON alone.
 """
 
 from __future__ import annotations
@@ -201,44 +201,60 @@ def from_agentic_state(
     )
 
 
-def from_rlm_result(
-    result: Any, *, question_id: str, run_id: str, retrieval_config: str, provider: str,
-    model: str | None = None, latency_seconds: float | None = None,
-    routing: RoutingInfo | None = None, runner_filters: dict | None = None,
-    raw_trace_path: str | None = None, created_at: str | None = None, git_sha: str | None = None,
+def from_rlm_report(
+    report: dict, *, run_id: str, provider: str, response: Any = None, question_id: str | None = None,
+    retrieval_config: str | None = None, routing: RoutingInfo | None = None,
+    runner_filters: dict | None = None, raw_trace_path: str | None = None,
+    created_at: str | None = None, git_sha: str | None = None,
 ) -> StrategyRecord:
-    """``result``: the QuestionResearchResult returned by ``research_question``."""
-    response = _get(result, "response")
-    research = _get(result, "research")
-    usage = _get(result, "usage")
-    answer = _get(response, "answer", "") or ""
+    """``report``: the dict ``run_research`` returns and saves; ``response`` adds chunk metadata.
 
-    publication = _get(research, "publication_state")
-    if research is None:
-        status = "interpretation_failed"
-    elif publication == "insufficient_evidence":
+    Status: ``insufficient_evidence`` when no filing matched the question's scope,
+    ``incomplete_<reason>`` when a budget stopped the run early (the partial answer is
+    still scored), otherwise ``success``. ``error`` carries the first reported run error.
+    """
+    answer = (_get(response, "answer") if response is not None else None) or report.get("answer") or ""
+    assigned = (report.get("scope") or {}).get("assigned_documents") or []
+    stopped = (report.get("incomplete") or {}).get("stopped_reason")
+    if not assigned:
         status = "insufficient_evidence"
+    elif stopped:
+        status = f"incomplete_{stopped}"
     else:
-        status = _get(research, "execution_status") or "unknown"
+        status = "success"
+    errors = report.get("errors") or []
 
-    attempts = _int_or_none(_get(usage, "provider_attempts"))
-    missing_usage = _get(usage, "attempts_with_missing_usage") or 0
+    citations = _get(response, "citations") if response is not None else None
+    cited = cited_from(citations) if citations is not None else [
+        CitedChunk(chunk_id=c) for c in dict.fromkeys(report.get("citation_ids") or []) if c
+    ]
+    input_tokens = _int_or_none(report.get("input_tokens"))
+    output_tokens = _int_or_none(report.get("output_tokens"))
     return StrategyRecord(
-        **_base(run_id=run_id, question_id=question_id, strategy="rlm", retrieval_config=retrieval_config,
-                provider=provider, model=model, routing=routing, runner_filters=runner_filters,
-                raw_trace_path=raw_trace_path, created_at=created_at, git_sha=git_sha),
+        **_base(run_id=run_id, question_id=question_id or report["question_id"], strategy="rlm",
+                retrieval_config=retrieval_config or report.get("retrieval_mode") or "unknown",
+                provider=provider, model=report.get("model_name"), routing=routing,
+                runner_filters=runner_filters, raw_trace_path=raw_trace_path, created_at=created_at,
+                git_sha=git_sha),
         status=status,
         answer=answer,
         abstained=detect_abstention(answer, status),
-        retrieved_chunk_ids=chunk_ids_from(_get(research, "assessed_chunk_ids")),
+        # Chunks the recursive analysis actually read; RLM has no single ranked list.
+        retrieved_chunk_ids=list(report.get("inspected_evidence_ids") or []),
         retrieval_ranked=False,
-        cited=cited_from(_get(response, "citations")),
+        cited=cited,
         cost=CostInfo(
-            latency_seconds=latency_seconds if latency_seconds is not None else _get(usage, "elapsed_seconds"),
-            llm_calls=attempts,
-            # RLM reports only a combined token count, so input/output stay unknown.
-            total_tokens=_int_or_none(_get(usage, "reported_tokens")),
-            usage_complete=missing_usage == 0,
+            latency_seconds=report.get("latency_seconds"),
+            llm_calls=_int_or_none(report.get("provider_attempts")),
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            total_tokens=_int_or_none(report.get("total_tokens")),
+            usage_complete=not report.get("unknown_usage_attempts"),
         ),
-        error=None if status != "interpretation_failed" else status,
+        error=str(errors[0]) if errors else None,
     )
+
+
+def from_rlm_result(result: Any, **kwargs: Any) -> StrategyRecord:
+    """``result``: the ``ResearchResult`` returned by ``run_research``."""
+    return from_rlm_report(_get(result, "report"), response=_get(result, "response"), **kwargs)
