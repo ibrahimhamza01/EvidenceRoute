@@ -1,0 +1,360 @@
+"""Offline tests for the claim verification package (issue #30). No network, no model downloads."""
+
+import importlib.util
+from pathlib import Path
+
+import pytest
+
+from evidenceroute.research.agentic.offline import OfflineAgentLLM
+from evidenceroute.research.llm_client import LLMResult
+from evidenceroute.research.standard_rag import ABSTENTION_MESSAGE
+from evidenceroute.retrieval.corpus import ChunkCorpus
+from evidenceroute.schemas import Chunk, RetrievalResult
+from evidenceroute.verification import (
+    CitationCheck,
+    Claim,
+    JudgeOutput,
+    Verdict,
+    extract_claims,
+    response_status,
+    to_response_status,
+    verify_answer,
+)
+from evidenceroute.verification import dataset
+from evidenceroute.verification.capture import (
+    AGREED_METHOD,
+    capture_agentic_rag,
+    capture_standard_rag,
+    is_test_run,
+)
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def make_chunk(chunk_id, text, ticker="NVDA", fiscal_year=2024, **changes):
+    fields = dict(
+        chunk_id=chunk_id, document_id=f"doc-{ticker}-{fiscal_year}", company_name=f"{ticker} Inc.", ticker=ticker,
+        fiscal_year=fiscal_year, section_id="item_1", section_name="Business", chunk_index=0, text=text,
+        char_start=0, char_end=len(text), source_url=f"https://www.sec.gov/{ticker}/{fiscal_year}.htm",
+    )
+    fields.update(changes)
+    return Chunk(**fields)
+
+
+EMPLOYEES = make_chunk("a", "As of the end of fiscal year 2024, we had approximately 29,600 employees in 36 countries.")
+GAMING = make_chunk("b", "Gaming segment revenue was $2.6 billion, down 58%, due to lower semi-custom sales.",
+                    ticker="AMD")
+OTHER = make_chunk("c", "We lease office space in Santa Clara, California.")
+CORPUS = ChunkCorpus([EMPLOYEES, GAMING, OTHER])
+
+ANSWER = """# Summary
+
+NVIDIA had about 29,600 employees [chunk:a]. It operates in 36 countries [chunk:a]. The company keeps growing quickly.
+
+Key points:
+- Gaming revenue fell to $2.6 billion [chunk:b].
+- Revenue: $60.9B.
+
+**Host-verified values**
+
+| Company | Value | Source |
+|---|---|---|
+| AMD | $2.6B |
+| NVIDIA | 29,600 employees | [chunk:a] |
+
+Insufficient evidence in the supplied SEC filings to answer this question.
+"""
+
+
+# --- Extraction ---------------------------------------------------------------------------------------------
+
+def test_extracts_sentences_bullets_and_rows_and_skips_non_factual_text():
+    claims = extract_claims(ANSWER)
+    assert [(claim.kind, claim.text) for claim in claims] == [
+        ("sentence", "NVIDIA had about 29,600 employees."),
+        ("sentence", "It operates in 36 countries."),
+        ("sentence", "The company keeps growing quickly."),
+        ("bullet", "Gaming revenue fell to $2.6 billion."),
+        ("bullet", "Revenue: $60.9B."),
+        ("table_row", "AMD | $2.6B"),
+        ("table_row", "NVIDIA | 29,600 employees"),
+    ]
+    assert claims[5].context == claims[6].context == "Company | Value | Source"
+    assert [claim.claim_id for claim in claims] == [f"c{index:03d}" for index in range(1, 8)]
+
+
+def test_short_numeric_claim_and_short_table_row_are_kept():
+    claims = extract_claims("Revenue: $60.9B.\n\n| Company | Value |\n|---|---|\n| AMD | $2.6B |\n\nSee below:")
+    assert [claim.text for claim in claims] == ["Revenue: $60.9B.", "AMD | $2.6B"]
+
+
+def test_strict_citation_rule_marks_uncited_sentence_on_a_cited_line():
+    claims = extract_claims("Revenue rose 5% in fiscal 2024. Margins improved [chunk:a] [chunk:b].")
+    assert claims[0].citation_status == "uncited" and claims[0].chunk_ids == []
+    assert claims[1].citation_status == "cited" and claims[1].chunk_ids == ["a", "b"]
+
+
+def test_rlm_partial_note_does_not_merge_sentences():
+    answer = "Walmart had 2.1 million associates [chunk:a]. (partially supported) Amazon had 1,556,000 [chunk:b]."
+    claims = extract_claims(answer)
+    assert [claim.chunk_ids for claim in claims] == [["a"], ["b"]]
+    assert claims[1].text == "Amazon had 1,556,000."
+
+
+def test_only_fixed_messages_give_no_claims():
+    assert extract_claims(ABSTENTION_MESSAGE) == []
+    assert extract_claims("## Heading\n\n---\n\n```\ncode 123\n```") == []
+
+
+# --- Provenance and interface -------------------------------------------------------------------------------
+
+def test_provenance_is_checked_against_the_corpus_and_kept_apart_from_support():
+    answer = ("Employees were 29,600 [chunk:a]. Gaming fell [chunk:b]. Leases exist in Santa Clara [chunk:c]. "
+              "A missing chunk says so [chunk:zzz].")
+    cited = [EMPLOYEES, GAMING.model_copy(update={"ticker": "NVDA"}), OTHER.model_copy(update={"text": "changed"})]
+    report = verify_answer("Q?", answer, cited, corpus=CORPUS, generation_evidence=[EMPLOYEES, GAMING])
+    status = {check.chunk_id: check.status for check in report.citations}
+    assert status == {"a": "valid", "b": "metadata_mismatch", "c": "text_mismatch", "zzz": "not_in_corpus"}
+    assert [check.mismatched_fields for check in report.citations][1] == ["ticker"]
+    assert {check.chunk_id: check.in_generation_context for check in report.citations} == {
+        "a": True, "b": True, "c": False, "zzz": False}
+    assert report.context_status == "checked" and report.context_missing_ids == ["c", "zzz"]
+    assert [claim.citation_status for claim in report.claims] == ["cited", "invalid_citation", "invalid_citation",
+                                                                  "invalid_citation"]
+    assert [claim.context_status for claim in report.claims] == ["in_context", "in_context", "not_in_context",
+                                                                 "not_in_context"]
+    assert all(claim.support == "not_checked" for claim in report.claims)
+
+
+def test_missing_context_and_corpus_are_not_checked():
+    report = verify_answer("Q?", "Employees were 29,600 [chunk:a].", [EMPLOYEES], corpus=None)
+    assert report.context_status == "not_checked" and report.provenance_status == "not_checked"
+    assert report.citations[0].status == "not_checked" and report.citations[0].in_generation_context is None
+    assert report.claims[0].context_status == "not_checked"
+
+
+def test_without_judge_everything_is_not_checked_and_answer_is_unchanged():
+    report = verify_answer("How many employees?", ANSWER, [EMPLOYEES, GAMING], corpus=CORPUS)
+    assert report.answer == ANSWER
+    assert report.counts["not_checked"] == len(report.claims) == 7
+    assert report.coverage == 0.0 and report.unsupported_rate is None
+    assert report.overall_status == "not_checked" == to_response_status(report)
+    assert report.usage.model_calls == 0
+
+
+def test_number_signal_is_recorded_but_is_not_a_verdict():
+    report = verify_answer("Q?", "NVIDIA had 29,700 employees in 36 countries [chunk:a].", [EMPLOYEES], corpus=CORPUS)
+    assert report.claims[0].unmatched_numbers == ["29,700"]
+    assert report.claims[0].support == "not_checked"
+
+
+def _claim(support, citation_status="cited"):
+    return Claim(claim_id="c", text="t", raw_text="t", kind="sentence", line=0, start=0, end=1,
+                 chunk_ids=[] if citation_status == "uncited" else ["a"], citation_status=citation_status,
+                 support=support)
+
+
+VALID = [CitationCheck(chunk_id="a", status="valid")]
+
+
+@pytest.mark.parametrize("supports, citation_status, checks, expected", [
+    ([], "cited", VALID, "not_checked"),
+    (["not_checked", "not_checked"], "cited", VALID, "not_checked"),
+    (["supported", "supported"], "cited", VALID, "supported"),
+    (["supported", "not_checked"], "cited", VALID, "partial"),
+    (["supported"], "cited", [CitationCheck(chunk_id="a", status="not_in_corpus")], "partial"),
+    (["supported"], "cited", [CitationCheck(chunk_id="a", status="not_checked")], "partial"),
+    (["supported"], "uncited", [], "partial"),
+    (["supported", "partially_supported"], "cited", VALID, "partial"),
+    (["unsupported", "insufficient_evidence", "not_checked"], "cited", VALID, "unsupported"),
+])
+def test_response_status_mapping_never_treats_unchecked_as_supported(supports, citation_status, checks, expected):
+    claims = [_claim(support, citation_status) for support in supports]
+    assert response_status(claims, checks) == expected
+
+
+class FakeJudge:
+    def __init__(self, verdicts=None, error=None):
+        self.verdicts, self.error, self.seen = verdicts or {}, error, []
+
+    def judge(self, question, claims, evidence):
+        self.seen = [claim.claim_id for claim in claims]
+        if self.error:
+            raise self.error
+        return JudgeOutput(verdicts=self.verdicts)
+
+
+def test_judge_verdicts_failures_and_uncited_claims_without_context():
+    answer = "NVIDIA had 29,600 employees [chunk:a]. Gaming fell [chunk:b]. It is the market leader."
+    judge = FakeJudge({"c001": Verdict("supported"), "c002": Verdict("great")})
+    report = verify_answer("Q?", answer, [EMPLOYEES, GAMING], corpus=CORPUS, judge=judge)
+    assert judge.seen == ["c001", "c002"]
+    assert [(claim.support, claim.reason) for claim in report.claims] == [
+        ("supported", None), ("not_checked", "malformed_output"), ("insufficient_evidence", "no_generation_evidence")]
+    assert report.overall_status == "partial"
+
+    failed = verify_answer("Q?", answer, [EMPLOYEES, GAMING], corpus=CORPUS, generation_evidence=[EMPLOYEES],
+                           judge=FakeJudge(error=TimeoutError()))
+    assert {(claim.support, claim.reason) for claim in failed.claims} == {("not_checked", "provider_error")}
+    assert failed.overall_status == "not_checked"
+
+
+# --- Dataset tooling ----------------------------------------------------------------------------------------
+
+BENCHMARK = {dataset.normalize_question("How many employees did NVIDIA report?"): ("q001", "heldout")}
+
+
+def _record(**changes):
+    fields = dict(answer_id="rag-x", question="How many employees did NVIDIA report?", strategy="rag",
+                  model_name="claude", retrieval_settings={"method": AGREED_METHOD},
+                  answer="NVIDIA had 29,600 employees [chunk:a]. It leads accelerated computing markets.",
+                  cited_chunks=[dataset.chunk_reference(EMPLOYEES)],
+                  generation_evidence=[dataset.EvidenceRef(chunk_id="a")], test_data=False, source="test")
+    fields.update(changes)
+    return dataset.AnswerRecord(**fields)
+
+
+def test_candidate_rows_follow_benchmark_split_and_leave_labels_blank():
+    rows = dataset.candidate_rows(_record(), record_path="r.json", corpus=CORPUS, benchmark=BENCHMARK, groups={})
+    assert [row["claim_id"] for row in rows] == ["rag-x-c001", "rag-x-c002"]
+    assert {(row["question_id"], row["question_group"], row["split"]) for row in rows} == {("q001", "q001", "heldout")}
+    assert [row["citation_status"] for row in rows] == ["cited", "uncited"]
+    assert [row["provenance_status"] for row in rows] == ["valid", "not_applicable"]
+    assert rows[0]["context_status"] == "in_context" and rows[0]["answer_text_source"] == "final_answer"
+    assert all(row[name] == "" for row in rows for name in dataset.HUMAN_FIELDS)
+
+
+def test_groups_keep_variants_in_one_split():
+    groups = {dataset.normalize_question("Variant A?"): ("g1", "dev"),
+              dataset.normalize_question("How many employees did NVIDIA report?"): ("g1", ""),
+              dataset.normalize_question("Ad hoc?"): ("g2", "")}
+    assert dataset.assign_split("Variant A?", BENCHMARK, groups) == (None, "g1", "heldout")
+    assert dataset.assign_split("Ad hoc?", BENCHMARK, groups)[1:] == ("g2", dataset.assign_split("Ad hoc?", {}, groups)[2])
+
+
+def test_test_data_records_never_become_candidates():
+    with pytest.raises(ValueError, match="test data"):
+        dataset.candidate_rows(_record(test_data=True), record_path="r", corpus=CORPUS, benchmark={}, groups={})
+
+
+def test_validator_reports_ids_splits_leakage_labels_and_counts():
+    base = dict.fromkeys(dataset.CLAIM_COLUMNS, "")
+    rows = [
+        {**base, "claim_id": "x1", "question_group": "g1", "question": "Q", "claim_text": "t",
+         "claim_origin": "generated", "split": "dev", "gold_label": "supported"},
+        {**base, "claim_id": "x1", "question_group": "g1", "question": "Q", "claim_text": "t",
+         "claim_origin": "generated", "split": "heldout"},
+        {**base, "claim_id": "x2", "question_group": "g2", "question": "Q", "claim_text": "t",
+         "claim_origin": "constructed_perturbation", "derived_from_claim_id": "x9", "split": "test",
+         "gold_label": "maybe"},
+        {**base, "claim_id": "x3", "question_id": "q001", "question_group": "q001", "question": "Q",
+         "claim_text": "t", "claim_origin": "generated", "split": "dev", "cited_chunk_ids": "a;zzz"},
+    ]
+    errors, warnings, counts = dataset.validate_claims(rows, benchmark_splits={"q001": "heldout"}, corpus=CORPUS)
+    text = "\n".join(errors)
+    for expected in ("duplicate claim_id", "split must be one of", "gold_label must be", "question_group g1 appears",
+                     "x9 not found", "q001 is heldout", "zzz is not in the corpus"):
+        assert expected in text
+    assert counts["by_split_label"]["dev/supported"] == 1 and counts["total"] == 4
+    assert any("heldout has 0 supported" in warning for warning in warnings)
+
+
+def test_shipped_templates_validate():
+    rows = dataset.read_rows(ROOT / "data/verification/claims_template.csv")
+    assert rows == [] and dataset.validate_claims(rows, benchmark_splits={})[0] == []
+    with (ROOT / "data/verification/claims_template.csv").open() as stream:
+        assert stream.readline().strip().split(",") == list(dataset.CLAIM_COLUMNS)
+    with (ROOT / "data/verification/extraction_check_template.csv").open() as stream:
+        assert stream.readline().strip().split(",") == list(dataset.EXTRACTION_COLUMNS)
+    groups = dataset.read_rows(ROOT / "data/verification/question_groups.csv")
+    assert all(row["question_group"] and row["question"] for row in groups)
+
+
+def test_rlm_reports_current_and_older_format():
+    current = {"question_id": "q058", "question": "Largest workforce?", "answer": "Walmart had 2.1 million [chunk:a].",
+               "citation_ids": ["a"], "inspected_evidence_ids": ["a", "b"], "retrieval_mode": "hybrid+rerank",
+               "model_name": "us.anthropic.claude-sonnet-4-5-20250929-v1:0", "input_tokens": 10}
+    record = dataset.record_from_rlm_report(current, "q058/report.json")
+    assert not record.test_data and record.question_id == "q058"
+    assert [ref.chunk_id for ref in record.generation_evidence] == ["a", "b"]
+    assert record.retrieval_settings == {"source_format": "rlm_report", "retrieval_mode": "hybrid+rerank"}
+
+    older = {"mode": "live Bedrock", "retrieval": {"mode": "hybrid"}, "result": {"research": {"response": {
+        "question": "Q?", "answer": "X [chunk:a].", "citations": [EMPLOYEES.model_dump()]}}}}
+    record = dataset.record_from_rlm_report(older, "old.json")
+    assert record.generation_evidence is None and not record.test_data
+    assert record.cited_chunks[0]["text_sha256"] and record.cited_chunks[0]["ticker"] == "NVDA"
+    replay = dataset.record_from_rlm_report({"replay_mode": "offline_fake_converse", **older["result"]["research"]}, "r")
+    assert replay.test_data
+
+
+def test_extraction_check_template_and_scores():
+    record = _record()
+    rows = dataset.extraction_rows(record)
+    assert [row["span_text"] for row in rows] == ["NVIDIA had 29,600 employees [chunk:a].", "It leads accelerated computing markets."]
+    assert all(row["is_factual_claim"] == "" for row in rows)
+    records = {record.answer_id: record}
+    errors, warnings, metrics = dataset.validate_extraction(rows, records)
+    assert errors == [] and metrics["status"] == "not annotated" and warnings
+    rows[0].update(is_factual_claim="yes", expected_chunk_ids="a")
+    rows[1].update(is_factual_claim="no")
+    _, _, metrics = dataset.validate_extraction(rows, records)
+    assert (metrics["precision"], metrics["recall"], metrics["citation_association_accuracy"]) == (0.5, 1.0, 1.0)
+
+
+# --- Capture ------------------------------------------------------------------------------------------------
+
+class FakeRetriever:
+    def search(self, query, top_k=10, filters=None):
+        return [RetrievalResult(chunk=chunk, score=1.0) for chunk in (EMPLOYEES, GAMING)][:top_k]
+
+
+class FixedLLM:
+    def __init__(self, text):
+        self.text = text
+
+    def generate(self, prompt):
+        return LLMResult(text=self.text, model_name="fixed", latency_seconds=0.0, input_tokens=3, output_tokens=2)
+
+
+SETTINGS = {"method": AGREED_METHOD, "embedder": "test", "rerank": {"candidate_k": 20}}
+
+
+def test_capture_standard_rag_records_evidence_raw_output_and_marks_test_data():
+    record = capture_standard_rag("How many employees?", FakeRetriever(), OfflineAgentLLM("q"), SETTINGS)
+    assert [ref.chunk_id for ref in record.generation_evidence] == ["a", "b"]
+    assert all(ref.text_sha256 for ref in record.generation_evidence)
+    assert record.raw_llm_output == record.answer.strip() and not record.answer_replaced
+    assert record.test_data and record.retrieval_settings["top_k"] == 5
+    assert record.usage["llm_calls"] == 1
+    assert is_test_run(SETTINGS, live_llm=True) is False
+    assert is_test_run({**SETTINGS, "embedder": "hashing-256"}, live_llm=True)
+
+
+def test_replaced_answer_keeps_raw_claims_with_their_source():
+    raw = "NVIDIA had 29,600 employees [chunk:a]. Gaming grew [chunk:bogus]."
+    record = capture_standard_rag("How many employees did NVIDIA report?", FakeRetriever(), FixedLLM(raw), SETTINGS,
+                                  live_llm=True)
+    assert record.answer == ABSTENTION_MESSAGE and record.raw_llm_output == raw and record.answer_replaced
+    assert not record.test_data
+    rows = dataset.candidate_rows(record, record_path="r", corpus=CORPUS, benchmark=BENCHMARK, groups={})
+    assert [(row["answer_text_source"], row["citation_status"]) for row in rows] == [
+        ("raw_llm_output", "cited"), ("raw_llm_output", "invalid_citation")]
+    assert rows[0]["claim_id"].endswith("-rc001")
+
+
+def test_capture_agentic_rag_finds_the_synthesis_call():
+    record = capture_agentic_rag("How many employees?", CORPUS, FakeRetriever(), OfflineAgentLLM("q"), SETTINGS)
+    assert record.strategy == "agentic_rag" and record.test_data
+    assert record.raw_llm_output.startswith("Offline integration test response.")
+    assert {ref.chunk_id for ref in record.generation_evidence} == {"a", "b"}
+    assert record.usage["llm_calls"] == 2
+
+
+def test_script_validates_the_empty_template(capsys):
+    spec = importlib.util.spec_from_file_location("verification_data", ROOT / "Code/scripts/verification_data.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    benchmark = str(ROOT / "data/benchmark/questions.csv")
+    assert module.main(["validate", str(ROOT / "data/verification/claims_template.csv"), "--benchmark", benchmark]) == 0
+    assert '"total": 0' in capsys.readouterr().out

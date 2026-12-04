@@ -1,0 +1,232 @@
+# Claim verification (issue #30)
+
+`evidenceroute.verification` checks a generated answer the same way for Standard RAG, Agentic RAG, RLM and the
+router. It splits the answer into factual claims, checks every citation against the canonical corpus
+(`data/processed/full-v1/chunks.parquet`), checks whether each cited chunk was in the evidence given to the
+generation model, and records a support verdict per claim. Strategy code is not changed.
+
+Status: extraction, provenance, the interface, the dataset tooling and the labeling guidelines are in place.
+The LLM judge and the verifier evaluation are not implemented yet, so every support verdict is `not_checked`.
+
+## 1. Labeling guidelines
+
+Write the label from the evidence alone, before looking at any verifier output. A **cited** claim is judged
+against the chunks it cites. An **uncited** claim is judged against the full generation evidence. If that
+evidence is not available, label the uncited claim `insufficient_evidence`.
+
+### Labels
+
+| Label | Use when | Example (full-v1 evidence) |
+|---|---|---|
+| `supported` | The evidence states the whole claim, or the claim follows from it directly. | "NVIDIA had about 29,600 employees in 36 countries at the end of fiscal 2024." Evidence: *"As of the end of fiscal year 2024, we had approximately 29,600 employees in 36 countries"* (NVDA FY2024 Item 1, `8b7deb3e2b688baf905dd233`). |
+| `partially_supported` | The evidence supports part of the claim, and the rest is not stated but is not contradicted either. Examples: a correct figure with an added cause the evidence does not give, or one side of a two-part claim. | "Costco employed 333,000 people at the end of 2024, about 95% in warehouses and distribution centers, and its headcount grew 5% from 2023." Evidence: *"At the end of 2024, we employed 333,000 employees worldwide. Approximately 95% are employed in our membership warehouses and distribution…"* (COST FY2024 Item 1, `492b5289bb94028dd5b8945b`); the cited chunk says nothing about growth. If the added part contradicts the evidence, use `unsupported` instead. |
+| `unsupported` | The evidence covers the claim's subject and contradicts it, or does not support its core assertion. | "AMD's Gaming revenue rose in 2024." The same chunk says it *"decreased by 58%"* → `unsupported`, reason `contradicted`. |
+| `insufficient_evidence` | No usable evidence covers the claim's subject, so the claim cannot be judged. | "NVIDIA's Automotive operating income was $1.1 billion in fiscal 2024." The cited chunk gives Automotive **revenue** of $1.1 billion (`7e23fd18069a752d023595c6`) and nothing about operating income. Also: a claim citing an off-topic chunk, or an uncited claim when the generation evidence is unknown. |
+
+`not_checked` is not a gold label. The verifier uses it when it did not judge a claim, for example after a
+provider failure, a malformed response or a budget stop. It never counts as supported.
+
+### `unsupported` vs `insufficient_evidence`
+
+Ask: **does the usable evidence talk about the claim's subject?**
+- Yes, and it disagrees or fails to back the core assertion → `unsupported`.
+- No, the evidence is silent or off-topic → `insufficient_evidence`.
+
+A wrong number about a metric the evidence reports is `unsupported` (`wrong_number_or_unit`). A number for a
+metric the evidence does not report at all is `insufficient_evidence`. The NVIDIA Automotive operating income
+example above is `insufficient_evidence` even though $1.1 billion appears in the chunk, because the chunk
+reports a different metric.
+
+### Reasons (`gold_reason`, optional)
+
+`contradicted` (required for contradictions), `wrong_number_or_unit`, `wrong_attribution`,
+`unsupported_comparison`, `beyond_evidence`, `absence_not_established`, `no_generation_evidence`. The
+verifier-only reasons `provider_error`, `malformed_output` and `budget_exhausted` go with `not_checked`.
+
+### Specific rules
+
+- **Numbers and units.** Value, scale (thousand, million, billion), currency, percent vs percentage points,
+  period and sign must all match. Rounding is fine if it is stated ("about", "approximately") or stays within
+  the precision of the source ($2.6 billion for $2,595 million). A number that appears in the chunk is not, by
+  itself, proof: check that it is the same metric, entity and period.
+- **Company and fiscal-year attribution.** A correct fact attributed to the wrong company, segment or fiscal
+  year is `unsupported` (`wrong_attribution`). Fiscal and calendar years differ by company (NVIDIA's fiscal
+  2024 ends January 2024), so follow the filing's wording.
+- **Contradictions.** Always `unsupported` with reason `contradicted`, even if other parts are right.
+- **Tables.** Each data row is one claim, read with its header row. All cells must be supported. A row whose
+  value is right but whose "as of" date is wrong is `partially_supported`, unless the date is the core of the
+  claim.
+- **Comparisons and conclusions** ("larger than", "the only", "more than doubled"). Both sides and the
+  direction must be supported. A comparison drawn from values that are each supported, but for different
+  periods or units, is `unsupported` (`unsupported_comparison`).
+- **Corpus-wide and absence claims** ("the largest among all filers", "no other company disclosed",
+  "did not mention"). Never `supported` unless the evidence shows the search was complete, for example a table
+  covering every company in scope. Otherwise use `insufficient_evidence` (`absence_not_established`). If the
+  evidence shows a counterexample, use `unsupported`.
+- **Claims beyond the evidence.** Interpretation or forecasting that the filing does not state is
+  `unsupported` (`beyond_evidence`) when the evidence covers the topic, and `insufficient_evidence` otherwise.
+
+### What counts as a factual claim
+
+A factual claim is a statement about the filings or the companies that could be true or false: figures,
+dates, events, causes, risk disclosures, comparisons, rankings, and absence ("X did not disclose Y").
+
+Not claims, so the extractor skips them and they are not labeled:
+- headings, bold labels, horizontal rules, code blocks;
+- table separator rows and header rows (the header is kept as context for its rows);
+- lead-ins ending in ":" ("Key points:");
+- fixed abstention and service messages ("Insufficient evidence in the supplied SEC filings…") and RLM
+  coverage notes ("**Coverage.** …");
+- fragments with fewer than three words.
+
+A sentence, bullet or table row that contains a digit or a citation marker is **never** skipped as short, as a
+label or as a lead-in.
+
+### Citation status (separate from the support label)
+
+| Field | Values |
+|---|---|
+| `citation_status` | `cited`, `uncited`, `invalid_citation` (a cited chunk is missing from the corpus or does not match its canonical record) |
+| `provenance_status` | `valid`, `not_in_corpus`, `metadata_mismatch`, `text_mismatch`, `not_checked`, `not_applicable` (uncited) |
+| `context_status` | `in_context`, `not_in_context`, `not_checked` (generation evidence unknown, or the claim is uncited) |
+
+**Citation rule (strict).** A `[chunk:ID]` marker belongs to the sentence it follows. A sentence without its
+own marker is `uncited`, even when another sentence on the same line has one. A table row uses the markers in
+that row.
+
+## 2. Interface (for #25 and the strategies)
+
+```python
+from evidenceroute.verification import verify_answer, to_response_status
+
+report = verify_answer(
+    question,                      # original question
+    response.answer,               # answer text, returned unchanged in report.answer
+    response.citations,            # cited chunks (ResearchResponse.citations)
+    corpus=corpus,                 # ChunkCorpus from retrieval.load_chunks(...); None -> provenance not_checked
+    generation_evidence=evidence,  # every Chunk the generation model saw; None -> context not_checked
+    judge=None,                    # ClaimJudge; None -> every support verdict is not_checked
+)
+status = to_response_status(report)  # "not_checked" | "supported" | "partial" | "unsupported"
+```
+
+`ResearchResponse.citations` contains only cited chunks, so the full generation evidence must be passed
+separately:
+- **Standard RAG:** the results of `retriever.search` (all of them are put in the prompt).
+- **Agentic RAG:** `run_agentic_rag(...)["evidence"]`.
+- **RLM:** the chunks in `report["inspected_evidence_ids"]`.
+
+`VerificationReport` fields: `question`, `answer`, `claims[]` (`claim_id`, `text`, `raw_text`, `kind`,
+`line`/`start`/`end`, `context`, `chunk_ids`, `citation_status`, `context_status`, `support`, `reason`,
+`explanation`, `unmatched_numbers`), `citations[]` (`chunk_id`, `status`, `mismatched_fields`,
+`in_generation_context`), `provenance_status`, `context_status`, `context_missing_ids`, `counts` (per label
+plus `not_checked`), `unsupported_rate` (unsupported ÷ checked claims, `None` if none were checked),
+`coverage` (checked ÷ all claims), `overall_status`, `usage` (model calls, tokens, latency, estimated cost),
+`verifier_version`.
+
+`unmatched_numbers` lists numbers in the claim that no cited chunk contains. It is a signal only and never a
+verdict.
+
+### Mapping to `ResearchResponse.verification_status`
+
+| Report | `verification_status` |
+|---|---|
+| No claims, or no claim was checked | `not_checked` |
+| Some claims checked, none `supported` or `partially_supported` | `unsupported` |
+| Every claim `supported` and `cited`, and every citation `valid` in the corpus | `supported` |
+| Anything else: any `not_checked`, `partially_supported`, uncited or invalid citation | `partial` |
+
+Unchecked claims never count as supported. The verifier does not remove or rewrite anything in the answer.
+
+### Judge contract (next round)
+
+`ClaimJudge.judge(question, claims, evidence) -> JudgeOutput(verdicts={claim_id: Verdict(label, reason,
+explanation)}, usage)`. Cited claims are judged only against their cited chunks, and uncited claims against
+the generation evidence. A missing verdict or an unknown label becomes `not_checked` / `malformed_output`, and
+an exception becomes `not_checked` / `provider_error`. Uncited claims with no generation evidence are labeled
+`insufficient_evidence` (`no_generation_evidence`) without calling the judge.
+
+## 3. Reused code
+
+| Reused | From | Use |
+|---|---|---|
+| `extract_citation_ids`, `CITATION_PATTERN` | `research/citations.py` | citation markers |
+| `sentence_spans` | `research/rlm/sentences.py` | sentence splitting (abbreviations, numbers, markers) |
+| `unmatched_numbers` (uses `findings.number_in_text`) | `research/rlm/verify.py` | number signal |
+| `PARTIAL_NOTE` | `research/rlm/verify.py` | ignore RLM's "(partially supported)" tags |
+| `ABSTENTION_MESSAGE`, `BUDGET_ERROR_MESSAGE`, `SERVICE_ERROR_MESSAGE`, `RETRIEVAL_ERROR_MESSAGE` | `research/standard_rag.py`, `research/pipeline.py` | skip fixed messages |
+| `SYSTEM_PROMPT` | `research/prompts.py` | find the Agentic RAG synthesis call |
+| `ChunkCorpus`, `load_chunks`, `build_hybrid_retriever`, `build_reranking_retriever`, `RerankConfig`, `HybridConfig` | `retrieval/` | corpus and the agreed retrieval |
+| `run_standard_rag`, `run_agentic_rag`, `SECTools`, `OfflineAgentLLM` | `research/` | capture and offline runs |
+
+Not reused, and why:
+- `rlm.verify.published_units` skips lines without citations and the host table, so it cannot find uncited
+  claims.
+- `apply_verdicts` rewrites the answer.
+- `VERDICTS` and `VERIFY_SYSTEM` have three labels and no `insufficient_evidence`.
+- `_ids`, `_NUMBER`, `_is_year`, `_render` and `sentences._BULLET` are private.
+
+`best_window`, `parse_verdicts`, `rlm.provider.JsonClient`/`ScriptedTransport` and `research.budget` are
+candidates for the judge round. No #25 judge or abstention code exists on any branch yet; the existing
+abstention pieces are the Standard RAG message constants and `evaluation/rag_quality.citation_id_precision`.
+
+## 4. Claim dataset workflow
+
+Files in `data/verification/`:
+- `claims_template.csv`: the columns of the claim dataset.
+- `question_groups.csv`: groups variant questions so related claims stay in one split.
+- `extraction_check_template.csv`: the columns for the extraction check.
+- `answers/`: saved answer records. These hold chunk IDs and SHA-256 text hashes only, not chunk text. Only
+  the records whose claims are selected for the dataset are kept here. Import or capture into a scratch
+  directory first, then copy the selected records.
+
+Commands (from the repository root):
+
+```bash
+export PYTHONPATH=Code/src
+# saved RLM runs -> answer records (live Bedrock runs only; replays are test data)
+python Code/scripts/verification_data.py import-rlm .rlm-runs/q058/report.json --out-dir data/verification/answers
+# new answers with the agreed retrieval (hybrid candidate_k=50 per retriever, then bge reranker candidate_k=20). --llm claude makes paid calls.
+python Code/scripts/verification_data.py capture --strategy rag --llm claude --question-ids q003 --out-dir data/verification/answers
+# answer records -> unlabeled candidate claim rows; a person curates them into claims.csv and labels them
+python Code/scripts/verification_data.py candidates --answers data/verification/answers --out data/verification/candidates.csv
+python Code/scripts/verification_data.py validate data/verification/claims.csv --chunks data/processed/full-v1/chunks.parquet
+# extraction check: 20 hand-annotated answers
+python Code/scripts/verification_data.py extraction-template --answers <20 answer records> --out data/verification/extraction_check.csv
+python Code/scripts/verification_data.py validate-extraction data/verification/extraction_check.csv --answers data/verification/answers
+```
+
+- **Answer records.** Each one stores the question, strategy, model, retrieval settings, the final answer,
+  the raw LLM output, `answer_replaced`, the cited chunk metadata with text hashes, the generation evidence
+  (IDs and text hashes), the corpus fingerprint, usage and `test_data`. Standard RAG replaces an answer that
+  has invalid citations with the abstention message. In that case `candidates` also extracts claims from the
+  raw LLM output and records `answer_text_source = raw_llm_output`.
+- **Test data.** Any run with a mock or offline LLM, a hashing embedder, retrieval other than hybrid + rerank
+  with `candidate_k=20`, or a replayed RLM transport has `test_data=true`. `candidates` refuses those records.
+- **Splits.** A benchmark question keeps its `eval_split`, and any group containing a benchmark question
+  takes that split. Other questions use the split in `question_groups.csv` (currently all ad hoc RLM
+  questions are `dev`), and failing that a deterministic hash of the group (about 2:1 dev to held-out).
+  Constructed claims must name `derived_from_claim_id` and stay in their parent's split; the validator
+  checks this.
+- **Origins.** `generated`, `constructed_perturbation` (an edited copy of a real claim) or
+  `constructed_manual`.
+- **Human fields.** `gold_label`, `gold_reason`, `label_explanation`, `reviewer`, `reviewer_notes`,
+  `second_label` and `second_reviewer` are filled in only by people, and labels are assigned before the
+  verifier has been run on those claims.
+- **Validator checks.** Unique IDs, required fields, the allowed values, no question group in both splits,
+  benchmark splits, perturbation parents, and cited IDs against the corpus. It reports counts by split, label
+  and origin, and warns while held-out has fewer than 8 claims of any label.
+- **Extraction check.** Precision and recall of `extract_claims` against `is_factual_claim = yes` rows
+  (matched by normalized span text), plus citation-association accuracy (`expected_chunk_ids`, with `none`
+  for uncited). These are computed only for answers whose rows are all annotated.
+
+## 5. Known limitations
+
+- **Process notes in older RLM answers.** Many uncited "claims" in the older RLM answer formats are notes
+  about the research process ("Research is incomplete for the requested scope.") or filing labels such as
+  "GOOGL FY2024 filing." Labels with a year are kept because they contain a digit. The extraction check will
+  measure how much this lowers precision.
+- **Generation context.** Only RLM reports in the current format (`inspected_evidence_ids`) carry their
+  generation context. Older RLM answers have context `not_checked`.
+- **RLM generation evidence.** For RLM, it is the set of chunks inspected during investigation. Synthesis
+  works from findings that cite those chunks.

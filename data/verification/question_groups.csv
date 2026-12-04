@@ -1,0 +1,26 @@
+question_group,question,split,notes
+adhoc-301df90d,Compare Caterpillar's total sales and revenues in FY2023 and FY2024. Quantify the change and explain the reasons reported in Item 7 of each annual filing.,dev,ad hoc RLM question; all ad hoc groups are dev
+adhoc-46b1df83,Compare the climate-related business risks disclosed by Exxon Mobil and Chevron in FY2024 Item 1A. Explain their similarities and differences using evidence from both companies.,dev,ad hoc RLM question; all ad hoc groups are dev
+adhoc-adb511c3,How did Home Depot describe its supply chain risks in FY2024 compared with FY2023? Review Item 1A of both annual filings.,dev,ad hoc RLM question; all ad hoc groups are dev
+adhoc-ai-infra-risk-novelty,Which companies introduced a new AI-related infrastructure risk in FY2024 that was not present in FY2023?,dev,ad hoc RLM question; all ad hoc groups are dev
+adhoc-ai-infra-risk-novelty,Which companies introduced a new AI-related infrastructure risk in FY2024 that was not present in FY2023? Review Item 1A of both annual filings for every company in the corpus.,dev,ad hoc RLM question; all ad hoc groups are dev
+adhoc-ai-infra-risk-novelty,"Which of Apple, AMD, and NVIDIA introduced a new AI-related infrastructure risk in FY2024 that was absent in FY2023? Review Item 1A of both annual filings for each company.",dev,ad hoc RLM question; all ad hoc groups are dev
+adhoc-ai-infra-risk-novelty,Which requested companies introduced a new AI-related infrastructure risk in FY2024 that was not present in FY2023?,dev,ad hoc RLM question; all ad hoc groups are dev
+adhoc-amzn-googl-infra-supply,Compare the infrastructure supply risks disclosed by Amazon and Alphabet in FY2024 Item 1A.,dev,ad hoc RLM question; all ad hoc groups are dev
+adhoc-amzn-googl-infra-supply,Did Amazon disclose a semiconductor supply risk in FY2024 Item 1A that its FY2023 Item 1A did not state?,dev,ad hoc RLM question; all ad hoc groups are dev
+adhoc-amzn-googl-infra-supply,How did Alphabet describe its infrastructure supply dependencies in FY2024 compared with FY2023? Use Item 1A of both annual filings.,dev,ad hoc RLM question; all ad hoc groups are dev
+adhoc-amzn-googl-infra-supply,What infrastructure supply risks does Amazon disclose in its FY2024 Form 10-K Item 1A?,dev,ad hoc RLM question; all ad hoc groups are dev
+adhoc-ffe37fc1,Did UnitedHealth's FY2024 Item 1A introduce medical cost risks that were not already disclosed in FY2023 Item 1A? Identify supporting evidence and counterevidence from both filings.,dev,ad hoc RLM question; all ad hoc groups are dev
+q007,What operating income did NVIDIA report for its Automotive platform in fiscal 2024?,,benchmark question; split follows eval_split
+q010,"How large was Costco's workforce at the end of fiscal 2024, and where do most of those employees work?",,benchmark question; split follows eval_split
+q011,"What headcount did Goldman Sachs report for December 2024, and how was it distributed by region?",,benchmark question; split follows eval_split
+q020,Describe Johnson & Johnson's business segments and their respective sales in FY2024 using Item 1 and Item 7 of its annual filing.,,variant of benchmark q020
+q020,How did Johnson & Johnson's business segments change after the Kenvue separation in 2023?,,benchmark question; split follows eval_split
+q021,What primarily drove Pfizer's operational revenue decline in 2023?,,benchmark question; split follows eval_split
+q024,How many iPhone units did Apple sell in fiscal 2024?,,benchmark question; split follows eval_split
+q029,"How did AMD's Gaming segment revenue change from 2023 to 2024, and what reason did AMD give in each annual report?",,benchmark question; split follows eval_split
+q034,"Which employed more people at the end of 2024, JPMorganChase or Bank of America, and by roughly how many?",,benchmark question; split follows eval_split
+q038,"Which oil and gas producer did ExxonMobil acquire in 2024, and which did ConocoPhillips acquire?",,benchmark question; split follows eval_split
+q042,"In their fiscal 2024 filings, how do NVIDIA and Intel describe their use of outside foundries?",,benchmark question; split follows eval_split
+q045,"In Cisco's fiscal 2024 10-K, how does the business section describe the role of Splunk, and what does MD&A say Splunk contributed to revenue?",,benchmark question; split follows eval_split
+q058,Which company has the largest workforce among the fiscal 2024 filers?,,benchmark question; split follows eval_split
