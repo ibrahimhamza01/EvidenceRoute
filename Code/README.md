@@ -37,6 +37,8 @@ Original HTML is stored under `data/raw/sec-filings/`. The validated audit basel
 | `chunks.parquet` | `edc98caf9600da7bebc457cbcd35f64b172027f1af0729e141b5d491b75279fc` |
 | `dataset_manifest.json` | `2f8e5f3bccd1eb679446e712668d80b8f84ddad49861b3ce0c8c09d3c5199e39` |
 
+The manifest hash only matches when you process the original frozen raw HTML. A new SEC download reproduces the two Parquet hashes, but not the manifest hash, because the SEC adds a changing script tag to each file and the manifest records raw input hashes. See [ingestion](docs/ingestion.md#reproducibility-raw-bytes-vs-processed-data).
+
 ## S3
 
 ```bash
