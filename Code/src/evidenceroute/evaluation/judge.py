@@ -26,7 +26,10 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from evidenceroute.evaluation.companies import ALL_TICKERS, companies_mentioned
 
-PROMPT_VERSION = "v1"
+PROMPT_VERSION = "v1"  # citation prompt
+# v2: "abstained" means no substantive answer to any part of the question. v1 also counted
+# partial answers that said some part was unsupported, which inflated false abstention.
+ANSWER_PROMPT_VERSION = "v2"
 CORRECTNESS_LABELS = ("correct", "partially_correct", "incorrect")
 CORRECTNESS_SCORE = {"correct": 1.0, "partially_correct": 0.5, "incorrect": 0.0}
 
@@ -57,8 +60,11 @@ not contain the information is correct. An answer that states a value anyway is 
 reference says partial answering is acceptable, follow the reference.
 
 Also report:
-- abstained: true if the system declines to give a substantive answer (including saying the \
-evidence is insufficient), otherwise false.
+- abstained: true only if the answer gives no substantive answer to any part of the question, \
+for example it only says the evidence is insufficient. An answer that answers some part and says \
+another part is not supported is not an abstention (grade it with the rubric), and neither is a \
+substantive negative claim such as "no company reported more than X". For an unanswerable \
+question, saying the figure is not disclosed counts as an abstention.
 - companies_claimed: only for corpus_wide questions, the tickers of the companies the system \
 answer presents as satisfying the question, chosen from: {tickers}. Use [] for other scopes.
 
@@ -180,7 +186,7 @@ def judge_answer(client: JudgeClient, record, question_row: dict) -> AnswerJudgm
     claimed = [t.upper() for t in data.get("companies_claimed") or [] if t.upper() in ALL_TICKERS]
     return AnswerJudgment(
         run_id=record.run_id, system=record.system, question_id=record.question_id,
-        judge_model=client.model, prompt_version=PROMPT_VERSION, prompt_sha256=prompt_sha(prompt),
+        judge_model=client.model, prompt_version=ANSWER_PROMPT_VERSION, prompt_sha256=prompt_sha(prompt),
         correctness=data["correctness"], abstained=bool(data["abstained"]),
         companies_claimed=sorted(set(claimed)) if question_row["scope"] == "corpus_wide" else [],
         rationale=str(data.get("rationale", "")), raw_response=raw,
@@ -234,12 +240,16 @@ def run_judge(
     client: JudgeClient, records: Sequence, questions: dict[str, dict], cache_path: Path, *,
     chunk_lookup=None, judge_citations: bool = True,
 ) -> dict[str, int]:
-    """Judge every record not yet in the cache. ``chunk_lookup(chunk_id)`` returns a Chunk."""
+    """Judge every record not yet in the cache, or judged with an older answer prompt.
+
+    ``chunk_lookup(chunk_id)`` returns a Chunk. Citation judgments are kept across answer-prompt versions.
+    """
     answers, citations = read_judgments(cache_path)
     done = Counter()
     for record in records:
         row = questions[record.question_id]
-        if record.key not in answers:
+        cached = answers.get(record.key)
+        if cached is None or cached.prompt_version != ANSWER_PROMPT_VERSION:  # later lines win on read
             append_judgment(cache_path, judge_answer(client, record, row))
             done["answer"] += 1
         if not (judge_citations and chunk_lookup):

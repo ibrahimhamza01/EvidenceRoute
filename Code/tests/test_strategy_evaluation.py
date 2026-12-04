@@ -386,3 +386,25 @@ def test_unanswerable_handled_credits_judged_correct_non_abstentions(bench):
     assert row["correct_abstention"] == 0.0 and row["unanswerable_handled"] == 1.0
     assert score_record(rec, bench)["unanswerable_handled"] == 0.0  # rule fallback: not abstained
     assert score_record(_rec(qid="s1"), bench)["unanswerable_handled"] is None
+
+
+def test_run_judge_rejudges_answers_from_an_older_prompt_but_keeps_citations(tmp_path, bench):
+    import json as _json
+    from evidenceroute.evaluation.judge import ANSWER_PROMPT_VERSION
+
+    records = [_rec(cited=[CitedChunk(chunk_id="a")], answer="About 29,600 employees. [a]")]
+    cache = tmp_path / "j.jsonl"
+    chunk = SimpleNamespace(chunk_id="a", ticker="NVDA", fiscal_year=2024, section_id="item_1",
+                            section_name="Business", text="29,600 employees")
+    run_judge(MockJudge(), records, bench.questions, cache, chunk_lookup={"a": chunk}.get)
+    lines = cache.read_text().splitlines()
+    old = [_json.loads(x) for x in lines]
+    for item in old:
+        if item.get("kind") != "citation":
+            item["prompt_version"] = "v1"
+    cache.write_text("".join(_json.dumps(x) + "\n" for x in old))
+    again = run_judge(MockJudge(), records, bench.questions, cache, chunk_lookup={"a": chunk}.get)
+    assert again == {"answer": 1}
+    answers, _ = read_judgments(cache)
+    assert answers[("r1", "rag", "s1")].prompt_version == ANSWER_PROMPT_VERSION
+    assert run_judge(MockJudge(), records, bench.questions, cache, chunk_lookup={"a": chunk}.get) == {}
