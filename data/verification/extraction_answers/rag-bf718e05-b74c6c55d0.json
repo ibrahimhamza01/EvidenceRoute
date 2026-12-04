@@ -1,0 +1,109 @@
+{
+  "answer_id": "rag-bf718e05-b74c6c55d0",
+  "question_id": "q049",
+  "question": "Which filers name TSMC as a foundry that manufactures their own products?",
+  "strategy": "rag",
+  "model_name": "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+  "retrieval_settings": {
+    "method": "hybrid-rerank",
+    "embedder": "sentence-transformers:BAAI/bge-small-en-v1.5#prefix=fb3d45af17fb",
+    "index_path": "data/indexes/full-v1",
+    "hybrid": {
+      "rrf_k": 60,
+      "candidate_k": 50
+    },
+    "rerank": {
+      "enabled": true,
+      "candidate_k": 20,
+      "model_name": "BAAI/bge-reranker-base"
+    },
+    "top_k": 5,
+    "filters": null
+  },
+  "answer": "Based on the supplied SEC evidence, the following filers name TSMC as a foundry that manufactures their own products:\n\n1. **INTEL CORP** - Intel mentions that \"Most of our competitors rely on third-party foundries, such as TSMC or Samsung Electronics Co., Ltd., and subcontractors for manufacture and assembly and test of their semiconductor components and products\" [chunk:8e74f9cd231b955fc51ac5e7]. While this passage discusses competitors using TSMC, Intel also discusses its own use of third-party foundries in another passage, stating \"To the extent we rely upon third party foundries for our products, our margins may be negatively impacted, as has been the case with the Intel Core Ultra 200V series processors launched in September 2024\" [chunk:97b92626bb70fe8e8a0505bd]. However, this passage does not explicitly name TSMC as the foundry Intel uses for its own products.\n\n2. **ADVANCED MICRO DEVICES, INC.** - AMD explicitly states that \"we are presently focusing our 7 nm and lower product microprocessor and GPU portfolio on TSMC's processes\" and \"we rely on TSMC, UMC and our other foundries to produce wafers for our products\" and \"the foundries, particularly TSMC which manufactures our newest IC products\" [chunk:2e1d929504abc0950407d08d].\n\nTherefore, **Advanced Micro Devices, Inc. (AMD)** clearly names TSMC as a foundry that manufactures their own products.",
+  "raw_llm_output": "Based on the supplied SEC evidence, the following filers name TSMC as a foundry that manufactures their own products:\n\n1. **INTEL CORP** - Intel mentions that \"Most of our competitors rely on third-party foundries, such as TSMC or Samsung Electronics Co., Ltd., and subcontractors for manufacture and assembly and test of their semiconductor components and products\" [chunk:8e74f9cd231b955fc51ac5e7]. While this passage discusses competitors using TSMC, Intel also discusses its own use of third-party foundries in another passage, stating \"To the extent we rely upon third party foundries for our products, our margins may be negatively impacted, as has been the case with the Intel Core Ultra 200V series processors launched in September 2024\" [chunk:97b92626bb70fe8e8a0505bd]. However, this passage does not explicitly name TSMC as the foundry Intel uses for its own products.\n\n2. **ADVANCED MICRO DEVICES, INC.** - AMD explicitly states that \"we are presently focusing our 7 nm and lower product microprocessor and GPU portfolio on TSMC's processes\" and \"we rely on TSMC, UMC and our other foundries to produce wafers for our products\" and \"the foundries, particularly TSMC which manufactures our newest IC products\" [chunk:2e1d929504abc0950407d08d].\n\nTherefore, **Advanced Micro Devices, Inc. (AMD)** clearly names TSMC as a foundry that manufactures their own products.",
+  "answer_replaced": false,
+  "cited_chunks": [
+    {
+      "chunk_id": "8e74f9cd231b955fc51ac5e7",
+      "document_id": "0000050863_0000050863-23-000006",
+      "company_name": "INTEL CORP",
+      "ticker": "INTC",
+      "fiscal_year": 2022,
+      "section_id": "item_1a",
+      "section_name": "Risk Factors",
+      "chunk_index": 7,
+      "char_start": 9579,
+      "char_end": 11174,
+      "source_url": "https://www.sec.gov/Archives/edgar/data/50863/000005086323000006/intc-20221231.htm",
+      "text_sha256": "e5ea84fc6a0ea98723d91db28c108d09029cf5f035f4403bdf4cf20be5d84f65"
+    },
+    {
+      "chunk_id": "97b92626bb70fe8e8a0505bd",
+      "document_id": "0000050863_0000050863-25-000009",
+      "company_name": "INTEL CORP",
+      "ticker": "INTC",
+      "fiscal_year": 2024,
+      "section_id": "item_1a",
+      "section_name": "Risk Factors",
+      "chunk_index": 5,
+      "char_start": 6246,
+      "char_end": 7439,
+      "source_url": "https://www.sec.gov/Archives/edgar/data/50863/000005086325000009/intc-20241228.htm",
+      "text_sha256": "08dd96b95a7985576411db7479fa3afdf438c7a329c8e126e8b1f8a4981dadef"
+    },
+    {
+      "chunk_id": "2e1d929504abc0950407d08d",
+      "document_id": "0000002488_0000002488-24-000012",
+      "company_name": "ADVANCED MICRO DEVICES, INC.",
+      "ticker": "AMD",
+      "fiscal_year": 2023,
+      "section_id": "item_1a",
+      "section_name": "Risk Factors",
+      "chunk_index": 30,
+      "char_start": 37683,
+      "char_end": 38986,
+      "source_url": "https://www.sec.gov/Archives/edgar/data/2488/000000248824000012/amd-20231230.htm",
+      "text_sha256": "2344296b53f7d0c3787cb1617485adc49fa2a565fbd08e4d625c7bcd11866876"
+    }
+  ],
+  "generation_evidence": [
+    {
+      "chunk_id": "8e74f9cd231b955fc51ac5e7",
+      "text_sha256": "e5ea84fc6a0ea98723d91db28c108d09029cf5f035f4403bdf4cf20be5d84f65"
+    },
+    {
+      "chunk_id": "39e30e4c7548e434805f0be8",
+      "text_sha256": "48b3514c033ab4e3e2b97dbe64c31ba1a711b431bcd7ab8efbd2b4a78a1e27ab"
+    },
+    {
+      "chunk_id": "97b92626bb70fe8e8a0505bd",
+      "text_sha256": "08dd96b95a7985576411db7479fa3afdf438c7a329c8e126e8b1f8a4981dadef"
+    },
+    {
+      "chunk_id": "2e1d929504abc0950407d08d",
+      "text_sha256": "2344296b53f7d0c3787cb1617485adc49fa2a565fbd08e4d625c7bcd11866876"
+    },
+    {
+      "chunk_id": "6127ef82bcff3ba22516bb17",
+      "text_sha256": "a5d9eaf5115280c86bfd9b02034dd2224178e09f9818fde84cca32fcf5ae5dc7"
+    }
+  ],
+  "corpus_fingerprint": "86667380f1e341e89781cd7f92251cd3afc95b4c6d71356543e2d6a5d31caeb6",
+  "usage": {
+    "llm_calls": 1,
+    "llm_errors": [],
+    "estimated_cost_usd": 0.0134706,
+    "price_usd_per_million": {
+      "input": 3.3,
+      "output": 16.5
+    },
+    "input_tokens": 2302,
+    "output_tokens": 356,
+    "usage_complete": true,
+    "llm_latency_seconds": 4.752,
+    "verification_status": "not_checked"
+  },
+  "test_data": false,
+  "source": "capture:rag"
+}

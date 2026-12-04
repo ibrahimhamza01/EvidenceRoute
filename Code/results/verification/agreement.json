@@ -1,0 +1,27 @@
+{
+  "all": {
+    "n_double_labeled": 134,
+    "raw_agreement": 0.9626865671641791,
+    "cohen_kappa": 0.9406028368794326
+  },
+  "dev": {
+    "n_double_labeled": 80,
+    "raw_agreement": 0.975,
+    "cohen_kappa": 0.956140350877193
+  },
+  "heldout": {
+    "n_double_labeled": 54,
+    "raw_agreement": 0.9444444444444444,
+    "cohen_kappa": 0.9198019801980198
+  },
+  "heldout_original_without_extra": {
+    "n_double_labeled": 40,
+    "raw_agreement": 0.95,
+    "cohen_kappa": 0.9191919191919192
+  },
+  "heldout_extra_only": {
+    "n_double_labeled": 14,
+    "raw_agreement": 0.9285714285714286,
+    "cohen_kappa": 0.8931297709923665
+  }
+}

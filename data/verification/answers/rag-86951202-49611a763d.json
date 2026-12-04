@@ -1,0 +1,109 @@
+{
+  "answer_id": "rag-86951202-49611a763d",
+  "question_id": "q027",
+  "question": "How did the products NVIDIA listed as restricted for export to China change between its FY2023 and FY2024 10-Ks?",
+  "strategy": "rag",
+  "model_name": "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+  "retrieval_settings": {
+    "method": "hybrid-rerank",
+    "embedder": "sentence-transformers:BAAI/bge-small-en-v1.5#prefix=fb3d45af17fb",
+    "index_path": "data/indexes/full-v1",
+    "hybrid": {
+      "rrf_k": 60,
+      "candidate_k": 50
+    },
+    "rerank": {
+      "enabled": true,
+      "candidate_k": 20,
+      "model_name": "BAAI/bge-reranker-base"
+    },
+    "top_k": 5,
+    "filters": null
+  },
+  "answer": "Based on the supplied SEC evidence, the products NVIDIA listed as restricted for export to China changed between FY2023 and FY2024 as follows:\n\n**FY2023 10-K (filed for fiscal year ending January 29, 2023):**\nThe restricted products included A100 and H100 integrated circuits, DGX or any other systems or boards which incorporate A100 or H100 integrated circuits, and A100X [chunk:d0b94d1e88aadee937b9d4eb].\n\n**FY2024 10-K (filed for fiscal year ending January 28, 2024):**\nThe restricted products expanded to include A100, A800, H100, H800, and L40S products [chunk:d2c6519ff98052b2103a2e97]. The FY2024 filing also mentioned A100 and H100 integrated circuits, DGX or any other systems or boards which incorporate A100 or H100 integrated circuits [chunk:e566e5ec348bd989531c999f].\n\n**Summary of changes:**\nBetween the two filings, the list of specifically named restricted products expanded from three products (A100, H100, and A100X) to five products (A100, A800, H100, H800, and L40S). Notably, the A100X was no longer mentioned in the FY2024 filing, while three new products were added: A800, H800, and L40S.",
+  "raw_llm_output": "Based on the supplied SEC evidence, the products NVIDIA listed as restricted for export to China changed between FY2023 and FY2024 as follows:\n\n**FY2023 10-K (filed for fiscal year ending January 29, 2023):**\nThe restricted products included A100 and H100 integrated circuits, DGX or any other systems or boards which incorporate A100 or H100 integrated circuits, and A100X [chunk:d0b94d1e88aadee937b9d4eb].\n\n**FY2024 10-K (filed for fiscal year ending January 28, 2024):**\nThe restricted products expanded to include A100, A800, H100, H800, and L40S products [chunk:d2c6519ff98052b2103a2e97]. The FY2024 filing also mentioned A100 and H100 integrated circuits, DGX or any other systems or boards which incorporate A100 or H100 integrated circuits [chunk:e566e5ec348bd989531c999f].\n\n**Summary of changes:**\nBetween the two filings, the list of specifically named restricted products expanded from three products (A100, H100, and A100X) to five products (A100, A800, H100, H800, and L40S). Notably, the A100X was no longer mentioned in the FY2024 filing, while three new products were added: A800, H800, and L40S.",
+  "answer_replaced": false,
+  "cited_chunks": [
+    {
+      "chunk_id": "d0b94d1e88aadee937b9d4eb",
+      "document_id": "0001045810_0001045810-23-000017",
+      "company_name": "NVIDIA CORPORATION",
+      "ticker": "NVDA",
+      "fiscal_year": 2023,
+      "section_id": "item_1a",
+      "section_name": "Risk Factors",
+      "chunk_index": 48,
+      "char_start": 62247,
+      "char_end": 63708,
+      "source_url": "https://www.sec.gov/Archives/edgar/data/1045810/000104581023000017/nvda-20230129.htm",
+      "text_sha256": "430415312325fdad0cd54f56dc1d05c0884b9f3826fa7f099f4b5585cb99cb66"
+    },
+    {
+      "chunk_id": "d2c6519ff98052b2103a2e97",
+      "document_id": "0001045810_0001045810-24-000029",
+      "company_name": "NVIDIA CORPORATION",
+      "ticker": "NVDA",
+      "fiscal_year": 2024,
+      "section_id": "item_1a",
+      "section_name": "Risk Factors",
+      "chunk_index": 58,
+      "char_start": 76848,
+      "char_end": 78606,
+      "source_url": "https://www.sec.gov/Archives/edgar/data/1045810/000104581024000029/nvda-20240128.htm",
+      "text_sha256": "58037fb82043b2a724d1cadb8a0c3f049f794d7cbd384851e5c55c21f0a83a8e"
+    },
+    {
+      "chunk_id": "e566e5ec348bd989531c999f",
+      "document_id": "0001045810_0001045810-24-000029",
+      "company_name": "NVIDIA CORPORATION",
+      "ticker": "NVDA",
+      "fiscal_year": 2024,
+      "section_id": "item_1a",
+      "section_name": "Risk Factors",
+      "chunk_index": 56,
+      "char_start": 74792,
+      "char_end": 76177,
+      "source_url": "https://www.sec.gov/Archives/edgar/data/1045810/000104581024000029/nvda-20240128.htm",
+      "text_sha256": "6dce8a2e0912f90870f9a641f8445ddd6787ffca7e3c5803d780b7ed1150108c"
+    }
+  ],
+  "generation_evidence": [
+    {
+      "chunk_id": "e566e5ec348bd989531c999f",
+      "text_sha256": "6dce8a2e0912f90870f9a641f8445ddd6787ffca7e3c5803d780b7ed1150108c"
+    },
+    {
+      "chunk_id": "d0b94d1e88aadee937b9d4eb",
+      "text_sha256": "430415312325fdad0cd54f56dc1d05c0884b9f3826fa7f099f4b5585cb99cb66"
+    },
+    {
+      "chunk_id": "d2c6519ff98052b2103a2e97",
+      "text_sha256": "58037fb82043b2a724d1cadb8a0c3f049f794d7cbd384851e5c55c21f0a83a8e"
+    },
+    {
+      "chunk_id": "e397455fdc8c04a34e2389bb",
+      "text_sha256": "85dfac1616b6453e7a4974a9f98d26024bc7116b764a757100871d11eab86ef7"
+    },
+    {
+      "chunk_id": "e1461abfef203fc6cf3dc141",
+      "text_sha256": "27eac0cc66a1eccc346d4b3475262a67f576139567663256cc9b910b8a2ed49c"
+    }
+  ],
+  "corpus_fingerprint": "86667380f1e341e89781cd7f92251cd3afc95b4c6d71356543e2d6a5d31caeb6",
+  "usage": {
+    "llm_calls": 1,
+    "llm_errors": [],
+    "estimated_cost_usd": 0.012936,
+    "price_usd_per_million": {
+      "input": 3.3,
+      "output": 16.5
+    },
+    "input_tokens": 2215,
+    "output_tokens": 341,
+    "usage_complete": true,
+    "llm_latency_seconds": 4.163,
+    "verification_status": "not_checked"
+  },
+  "test_data": false,
+  "source": "capture:rag"
+}

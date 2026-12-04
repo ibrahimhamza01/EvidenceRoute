@@ -1,0 +1,62 @@
+{
+  "answer_id": "rlm-76641ef7-85ce68addc",
+  "question_id": null,
+  "question": "In their fiscal 2024 filings, how do NVIDIA and Intel describe their use of outside foundries?",
+  "strategy": "rlm",
+  "model_name": null,
+  "retrieval_settings": {
+    "source_format": "rlm_report"
+  },
+  "answer": "The reviewed evidence is insufficient to answer the question.\n\nRetained filing excerpts for review. No answer was validated.\n▪ External foundries. [chunk:0eef30bc9bb14c06d6831160]\n\nSome of our most advanced current and future products are or will be either exclusively manufactured by TSMC or reliant upon critical components, including various compute die, manufactured by TSMC. [chunk:1a2e74118ced76be22cc80ab]\n\nWe utilize foundries, such as Taiwan Semiconductor Manufacturing Company Limited, or TSMC, and Samsung Electronics Co., Ltd., or Samsung, to produce our semiconductor wafers. [chunk:c3eb6d21b4968a58906efbc2]",
+  "raw_llm_output": null,
+  "answer_replaced": false,
+  "cited_chunks": [
+    {
+      "chunk_id": "0eef30bc9bb14c06d6831160",
+      "document_id": "0000050863_0000050863-25-000009",
+      "company_name": "INTEL CORP",
+      "ticker": "INTC",
+      "fiscal_year": 2024,
+      "section_id": "item_1",
+      "section_name": "Business",
+      "chunk_index": 8,
+      "char_start": 10241,
+      "char_end": 12011,
+      "source_url": "https://www.sec.gov/Archives/edgar/data/50863/000005086325000009/intc-20241228.htm",
+      "text_sha256": "aa8ecd99d126fef7e1f0cc49e8805262a0c2e8ff1ec5495d8fcccb014c76be53"
+    },
+    {
+      "chunk_id": "1a2e74118ced76be22cc80ab",
+      "document_id": "0000050863_0000050863-25-000009",
+      "company_name": "INTEL CORP",
+      "ticker": "INTC",
+      "fiscal_year": 2024,
+      "section_id": "item_1a",
+      "section_name": "Risk Factors",
+      "chunk_index": 38,
+      "char_start": 49281,
+      "char_end": 51052,
+      "source_url": "https://www.sec.gov/Archives/edgar/data/50863/000005086325000009/intc-20241228.htm",
+      "text_sha256": "37a87ce50cd266e26b590fe5d1fbd7b1db803b8d05493ed4351716f6ab4eecaf"
+    },
+    {
+      "chunk_id": "c3eb6d21b4968a58906efbc2",
+      "document_id": "0001045810_0001045810-24-000029",
+      "company_name": "NVIDIA CORPORATION",
+      "ticker": "NVDA",
+      "fiscal_year": 2024,
+      "section_id": "item_1",
+      "section_name": "Business",
+      "chunk_index": 21,
+      "char_start": 27099,
+      "char_end": 28095,
+      "source_url": "https://www.sec.gov/Archives/edgar/data/1045810/000104581024000029/nvda-20240128.htm",
+      "text_sha256": "83cfddcf0e2eec770bacf4ff1551e23b070aefc66e589b197d482027f29182ab"
+    }
+  ],
+  "generation_evidence": null,
+  "corpus_fingerprint": null,
+  "usage": {},
+  "test_data": false,
+  "source": ".rlm-runs/comprehensive-ce7131c-20261129-085048/q042/report.json"
+}

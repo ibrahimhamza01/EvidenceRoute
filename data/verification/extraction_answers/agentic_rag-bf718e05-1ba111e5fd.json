@@ -1,0 +1,196 @@
+{
+  "answer_id": "agentic_rag-bf718e05-1ba111e5fd",
+  "question_id": "q049",
+  "question": "Which filers name TSMC as a foundry that manufactures their own products?",
+  "strategy": "agentic_rag",
+  "model_name": "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+  "retrieval_settings": {
+    "method": "hybrid-rerank",
+    "embedder": "sentence-transformers:BAAI/bge-small-en-v1.5#prefix=fb3d45af17fb",
+    "index_path": "data/indexes/full-v1",
+    "hybrid": {
+      "rrf_k": 60,
+      "candidate_k": 50
+    },
+    "rerank": {
+      "enabled": true,
+      "candidate_k": 20,
+      "model_name": "BAAI/bge-reranker-base"
+    },
+    "top_k": 5,
+    "filters": null
+  },
+  "answer": "Based on the supplied SEC filing evidence, the following filers name TSMC as a foundry that manufactures their own products:\n\n1. **Advanced Micro Devices, Inc. (AMD)** - AMD states that \"We rely on Taiwan Semiconductor Manufacturing Company Limited (TSMC) for the production of all wafers for microprocessor and GPU products at 7 nanometer (nm) or smaller nodes\" [chunk:97028389f64c5dc48969cedb]. This statement appears consistently across multiple fiscal years (2022, 2023, and 2024) [chunk:03fc1d536b973292961ac2a3] [chunk:5360a785b153204f820a2a88]. AMD also notes they \"have foundry arrangements with Taiwan Semiconductor Manufacturing Company Limited (TSMC) for the production of wafers for our HPC, FPGA and Adaptive SoC products\" [chunk:97199379de72d4276dc58975] [chunk:af78863f4b14d8032167e492].\n\n2. **NVIDIA Corporation** - NVIDIA states \"We utilize foundries, such as Taiwan Semiconductor Manufacturing Company Limited, or TSMC, and Samsung Electronics Co., Ltd., or Samsung, to produce our semiconductor wafers\" [chunk:c3eb6d21b4968a58906efbc2].\n\nNote: Intel Corp mentions TSMC in the evidence provided, but only as a competitor in the foundry market, not as a foundry that manufactures Intel's own products [chunk:6127ef82bcff3ba22516bb17] [chunk:cd13aa488e95818438f60ae4].",
+  "raw_llm_output": "Based on the supplied SEC filing evidence, the following filers name TSMC as a foundry that manufactures their own products:\n\n1. **Advanced Micro Devices, Inc. (AMD)** - AMD states that \"We rely on Taiwan Semiconductor Manufacturing Company Limited (TSMC) for the production of all wafers for microprocessor and GPU products at 7 nanometer (nm) or smaller nodes\" [chunk:97028389f64c5dc48969cedb]. This statement appears consistently across multiple fiscal years (2022, 2023, and 2024) [chunk:03fc1d536b973292961ac2a3] [chunk:5360a785b153204f820a2a88]. AMD also notes they \"have foundry arrangements with Taiwan Semiconductor Manufacturing Company Limited (TSMC) for the production of wafers for our HPC, FPGA and Adaptive SoC products\" [chunk:97199379de72d4276dc58975] [chunk:af78863f4b14d8032167e492].\n\n2. **NVIDIA Corporation** - NVIDIA states \"We utilize foundries, such as Taiwan Semiconductor Manufacturing Company Limited, or TSMC, and Samsung Electronics Co., Ltd., or Samsung, to produce our semiconductor wafers\" [chunk:c3eb6d21b4968a58906efbc2].\n\nNote: Intel Corp mentions TSMC in the evidence provided, but only as a competitor in the foundry market, not as a foundry that manufactures Intel's own products [chunk:6127ef82bcff3ba22516bb17] [chunk:cd13aa488e95818438f60ae4].",
+  "answer_replaced": false,
+  "cited_chunks": [
+    {
+      "chunk_id": "97028389f64c5dc48969cedb",
+      "document_id": "0000002488_0000002488-23-000047",
+      "company_name": "ADVANCED MICRO DEVICES INC",
+      "ticker": "AMD",
+      "fiscal_year": 2022,
+      "section_id": "item_1a",
+      "section_name": "Risk Factors",
+      "chunk_index": 22,
+      "char_start": 30545,
+      "char_end": 31714,
+      "source_url": "https://www.sec.gov/Archives/edgar/data/2488/000000248823000047/amd-20221231.htm",
+      "text_sha256": "e13a912e13fc2bcc133b833cfce6cb5b80ea6610ed5c122972f02b8154b03d0b"
+    },
+    {
+      "chunk_id": "03fc1d536b973292961ac2a3",
+      "document_id": "0000002488_0000002488-24-000012",
+      "company_name": "ADVANCED MICRO DEVICES, INC.",
+      "ticker": "AMD",
+      "fiscal_year": 2023,
+      "section_id": "item_1a",
+      "section_name": "Risk Factors",
+      "chunk_index": 21,
+      "char_start": 26493,
+      "char_end": 27683,
+      "source_url": "https://www.sec.gov/Archives/edgar/data/2488/000000248824000012/amd-20231230.htm",
+      "text_sha256": "90a41fb0db146d664f60de2dd33a058a06739ccb665a92200be82bfcd3805d99"
+    },
+    {
+      "chunk_id": "5360a785b153204f820a2a88",
+      "document_id": "0000002488_0000002488-25-000012",
+      "company_name": "ADVANCED MICRO DEVICES, INC.",
+      "ticker": "AMD",
+      "fiscal_year": 2024,
+      "section_id": "item_1a",
+      "section_name": "Risk Factors",
+      "chunk_index": 21,
+      "char_start": 30719,
+      "char_end": 31909,
+      "source_url": "https://www.sec.gov/Archives/edgar/data/2488/000000248825000012/amd-20241228.htm",
+      "text_sha256": "90a41fb0db146d664f60de2dd33a058a06739ccb665a92200be82bfcd3805d99"
+    },
+    {
+      "chunk_id": "97199379de72d4276dc58975",
+      "document_id": "0000002488_0000002488-24-000012",
+      "company_name": "ADVANCED MICRO DEVICES, INC.",
+      "ticker": "AMD",
+      "fiscal_year": 2023,
+      "section_id": "item_1",
+      "section_name": "Business",
+      "chunk_index": 40,
+      "char_start": 50292,
+      "char_end": 51796,
+      "source_url": "https://www.sec.gov/Archives/edgar/data/2488/000000248824000012/amd-20231230.htm",
+      "text_sha256": "bd32a1434acf0ebd53bbd05f98e2b12b2883c5f4addf4027a103129961d22845"
+    },
+    {
+      "chunk_id": "af78863f4b14d8032167e492",
+      "document_id": "0000002488_0000002488-25-000012",
+      "company_name": "ADVANCED MICRO DEVICES, INC.",
+      "ticker": "AMD",
+      "fiscal_year": 2024,
+      "section_id": "item_1",
+      "section_name": "Business",
+      "chunk_index": 28,
+      "char_start": 39061,
+      "char_end": 40444,
+      "source_url": "https://www.sec.gov/Archives/edgar/data/2488/000000248825000012/amd-20241228.htm",
+      "text_sha256": "007f95f3a2d2d055838c2e3edae73c6b7735997f3060cf07c8d0365eee2fedf8"
+    },
+    {
+      "chunk_id": "c3eb6d21b4968a58906efbc2",
+      "document_id": "0001045810_0001045810-24-000029",
+      "company_name": "NVIDIA CORPORATION",
+      "ticker": "NVDA",
+      "fiscal_year": 2024,
+      "section_id": "item_1",
+      "section_name": "Business",
+      "chunk_index": 21,
+      "char_start": 27099,
+      "char_end": 28095,
+      "source_url": "https://www.sec.gov/Archives/edgar/data/1045810/000104581024000029/nvda-20240128.htm",
+      "text_sha256": "83cfddcf0e2eec770bacf4ff1551e23b070aefc66e589b197d482027f29182ab"
+    },
+    {
+      "chunk_id": "6127ef82bcff3ba22516bb17",
+      "document_id": "0000050863_0000050863-23-000006",
+      "company_name": "INTEL CORP",
+      "ticker": "INTC",
+      "fiscal_year": 2022,
+      "section_id": "item_7",
+      "section_name": "Management's Discussion and Analysis",
+      "chunk_index": 35,
+      "char_start": 49167,
+      "char_end": 50965,
+      "source_url": "https://www.sec.gov/Archives/edgar/data/50863/000005086323000006/intc-20221231.htm",
+      "text_sha256": "a5d9eaf5115280c86bfd9b02034dd2224178e09f9818fde84cca32fcf5ae5dc7"
+    },
+    {
+      "chunk_id": "cd13aa488e95818438f60ae4",
+      "document_id": "0000050863_0000050863-24-000010",
+      "company_name": "INTEL CORP",
+      "ticker": "INTC",
+      "fiscal_year": 2023,
+      "section_id": "item_7",
+      "section_name": "Management's Discussion and Analysis",
+      "chunk_index": 33,
+      "char_start": 44221,
+      "char_end": 45921,
+      "source_url": "https://www.sec.gov/Archives/edgar/data/50863/000005086324000010/intc-20231230.htm",
+      "text_sha256": "d68e6b92a4be967b06bb5dd4cb93d4ec9c7d289cc21d89a9a010af207e00daba"
+    }
+  ],
+  "generation_evidence": [
+    {
+      "chunk_id": "97028389f64c5dc48969cedb",
+      "text_sha256": "e13a912e13fc2bcc133b833cfce6cb5b80ea6610ed5c122972f02b8154b03d0b"
+    },
+    {
+      "chunk_id": "6127ef82bcff3ba22516bb17",
+      "text_sha256": "a5d9eaf5115280c86bfd9b02034dd2224178e09f9818fde84cca32fcf5ae5dc7"
+    },
+    {
+      "chunk_id": "03fc1d536b973292961ac2a3",
+      "text_sha256": "90a41fb0db146d664f60de2dd33a058a06739ccb665a92200be82bfcd3805d99"
+    },
+    {
+      "chunk_id": "5360a785b153204f820a2a88",
+      "text_sha256": "90a41fb0db146d664f60de2dd33a058a06739ccb665a92200be82bfcd3805d99"
+    },
+    {
+      "chunk_id": "97199379de72d4276dc58975",
+      "text_sha256": "bd32a1434acf0ebd53bbd05f98e2b12b2883c5f4addf4027a103129961d22845"
+    },
+    {
+      "chunk_id": "c3eb6d21b4968a58906efbc2",
+      "text_sha256": "83cfddcf0e2eec770bacf4ff1551e23b070aefc66e589b197d482027f29182ab"
+    },
+    {
+      "chunk_id": "d791c2286a45595acd84fd21",
+      "text_sha256": "e728f6ec00a9da2fcb35cc8e9ccd5201d4c5386be7d990f51af0a7a333438459"
+    },
+    {
+      "chunk_id": "af78863f4b14d8032167e492",
+      "text_sha256": "007f95f3a2d2d055838c2e3edae73c6b7735997f3060cf07c8d0365eee2fedf8"
+    },
+    {
+      "chunk_id": "cd13aa488e95818438f60ae4",
+      "text_sha256": "d68e6b92a4be967b06bb5dd4cb93d4ec9c7d289cc21d89a9a010af207e00daba"
+    }
+  ],
+  "corpus_fingerprint": "86667380f1e341e89781cd7f92251cd3afc95b4c6d71356543e2d6a5d31caeb6",
+  "usage": {
+    "llm_calls": 2,
+    "llm_errors": [],
+    "estimated_cost_usd": 0.0235653,
+    "price_usd_per_million": {
+      "input": 3.3,
+      "output": 16.5
+    },
+    "input_tokens": 4451,
+    "output_tokens": 538,
+    "usage_complete": true,
+    "llm_latency_seconds": 6.938,
+    "verification_status": "not_checked",
+    "status": "success"
+  },
+  "test_data": false,
+  "source": "capture:agentic_rag"
+}

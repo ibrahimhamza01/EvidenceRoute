@@ -1,0 +1,48 @@
+{
+  "answer_id": "rlm-d9144881-12192ffc22",
+  "question_id": null,
+  "question": "How did Johnson & Johnson's business segments change after the Kenvue separation in 2023?",
+  "strategy": "rlm",
+  "model_name": null,
+  "retrieval_settings": {
+    "source_format": "rlm_report"
+  },
+  "answer": "Following the completion of the Kenvue separation in August 2023, Johnson & Johnson is organized into two business segments: Innovative Medicine and MedTech. The Consumer Health business, previously reported as a separate business segment, was reflected as discontinued operations in Johnson & Johnson's consolidated statements of earnings as Net earnings from discontinued operations, net of taxes. [chunk:9bcc2931e7e5f55e492c7ad4] [chunk:3e69026002467db7919fb941]",
+  "raw_llm_output": null,
+  "answer_replaced": false,
+  "cited_chunks": [
+    {
+      "chunk_id": "9bcc2931e7e5f55e492c7ad4",
+      "document_id": "0000200406_0000200406-24-000013",
+      "company_name": "JOHNSON & JOHNSON",
+      "ticker": "JNJ",
+      "fiscal_year": 2023,
+      "section_id": "item_1",
+      "section_name": "Business",
+      "chunk_index": 1,
+      "char_start": 1034,
+      "char_end": 2825,
+      "source_url": "https://www.sec.gov/Archives/edgar/data/200406/000020040624000013/jnj-20231231.htm",
+      "text_sha256": "9710c3bb7f412b16a2c25d6eadc78afa394e62baf4a8ac4032d8fa9066e3fd81"
+    },
+    {
+      "chunk_id": "3e69026002467db7919fb941",
+      "document_id": "0000200406_0000200406-24-000013",
+      "company_name": "JOHNSON & JOHNSON",
+      "ticker": "JNJ",
+      "fiscal_year": 2023,
+      "section_id": "item_8",
+      "section_name": "Financial Statements and Supplementary Data",
+      "chunk_index": 151,
+      "char_start": 209556,
+      "char_end": 211343,
+      "source_url": "https://www.sec.gov/Archives/edgar/data/200406/000020040624000013/jnj-20231231.htm",
+      "text_sha256": "850b63f76592e844b2887a089faed1ebbcb13d20f22250c770abec80a5b6acd6"
+    }
+  ],
+  "generation_evidence": null,
+  "corpus_fingerprint": null,
+  "usage": {},
+  "test_data": false,
+  "source": ".rlm-runs/reliability-2063756-20261130-001349/q020/report.json"
+}

@@ -1,0 +1,48 @@
+{
+  "answer_id": "rlm-1c031cee-1ad9801a99",
+  "question_id": null,
+  "question": "Which requested companies introduced a new AI-related infrastructure risk in FY2024 that was not present in FY2023?",
+  "strategy": "rlm",
+  "model_name": null,
+  "retrieval_settings": {
+    "source_format": "rlm_report"
+  },
+  "answer": "No filing-wide novelty conclusion is established. Investigator comparisons are available in the structured report for separate semantic review.\n\nResearch is incomplete for the requested scope.\n\nSemantically unverified investigator findings. Claims apply to the cited passages. Question-level sufficiency remains unassessed.\n\nFindings selected by finished roots.\nAMD FY2023 [analyzed] AMD disclosed that data centers depend on access to clean water and reliable energy, and potential power or water shortages could impair customer ability to expand data center capacity and consume AMD products and services. Evidence chunks 043757f52188a8c6fb2a2857 Uncertainty. The passage does not explicitly state this risk is specific to AI products, though data centers are relevant to AI infrastructure.\nAMD FY2024 [analyzed] AMD disclosed that data centers depend on access to clean water and reliable energy, and potential power or water shortages could impair customers' ability to expand data center capacity and consume AMD products and services, which could adversely impact AMD's ability to generate revenue. Evidence chunks 483314af3b949a29920abbbf Uncertainty. The passage does not explicitly state this risk is specific to AI products, though data centers are relevant to AI infrastructure.\n\nCaptured findings and lexical scan results cannot establish absence across the requested scope.",
+  "raw_llm_output": null,
+  "answer_replaced": false,
+  "cited_chunks": [
+    {
+      "chunk_id": "043757f52188a8c6fb2a2857",
+      "document_id": "0000002488_0000002488-24-000012",
+      "company_name": "ADVANCED MICRO DEVICES, INC.",
+      "ticker": "AMD",
+      "fiscal_year": 2023,
+      "section_id": "item_1a",
+      "section_name": "Risk Factors",
+      "chunk_index": 55,
+      "char_start": 71010,
+      "char_end": 71975,
+      "source_url": "https://www.sec.gov/Archives/edgar/data/2488/000000248824000012/amd-20231230.htm",
+      "text_sha256": "605a2b31864b8c7d4c062b8820cb52e499d55441107fcc9a2ae04df56fb24d3e"
+    },
+    {
+      "chunk_id": "483314af3b949a29920abbbf",
+      "document_id": "0000002488_0000002488-25-000012",
+      "company_name": "ADVANCED MICRO DEVICES, INC.",
+      "ticker": "AMD",
+      "fiscal_year": 2024,
+      "section_id": "item_1a",
+      "section_name": "Risk Factors",
+      "chunk_index": 50,
+      "char_start": 69418,
+      "char_end": 70561,
+      "source_url": "https://www.sec.gov/Archives/edgar/data/2488/000000248825000012/amd-20241228.htm",
+      "text_sha256": "4d907e210fef443c62d62e5c4205cf84510832ae4da8eb710a24dca03c0c3566"
+    }
+  ],
+  "generation_evidence": null,
+  "corpus_fingerprint": null,
+  "usage": {},
+  "test_data": false,
+  "source": ".rlm-runs/acceptance-7f616df/comparative-amd/report.json"
+}

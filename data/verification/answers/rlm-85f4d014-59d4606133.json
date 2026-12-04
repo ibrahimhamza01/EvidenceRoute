@@ -1,0 +1,48 @@
+{
+  "answer_id": "rlm-85f4d014-59d4606133",
+  "question_id": null,
+  "question": "What primarily drove Pfizer's operational revenue decline in 2023?",
+  "strategy": "rlm",
+  "model_name": null,
+  "retrieval_settings": {
+    "source_format": "rlm_report"
+  },
+  "answer": "Pfizer's operational revenue decline in 2023 was primarily driven by declines from Comirnaty and Paxlovid in emerging markets, and by a decline in Alliance revenues from Comirnaty. [chunk:29a68a1c4bb539cd5d86be33] [chunk:7e499ff30d9d35bb6c893a7c]",
+  "raw_llm_output": null,
+  "answer_replaced": false,
+  "cited_chunks": [
+    {
+      "chunk_id": "29a68a1c4bb539cd5d86be33",
+      "document_id": "0000078003_0000078003-24-000039",
+      "company_name": "PFIZER INC",
+      "ticker": "PFE",
+      "fiscal_year": 2023,
+      "section_id": "item_8",
+      "section_name": "Financial Statements and Supplementary Data",
+      "chunk_index": 83,
+      "char_start": 114459,
+      "char_end": 116171,
+      "source_url": "https://www.sec.gov/Archives/edgar/data/78003/000007800324000039/pfe-20231231.htm",
+      "text_sha256": "c3296dfdca93baaa29d0d3275f2cb4b0f447892b3fca35e2230eca0c2b2d18fb"
+    },
+    {
+      "chunk_id": "7e499ff30d9d35bb6c893a7c",
+      "document_id": "0000078003_0000078003-24-000039",
+      "company_name": "PFIZER INC",
+      "ticker": "PFE",
+      "fiscal_year": 2023,
+      "section_id": "item_7",
+      "section_name": "Management's Discussion and Analysis",
+      "chunk_index": 31,
+      "char_start": 43711,
+      "char_end": 45463,
+      "source_url": "https://www.sec.gov/Archives/edgar/data/78003/000007800324000039/pfe-20231231.htm",
+      "text_sha256": "2cb4bb4ab3e0337610960d0b2c7ad037081dfd2cdcafde4258349555743dd8a7"
+    }
+  ],
+  "generation_evidence": null,
+  "corpus_fingerprint": null,
+  "usage": {},
+  "test_data": false,
+  "source": ".rlm-runs/reliability-2063756-20261130-001349/q021/report.json"
+}

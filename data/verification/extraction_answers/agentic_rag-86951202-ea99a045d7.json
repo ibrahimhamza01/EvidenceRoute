@@ -1,0 +1,116 @@
+{
+  "answer_id": "agentic_rag-86951202-ea99a045d7",
+  "question_id": "q027",
+  "question": "How did the products NVIDIA listed as restricted for export to China change between its FY2023 and FY2024 10-Ks?",
+  "strategy": "agentic_rag",
+  "model_name": "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+  "retrieval_settings": {
+    "method": "hybrid-rerank",
+    "embedder": "sentence-transformers:BAAI/bge-small-en-v1.5#prefix=fb3d45af17fb",
+    "index_path": "data/indexes/full-v1",
+    "hybrid": {
+      "rrf_k": 60,
+      "candidate_k": 50
+    },
+    "rerank": {
+      "enabled": true,
+      "candidate_k": 20,
+      "model_name": "BAAI/bge-reranker-base"
+    },
+    "top_k": 5,
+    "filters": null
+  },
+  "answer": "Based on the supplied SEC evidence, the following changes occurred in the products NVIDIA listed as restricted for export to China between its FY2023 and FY2024 10-Ks:\n\n## FY2023 10-K (filed for fiscal year ending January 29, 2023):\n\nThe restricted products listed were:\n- A100 integrated circuits\n- H100 integrated circuits\n- DGX or any other systems or boards which incorporate A100 or H100 integrated circuits\n- A100X\n\n[chunk:d0b94d1e88aadee937b9d4eb]\n\n## FY2024 10-K (filed for fiscal year ending January 28, 2024):\n\nThe restricted products expanded to include:\n- A100\n- A800\n- H100\n- H800\n- L4\n- L40\n- L40S\n- RTX 4090\n\n[chunk:93bb3fcf7a7c6ce35a125b4b]\n\nAdditionally, the FY2024 10-K noted that licensing requirements were made effective immediately (as of October 23, 2023) for shipments of A100, A800, H100, H800, and L40S products specifically [chunk:93bb3fcf7a7c6ce35a125b4b].\n\n## Key Changes:\n\n1. **New products added**: A800, H800, L4, L40, L40S, and RTX 4090 were added to the restricted list in FY2024\n2. **A100X removed**: The A100X designation that appeared in FY2023 was not mentioned in the FY2024 list\n3. **Expanded geographic scope**: The FY2024 restrictions also extended beyond China to include Country Groups D1, D4, and D5 (including countries in the Middle East such as Saudi Arabia and the United Arab Emirates) [chunk:93bb3fcf7a7c6ce35a125b4b]",
+  "raw_llm_output": "Based on the supplied SEC evidence, the following changes occurred in the products NVIDIA listed as restricted for export to China between its FY2023 and FY2024 10-Ks:\n\n## FY2023 10-K (filed for fiscal year ending January 29, 2023):\n\nThe restricted products listed were:\n- A100 integrated circuits\n- H100 integrated circuits\n- DGX or any other systems or boards which incorporate A100 or H100 integrated circuits\n- A100X\n\n[chunk:d0b94d1e88aadee937b9d4eb]\n\n## FY2024 10-K (filed for fiscal year ending January 28, 2024):\n\nThe restricted products expanded to include:\n- A100\n- A800\n- H100\n- H800\n- L4\n- L40\n- L40S\n- RTX 4090\n\n[chunk:93bb3fcf7a7c6ce35a125b4b]\n\nAdditionally, the FY2024 10-K noted that licensing requirements were made effective immediately (as of October 23, 2023) for shipments of A100, A800, H100, H800, and L40S products specifically [chunk:93bb3fcf7a7c6ce35a125b4b].\n\n## Key Changes:\n\n1. **New products added**: A800, H800, L4, L40, L40S, and RTX 4090 were added to the restricted list in FY2024\n2. **A100X removed**: The A100X designation that appeared in FY2023 was not mentioned in the FY2024 list\n3. **Expanded geographic scope**: The FY2024 restrictions also extended beyond China to include Country Groups D1, D4, and D5 (including countries in the Middle East such as Saudi Arabia and the United Arab Emirates) [chunk:93bb3fcf7a7c6ce35a125b4b]",
+  "answer_replaced": false,
+  "cited_chunks": [
+    {
+      "chunk_id": "d0b94d1e88aadee937b9d4eb",
+      "document_id": "0001045810_0001045810-23-000017",
+      "company_name": "NVIDIA CORPORATION",
+      "ticker": "NVDA",
+      "fiscal_year": 2023,
+      "section_id": "item_1a",
+      "section_name": "Risk Factors",
+      "chunk_index": 48,
+      "char_start": 62247,
+      "char_end": 63708,
+      "source_url": "https://www.sec.gov/Archives/edgar/data/1045810/000104581023000017/nvda-20230129.htm",
+      "text_sha256": "430415312325fdad0cd54f56dc1d05c0884b9f3826fa7f099f4b5585cb99cb66"
+    },
+    {
+      "chunk_id": "93bb3fcf7a7c6ce35a125b4b",
+      "document_id": "0001045810_0001045810-24-000029",
+      "company_name": "NVIDIA CORPORATION",
+      "ticker": "NVDA",
+      "fiscal_year": 2024,
+      "section_id": "item_1a",
+      "section_name": "Risk Factors",
+      "chunk_index": 57,
+      "char_start": 75977,
+      "char_end": 77048,
+      "source_url": "https://www.sec.gov/Archives/edgar/data/1045810/000104581024000029/nvda-20240128.htm",
+      "text_sha256": "e2e604065f2ec7c6b8a637e952f09651a2e3dbf235a7a5093b8f95f5d2e70045"
+    }
+  ],
+  "generation_evidence": [
+    {
+      "chunk_id": "d0b94d1e88aadee937b9d4eb",
+      "text_sha256": "430415312325fdad0cd54f56dc1d05c0884b9f3826fa7f099f4b5585cb99cb66"
+    },
+    {
+      "chunk_id": "925cd5f18f7a244dd44fb632",
+      "text_sha256": "134c21d117eff2b522c43aaa0382083ef405bf38045beb80bb24f7255d6a46db"
+    },
+    {
+      "chunk_id": "1e579122156c08b813e14507",
+      "text_sha256": "1a5f1f810592d793ad4c61f88917db7c64d0278b48953358be96d196e039218a"
+    },
+    {
+      "chunk_id": "c2f37ec15205a86567dd6e11",
+      "text_sha256": "48d360092e773cf659dcf2cd78d2480b19fe0d5c56558c91aa6def2b9fb3e547"
+    },
+    {
+      "chunk_id": "7b2b4607f2a3a917f2fdeaa4",
+      "text_sha256": "56f1cf20dedc02d254000d34031578cdb834011a2e4b2c63d4bb3aad0d2f69db"
+    },
+    {
+      "chunk_id": "e566e5ec348bd989531c999f",
+      "text_sha256": "6dce8a2e0912f90870f9a641f8445ddd6787ffca7e3c5803d780b7ed1150108c"
+    },
+    {
+      "chunk_id": "93bb3fcf7a7c6ce35a125b4b",
+      "text_sha256": "e2e604065f2ec7c6b8a637e952f09651a2e3dbf235a7a5093b8f95f5d2e70045"
+    },
+    {
+      "chunk_id": "0a5443bb1d29a5fc391e59aa",
+      "text_sha256": "7ae1388b1bdc54c1c1fdfd2d826efe591c0e15491ffa7553bb9538658bd93d80"
+    },
+    {
+      "chunk_id": "b5ffa392a8ae2e980f74e112",
+      "text_sha256": "2196008257db807b8fd5d476a4f4ee46ea2bcd7aa03eb7ac7df1ac61803e4f2a"
+    },
+    {
+      "chunk_id": "d2c6519ff98052b2103a2e97",
+      "text_sha256": "58037fb82043b2a724d1cadb8a0c3f049f794d7cbd384851e5c55c21f0a83a8e"
+    }
+  ],
+  "corpus_fingerprint": "86667380f1e341e89781cd7f92251cd3afc95b4c6d71356543e2d6a5d31caeb6",
+  "usage": {
+    "llm_calls": 2,
+    "llm_errors": [],
+    "estimated_cost_usd": 0.024875400000000002,
+    "price_usd_per_million": {
+      "input": 3.3,
+      "output": 16.5
+    },
+    "input_tokens": 4633,
+    "output_tokens": 581,
+    "usage_complete": true,
+    "llm_latency_seconds": 7.111,
+    "verification_status": "not_checked",
+    "status": "success"
+  },
+  "test_data": false,
+  "source": "capture:agentic_rag"
+}

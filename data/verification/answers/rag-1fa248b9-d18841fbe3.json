@@ -1,0 +1,66 @@
+{
+  "answer_id": "rag-1fa248b9-d18841fbe3",
+  "question_id": "q025",
+  "question": "What total revenue did Costco report for fiscal 2026?",
+  "strategy": "rag",
+  "model_name": "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+  "retrieval_settings": {
+    "method": "hybrid-rerank",
+    "embedder": "sentence-transformers:BAAI/bge-small-en-v1.5#prefix=fb3d45af17fb",
+    "index_path": "data/indexes/full-v1",
+    "hybrid": {
+      "rrf_k": 60,
+      "candidate_k": 50
+    },
+    "rerank": {
+      "enabled": true,
+      "candidate_k": 20,
+      "model_name": "BAAI/bge-reranker-base"
+    },
+    "top_k": 5,
+    "filters": null
+  },
+  "answer": "Insufficient evidence in the supplied SEC filings to answer this question.",
+  "raw_llm_output": "Insufficient evidence in the supplied SEC filings to answer this question.\n\nThe supplied evidence contains financial information for Costco's fiscal years 2020, 2021, 2022, and 2023, but does not contain any information about fiscal year 2026.",
+  "answer_replaced": true,
+  "cited_chunks": [],
+  "generation_evidence": [
+    {
+      "chunk_id": "03199b16f5c0eef99f1696a1",
+      "text_sha256": "220022e408b01410d18559aa731b205a359df05b4470813b127f6476b254bbaa"
+    },
+    {
+      "chunk_id": "d35bda8bbb17b917003131ee",
+      "text_sha256": "7b2e399fda5a6a812a7aae338f92fba86f6ecec82435a8df9e53967b105ea298"
+    },
+    {
+      "chunk_id": "869d0445b0046791a2f6f759",
+      "text_sha256": "7721af895616f06cde683d6a68ecf4901fcad09fe56b6d25a5d1f3b882df3b42"
+    },
+    {
+      "chunk_id": "7e1268af17ebeed8e25317cf",
+      "text_sha256": "6b36fe07b65ec45b5f3baa4d79cdad3f084ad2c34516a6c52ce6fa9fde288f10"
+    },
+    {
+      "chunk_id": "dfabadf9f450ccd5017a1040",
+      "text_sha256": "18da0d5ad735503fd7328534b231bde1aaffb5e11ac0255b518e7246a1e5c3c4"
+    }
+  ],
+  "corpus_fingerprint": "86667380f1e341e89781cd7f92251cd3afc95b4c6d71356543e2d6a5d31caeb6",
+  "usage": {
+    "llm_calls": 1,
+    "llm_errors": [],
+    "estimated_cost_usd": 0.0126918,
+    "price_usd_per_million": {
+      "input": 3.3,
+      "output": 16.5
+    },
+    "input_tokens": 3541,
+    "output_tokens": 61,
+    "usage_complete": true,
+    "llm_latency_seconds": 1.784,
+    "verification_status": "not_checked"
+  },
+  "test_data": false,
+  "source": "capture:rag"
+}

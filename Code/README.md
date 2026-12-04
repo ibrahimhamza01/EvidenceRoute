@@ -97,6 +97,7 @@ Real-filing regressions require original HTML; corpus integration tests require 
 - [RLM-inspired research — Issue #16](docs/rlm.md): how to run it, architecture, pipeline stages, budgets, outputs, measured results and limitations.
 - [Question routing — Issues #6, #18 and #23](docs/routing.md): TF-IDF classifiers, DistilBERT router, routing dataset, training, metrics, Integrated Gradients and results.
 - [Evaluation — Issues #10 and #18](docs/evaluation.md): full-corpus benchmark, labeling guidelines, annotation requirements, evidence mapping, metrics, validation and limitations.
+- [Claim verification — Issue #30](docs/verification.md): labeling guidelines, claim extraction, citation provenance, the verification interface and status mapping, the claim dataset tooling, the LLM claim judge, and its evaluation (`Code/scripts/evaluate_verification.py`, results in `Code/results/verification/`). The doc opens with a summary of held-out results and known weaknesses.
 
 The reviewed full-corpus benchmark (65 questions, 142 evidence passages) is in `data/benchmark/`, and router results on it are in `Code/results/routing_full/`. Validate and train with:
 

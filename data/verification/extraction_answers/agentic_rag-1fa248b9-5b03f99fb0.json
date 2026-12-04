@@ -1,0 +1,46 @@
+{
+  "answer_id": "agentic_rag-1fa248b9-5b03f99fb0",
+  "question_id": "q025",
+  "question": "What total revenue did Costco report for fiscal 2026?",
+  "strategy": "agentic_rag",
+  "model_name": null,
+  "retrieval_settings": {
+    "method": "hybrid-rerank",
+    "embedder": "sentence-transformers:BAAI/bge-small-en-v1.5#prefix=fb3d45af17fb",
+    "index_path": "data/indexes/full-v1",
+    "hybrid": {
+      "rrf_k": 60,
+      "candidate_k": 50
+    },
+    "rerank": {
+      "enabled": true,
+      "candidate_k": 20,
+      "model_name": "BAAI/bge-reranker-base"
+    },
+    "top_k": 5,
+    "filters": null
+  },
+  "answer": "Insufficient evidence in the supplied SEC filings to answer this question.",
+  "raw_llm_output": null,
+  "answer_replaced": false,
+  "cited_chunks": [],
+  "generation_evidence": [],
+  "corpus_fingerprint": "86667380f1e341e89781cd7f92251cd3afc95b4c6d71356543e2d6a5d31caeb6",
+  "usage": {
+    "llm_calls": 1,
+    "llm_errors": [],
+    "estimated_cost_usd": 0.0026301,
+    "price_usd_per_million": {
+      "input": 3.3,
+      "output": 16.5
+    },
+    "input_tokens": 442,
+    "output_tokens": 71,
+    "usage_complete": true,
+    "llm_latency_seconds": 1.574,
+    "verification_status": "not_checked",
+    "status": "no_evidence"
+  },
+  "test_data": false,
+  "source": "capture:agentic_rag"
+}
