@@ -658,3 +658,275 @@ def test_extra_heldout_claims_follow_split_and_parent_rules_and_append_only(tmp_
         assert module.main(["--dir", str(work)]) == 0
         assert (work / "claims.csv").read_bytes().startswith(before)
         assert module.main(["--dir", str(work)]) == 1
+
+
+# --- LLM judge (round 3) ------------------------------------------------------------------------------------
+
+from evidenceroute.verification import evaluation, judge_claims  # noqa: E402
+from evidenceroute.verification.judge import (  # noqa: E402
+    JUDGE_SYSTEM,
+    JudgeCache,
+    JudgeConfig,
+    LLMClaimJudge,
+    MockJudgeLLM,
+    parse_verdict,
+    render_prompt,
+)
+
+MOCK = JudgeConfig(model_name="mock-judge")
+
+
+def _verdict(label, reason=None):
+    return json.dumps({"claim": "C1", "label": label, "reason": reason, "explanation": "because"})
+
+
+class RaisingLLM:
+    def __init__(self, error):
+        self.error, self.calls = error, 0
+
+    def generate(self, prompt):
+        self.calls += 1
+        raise self.error
+
+
+def test_mock_judge_end_to_end_records_verdicts_and_usage():
+    llm = MockJudgeLLM(lambda prompt: _verdict("unsupported", "contradicted") if "Gaming" in prompt
+                       else _verdict("supported"))
+    judge = LLMClaimJudge(llm, MOCK)
+    answer = "NVIDIA had 29,600 employees [chunk:a]. Gaming rose [chunk:b]. NVIDIA leases office space in Santa Clara."
+    report = verify_answer("Q?", answer, [EMPLOYEES, GAMING], corpus=CORPUS, generation_evidence=[EMPLOYEES, OTHER],
+                           judge=judge)
+    assert [(claim.support, claim.reason) for claim in report.claims] == [
+        ("supported", None), ("unsupported", "contradicted"), ("supported", None)]
+    assert report.usage.model_calls == 3 and report.usage.input_tokens > 0
+    assert report.usage.estimated_cost_usd > 0
+    assert report.verifier_version == "0.2.0" and report.answer == answer
+    assert "Santa Clara" in llm.prompts[2] and "29,600" in llm.prompts[2]  # uncited: whole generation evidence
+    assert "Santa Clara" not in llm.prompts[0]  # cited: own cited chunk only
+
+
+@pytest.mark.parametrize("output, reason", [
+    ("not json", "malformed_output"),
+    (_verdict("great"), "malformed_output"),
+    (_verdict("not_checked"), "malformed_output"),
+    (_verdict("unsupported", "vibes"), "malformed_output"),
+    (json.dumps({"reason": None}), "malformed_output"),
+])
+def test_malformed_outputs_are_not_checked(output, reason):
+    report = verify_answer("Q?", "NVIDIA had 29,600 employees [chunk:a].", [EMPLOYEES], corpus=CORPUS,
+                           judge=LLMClaimJudge(MockJudgeLLM(lambda prompt: output), MOCK))
+    assert (report.claims[0].support, report.claims[0].reason) == ("not_checked", reason)
+    assert report.overall_status == "not_checked"
+
+
+def test_parse_verdict_accepts_fences_and_null_like_reasons():
+    assert parse_verdict("```json\n" + _verdict("supported", "none") + "\n```").reason is None
+    assert parse_verdict(_verdict("unsupported", "Contradicted")).reason == "contradicted"
+
+
+@pytest.mark.parametrize("error", [LLMClientError("boom"), TimeoutError()])
+def test_provider_errors_and_timeouts_are_not_checked(error):
+    llm = RaisingLLM(error)
+    report = verify_answer("Q?", "NVIDIA had 29,600 employees [chunk:a]. Gaming fell [chunk:b].",
+                           [EMPLOYEES, GAMING], corpus=CORPUS, judge=LLMClaimJudge(llm, MOCK))
+    assert {(claim.support, claim.reason) for claim in report.claims} == {("not_checked", "provider_error")}
+    assert llm.calls == 2
+
+
+def test_cost_cap_stops_and_later_claims_are_not_called(tmp_path):
+    inner = MockJudgeLLM()
+    capped = CostCappedLLMClient(inner, tmp_path / "ledger.jsonl", 0.0001, max_output_tokens=600)
+    report = verify_answer("Q?", "NVIDIA had 29,600 employees [chunk:a]. Gaming fell [chunk:b].",
+                           [EMPLOYEES, GAMING], corpus=CORPUS, judge=LLMClaimJudge(capped, MOCK))
+    assert {(claim.support, claim.reason) for claim in report.claims} == {("not_checked", "budget_exhausted")}
+    assert inner.prompts == []
+
+
+def test_prompt_over_the_input_limit_is_budget_exhausted_without_a_call():
+    llm = MockJudgeLLM()
+    judge = LLMClaimJudge(llm, JudgeConfig(model_name="mock-judge", max_input_tokens=100))
+    report = verify_answer("Q?", "NVIDIA had 29,600 employees [chunk:a].", [EMPLOYEES], corpus=CORPUS, judge=judge)
+    assert (report.claims[0].support, report.claims[0].reason) == ("not_checked", "budget_exhausted")
+    assert judge.log[0].status == "over_limit" and judge.log[0].estimated_input_tokens > 100
+    assert llm.prompts == []
+
+
+def test_cache_hit_makes_no_call_and_cache_only_miss_is_not_checked(tmp_path):
+    cache = JudgeCache(tmp_path / "cache")
+    first = MockJudgeLLM()
+    answer = "NVIDIA had 29,600 employees [chunk:a]."
+    verify_answer("Q?", answer, [EMPLOYEES], corpus=CORPUS, judge=LLMClaimJudge(first, MOCK, cache=cache))
+    second = RaisingLLM(AssertionError("must not be called"))
+    judge = LLMClaimJudge(second, MOCK, cache=cache)
+    report = verify_answer("Q?", answer, [EMPLOYEES], corpus=CORPUS, judge=judge)
+    assert report.claims[0].support == "supported" and second.calls == 0
+    assert judge.log[0].cache_hit and judge.log[0].input_tokens and report.usage.model_calls == 0
+
+    offline = LLMClaimJudge(None, MOCK, cache=cache, cache_only=True)
+    other = verify_answer("Q?", "Gaming fell [chunk:b].", [GAMING], corpus=CORPUS, judge=offline)
+    assert other.claims[0].support == "not_checked" and offline.log[0].status == "cache_miss"
+
+
+def test_judge_uses_canonical_text_only():
+    tampered = EMPLOYEES.model_copy(update={"text": "We had 99,999 employees."})
+    stray = make_chunk("z", "Fabricated chunk text.")
+    llm = MockJudgeLLM()
+    report = verify_answer("Q?", "NVIDIA had 29,600 employees [chunk:a][chunk:z].", [tampered, stray],
+                           corpus=CORPUS, judge=LLMClaimJudge(llm, MOCK))
+    assert report.claims[0].citation_status == "invalid_citation"
+    assert "29,600 employees in 36 countries" in llm.prompts[0]
+    assert "99,999" not in llm.prompts[0] and "Fabricated" not in llm.prompts[0]
+
+    missing = MockJudgeLLM()
+    report = verify_answer("Q?", "NVIDIA had 29,600 employees [chunk:z].", [stray], corpus=CORPUS,
+                           judge=LLMClaimJudge(missing, MOCK))
+    assert report.claims[0].support == "insufficient_evidence" and missing.prompts == []
+
+    no_corpus = MockJudgeLLM()
+    report = verify_answer("Q?", "NVIDIA had 29,600 employees [chunk:a]. It is the leader.", [EMPLOYEES], corpus=None,
+                           generation_evidence=[EMPLOYEES], judge=LLMClaimJudge(no_corpus, MOCK))
+    assert {claim.support for claim in report.claims} == {"not_checked"} and no_corpus.prompts == []
+
+    generation = MockJudgeLLM()
+    report = verify_answer("Q?", "It is the market leader.", [], corpus=CORPUS,
+                           generation_evidence=[tampered, stray], judge=LLMClaimJudge(generation, MOCK))
+    assert "29,600 employees in 36 countries" in generation.prompts[0]
+    assert "99,999" not in generation.prompts[0] and "Fabricated" not in generation.prompts[0]
+
+
+def test_table_row_prompt_includes_its_header():
+    claim = Claim(claim_id="k1", text="| NVIDIA | 29,600 |", raw_text="", kind="table_row", line=0, start=0, end=1,
+                  context="| Company | Employees |", chunk_ids=["a"], citation_status="cited")
+    prompt = render_prompt("Q?", claim, [EMPLOYEES])
+    assert "Table header: | Company | Employees |" in prompt and "Claim C1:" in prompt
+
+
+SENTINEL = "SENTINEL-GOLD-7f3a"
+
+
+def _eval_rows(tmp_path):
+    record = _record(generation_evidence=[dataset.EvidenceRef(chunk_id="a"), dataset.EvidenceRef(chunk_id="c")])
+    record_path = tmp_path / "rag-x.json"
+    record_path.write_text(record.model_dump_json(), encoding="utf-8")
+    base = dict.fromkeys(dataset.CLAIM_COLUMNS, SENTINEL)
+    base.update(question="How many employees did NVIDIA report?", claim_kind="sentence", answer_excerpt="",
+                answer_record_path=str(record_path), split="heldout", claim_origin="generated")
+    rows = [
+        {**base, "claim_id": f"{SENTINEL}-c001", "claim_text": "NVIDIA had 29,600 employees.", "cited_chunk_ids": "a",
+         "gold_label": "supported", "second_label": "supported"},
+        {**base, "claim_id": f"{SENTINEL}-c001-x1-e1", "claim_text": "NVIDIA had 49,600 employees.",
+         "cited_chunk_ids": "a", "gold_label": "unsupported", "second_label": "unsupported",
+         "claim_origin": "constructed_perturbation"},
+        {**base, "claim_id": f"{SENTINEL}-e1m1", "claim_text": "NVIDIA leases offices in Santa Clara.",
+         "cited_chunk_ids": "", "gold_label": "supported", "second_label": "partially_supported",
+         "claim_origin": "constructed_manual"},
+    ]
+    return rows
+
+
+def test_judge_never_sees_gold_reviewer_fields_or_claim_ids(tmp_path):
+    rows = _eval_rows(tmp_path)
+    llm = MockJudgeLLM()
+    predictions = evaluation.predict(rows, LLMClaimJudge(llm, MOCK), CORPUS)
+    assert len(llm.prompts) == 3
+    assert all(SENTINEL not in prompt for prompt in llm.prompts)
+    assert "Santa Clara" in llm.prompts[2]  # uncited: generation evidence from the answer record
+    assert all(not any(SENTINEL in str(value) for key, value in p.items() if key != "claim_id") for p in predictions)
+    for module in (evaluation, __import__("evidenceroute.verification.judge", fromlist=["x"])):
+        code = Path(module.__file__).read_text(encoding="utf-8").replace(module.__doc__, "")
+        assert "perturbations" not in code
+
+
+def test_prompt_examples_use_no_dataset_chunk_or_claim():
+    rows = dataset.read_rows(ROOT / "data/verification/claims.csv")
+    cited = {ident for row in rows for ident in row["cited_chunk_ids"].split(";") if ident}
+    assert cited and not any(ident in JUDGE_SYSTEM for ident in cited)
+    assert not any(row["claim_text"].strip() and row["claim_text"].strip() in JUDGE_SYSTEM for row in rows)
+
+
+def test_metrics_on_a_hand_computed_case():
+    gold = ["supported", "supported", "unsupported", "partially_supported", "insufficient_evidence"]
+    pred = ["supported", "unsupported", "unsupported", "not_checked", "insufficient_evidence"]
+    m = evaluation.classification_metrics(gold, pred)
+    assert m["accuracy"] == pytest.approx(0.6) and m["coverage"] == pytest.approx(0.8)
+    assert m["per_class"]["supported"] == pytest.approx({"precision": 1.0, "recall": 0.5, "f1": 2 / 3, "support": 2})
+    assert m["per_class"]["unsupported"]["precision"] == pytest.approx(0.5)
+    assert m["macro_f1"] == pytest.approx((2 / 3 + 2 / 3 + 0 + 1) / 4)
+    assert m["judged_only"] == pytest.approx({"n": 4, "accuracy": 0.75, "macro_f1": m["judged_only"]["macro_f1"]})
+    assert m["confusion"]["partially_supported"]["not_checked"] == 1
+    assert m["unsupported_detection"]["precision"] == pytest.approx(0.5)
+    assert m["unsupported_detection"]["recall"] == pytest.approx(1.0)
+    assert evaluation.cohen_kappa(["a", "b", "a", "b"], ["a", "b", "a", "b"]) == pytest.approx(1.0)
+    assert evaluation.cohen_kappa(["a", "a", "b", "b"], ["a", "b", "a", "b"]) == pytest.approx(0.0)
+    assert evaluation.cohen_kappa(["a"], ["a"]) is None
+
+
+def test_score_reports_views_breakdowns_agreement_and_over_limit(tmp_path):
+    rows = _eval_rows(tmp_path)
+    sizes = [p["estimated_input_tokens"] for p in evaluation.predict(rows, LLMClaimJudge(MockJudgeLLM(), MOCK), CORPUS)]
+    assert sizes[2] > max(sizes[:2])  # the uncited claim carries the whole generation evidence
+    judge = LLMClaimJudge(MockJudgeLLM(), JudgeConfig(model_name="mock-judge", max_input_tokens=max(sizes[:2])))
+    predictions = evaluation.predict(rows, judge, CORPUS)
+    report = evaluation.score(rows, predictions, split="heldout", config=judge.config)
+    assert set(report["views"]) == {"all", "original_without_extra"}
+    assert report["views"]["original_without_extra"]["n"] == 1
+    view = report["views"]["all"]
+    assert view["by_citation"]["uncited"]["n"] == 1 and view["by_origin"]["constructed"]["n"] == 2
+    assert view["reviewer_agreement"]["n_double_labeled"] == 3
+    assert view["below_target_labels"]["insufficient_evidence"] == 0
+    over = report["usage"]["over_limit"]
+    assert [item["claim_id"] for item in over] == [rows[2]["claim_id"]]
+    assert predictions[2]["predicted"] == "not_checked"
+
+
+def _eval_script():
+    spec = importlib.util.spec_from_file_location("evaluate_verification",
+                                                  ROOT / "Code/scripts/evaluate_verification.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_heldout_refuses_without_a_matching_freeze_and_mock_never_writes_results(tmp_path, monkeypatch, capsys):
+    module = _eval_script()
+    monkeypatch.setattr(module, "_corpus", lambda path: CORPUS)
+    rows = _eval_rows(tmp_path)
+    claims = tmp_path / "claims.csv"
+    dataset.write_rows(claims, rows, dataset.CLAIM_COLUMNS)
+    out = tmp_path / "out"
+    args = ["--claims", str(claims), "--out-dir", str(out)]
+    assert module.main(["run", "--split", "heldout", "--provider", "mock", *args]) == 2
+    assert "freeze.json not found" in capsys.readouterr().err
+    assert module.main(["run", "--split", "heldout", "--provider", "claude", "--cache-only",
+                        "--cache-dir", str(tmp_path / "c"), *args]) == 2
+
+    config = JudgeConfig()
+    frozen = {**evaluation.fingerprint(config), "prompt_sha256": "changed"}
+    frozen["fingerprint"] = "stale"
+    out.mkdir()
+    (out / "freeze.json").write_text(json.dumps(frozen), encoding="utf-8")
+    assert module.check_freeze(out / "freeze.json", config).startswith("the verifier differs")
+    (out / "freeze.json").write_text(json.dumps(evaluation.fingerprint(config)), encoding="utf-8")
+    assert module.check_freeze(out / "freeze.json", config) is None
+    assert module.check_freeze(out / "freeze.json", JudgeConfig(max_output_tokens=601)) is not None
+
+    assert module.main(["run", "--split", "dev", "--provider", "mock", "--claims", str(claims)]) == 2
+    assert "test data" in capsys.readouterr().err
+    assert module.main(["freeze", "--out-dir", str(out)]) == 2  # no dev metrics
+
+
+def test_mock_dev_run_writes_metrics_and_cannot_be_frozen(tmp_path, monkeypatch):
+    module = _eval_script()
+    monkeypatch.setattr(module, "_corpus", lambda path: CORPUS)
+    rows = [{**row, "split": "dev"} for row in _eval_rows(tmp_path)]
+    claims = tmp_path / "claims.csv"
+    dataset.write_rows(claims, rows, dataset.CLAIM_COLUMNS)
+    out = tmp_path / "out"
+    assert module.main(["run", "--split", "dev", "--provider", "mock", "--quiet", "--claims", str(claims),
+                        "--out-dir", str(out)]) == 0
+    metrics = json.loads((out / "metrics_dev.json").read_text(encoding="utf-8"))
+    assert metrics["test_data"] and metrics["views"]["all"]["n"] == 3 and metrics["complete"]
+    assert {"predictions_dev.csv", "confusion_dev.csv"} <= {path.name for path in out.iterdir()}
+    assert module.main(["freeze", "--out-dir", str(out)]) == 2
+    assert module.main(["agreement", "--claims", str(claims), "--out-dir", str(out)]) == 0
+    assert json.loads((out / "agreement.json").read_text(encoding="utf-8"))["dev"]["n_double_labeled"] == 3

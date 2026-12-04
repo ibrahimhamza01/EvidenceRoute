@@ -27,7 +27,7 @@ from evidenceroute.verification.schemas import (
     VerificationUsage,
 )
 
-VERIFIER_VERSION = "0.1.0"
+VERIFIER_VERSION = "0.2.0"
 _INVALID = {"not_in_corpus", "metadata_mismatch", "text_mismatch"}
 
 
@@ -47,7 +47,9 @@ class JudgeOutput:
 class ClaimJudge(Protocol):
     """Judge cited claims against their cited chunks and uncited claims against the generation evidence.
 
-    ``evidence`` maps chunk IDs to canonical chunks (cited chunks plus the generation evidence). Return a verdict
+    ``judge_claims`` calls it at most twice: once with the cited claims and their canonical cited chunks, and
+    once with the uncited claims and the canonical generation evidence. ``evidence`` maps chunk IDs to
+    canonical chunks only. Return a verdict
     per claim ID. Provider failures, malformed output and budget stops must be ``not_checked`` with reason
     ``provider_error``, ``malformed_output`` or ``budget_exhausted``, never a factual label.
     """
@@ -78,31 +80,86 @@ def to_response_status(report: VerificationReport) -> ResponseStatus:
     return response_status(report.claims, report.citations)
 
 
-def _apply_judge(question, claims, pool, judge, has_context) -> VerificationUsage:
-    pending = []
-    for claim in claims:
-        if claim.citation_status == "uncited" and not has_context:
-            claim.support, claim.reason = "insufficient_evidence", "no_generation_evidence"
-            claim.explanation = "Uncited claim; the generation evidence was not supplied."
-        else:
-            pending.append(claim)
-    if not pending:
+def _usage_sum(*items: VerificationUsage) -> VerificationUsage:
+    costs = [item.estimated_cost_usd for item in items if item.estimated_cost_usd is not None]
+    return VerificationUsage(
+        model_calls=sum(item.model_calls for item in items),
+        input_tokens=sum(item.input_tokens for item in items),
+        output_tokens=sum(item.output_tokens for item in items),
+        latency_seconds=sum(item.latency_seconds for item in items),
+        estimated_cost_usd=sum(costs) if costs else None,
+    )
+
+
+def _set(claim: Claim, label: str, reason: str | None, explanation: str) -> None:
+    claim.support, claim.reason, claim.explanation = label, reason, explanation
+
+
+def _run_judge(judge: ClaimJudge, question: str, claims: list[Claim], evidence: dict[str, Chunk]) -> VerificationUsage:
+    if not claims:
         return VerificationUsage()
     try:
-        output = judge.judge(question, pending, pool)
+        output = judge.judge(question, claims, evidence)
     except Exception as exc:  # a judge failure is never a factual verdict
-        for claim in pending:
-            claim.support, claim.reason, claim.explanation = "not_checked", "provider_error", type(exc).__name__
+        for claim in claims:
+            _set(claim, "not_checked", "provider_error", type(exc).__name__)
         return VerificationUsage()
-    for claim in pending:
+    for claim in claims:
         verdict = output.verdicts.get(claim.claim_id)
         valid = (verdict is not None and verdict.label in (*SUPPORT_LABELS, "not_checked")
                  and (verdict.reason is None or verdict.reason in SUPPORT_REASONS))
         if not valid:
-            claim.support, claim.reason, claim.explanation = "not_checked", "malformed_output", ""
+            _set(claim, "not_checked", "malformed_output", "")
             continue
-        claim.support, claim.reason, claim.explanation = verdict.label, verdict.reason, verdict.explanation
+        _set(claim, verdict.label, verdict.reason, verdict.explanation)
     return output.usage
+
+
+def judge_claims(
+    question: str,
+    claims: Sequence[Claim],
+    *,
+    corpus: ChunkCorpus | None,
+    generation_ids: Sequence[str] | None,
+    judge: ClaimJudge,
+) -> VerificationUsage:
+    """Record support verdicts on ``claims`` in place, using canonical corpus text only.
+
+    Cited claims are judged only against the canonical records of their own cited chunks; supplied chunk text
+    is never used. A cited ID missing from the corpus is dropped from that claim's evidence; if none is left
+    the claim is ``insufficient_evidence`` without a model call. Without a corpus, cited claims stay
+    ``not_checked``. Uncited claims are judged against the canonical records of the generation evidence, or
+    are ``insufficient_evidence`` (``no_generation_evidence``) when that evidence is unknown.
+    """
+
+    cited, uncited = [], []
+    for claim in claims:
+        if claim.chunk_ids:
+            if corpus is None:
+                _set(claim, "not_checked", None, "No canonical corpus; cited evidence cannot be checked.")
+            elif not any(ident in corpus for ident in claim.chunk_ids):
+                _set(claim, "insufficient_evidence", None, "No cited chunk is in the canonical corpus.")
+            else:
+                cited.append(claim)
+        elif generation_ids is None:
+            _set(claim, "insufficient_evidence", "no_generation_evidence",
+                 "Uncited claim; the generation evidence was not supplied.")
+        elif corpus is None:
+            _set(claim, "not_checked", None, "No canonical corpus; generation evidence cannot be checked.")
+        else:
+            uncited.append(claim)
+    usages = []
+    if cited:
+        ids = dict.fromkeys(ident for claim in cited for ident in claim.chunk_ids if ident in corpus)
+        usages.append(_run_judge(judge, question, cited, {ident: corpus.get(ident) for ident in ids}))
+    if uncited:
+        pool = {ident: corpus.get(ident) for ident in dict.fromkeys(generation_ids) if ident in corpus}
+        if pool:
+            usages.append(_run_judge(judge, question, uncited, pool))
+        else:
+            for claim in uncited:
+                _set(claim, "insufficient_evidence", None, "No generation evidence chunk is in the canonical corpus.")
+    return _usage_sum(*usages)
 
 
 def assess_claims(
@@ -154,11 +211,7 @@ def verify_answer(
     claims, checks = assess_claims(answer, corpus=corpus, supplied=cited_chunks, generation_ids=generation_ids)
     usage = VerificationUsage()
     if judge is not None:
-        pool = {chunk.chunk_id: chunk for chunk in [*(generation_evidence or ()), *cited_chunks]}
-        if corpus is not None:
-            ids = [*pool, *(check.chunk_id for check in checks)]
-            pool.update({ident: corpus.get(ident) for ident in ids if ident in corpus})
-        usage = _apply_judge(question, claims, pool, judge, generation_evidence is not None)
+        usage = judge_claims(question, claims, corpus=corpus, generation_ids=generation_ids, judge=judge)
 
     counts = {label: sum(claim.support == label for claim in claims) for label in (*SUPPORT_LABELS, "not_checked")}
     checked = len(claims) - counts["not_checked"]

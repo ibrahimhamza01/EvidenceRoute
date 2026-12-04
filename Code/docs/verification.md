@@ -5,8 +5,9 @@ router. It splits the answer into factual claims, checks every citation against 
 (`data/processed/full-v1/chunks.parquet`), checks whether each cited chunk was in the evidence given to the
 generation model, and records a support verdict per claim. Strategy code is not changed.
 
-Status: extraction, provenance, the interface, the dataset tooling and the labeling guidelines are in place.
-The LLM judge and the verifier evaluation are not implemented yet, so every support verdict is `not_checked`.
+Status: extraction, provenance, the interface, the dataset tooling, the labeling guidelines, the LLM claim
+judge (`verification/judge.py`) and the evaluation (`Code/scripts/evaluate_verification.py`) are in place.
+Results are pending the paid dev and held-out runs (section 5).
 
 ## 1. Labeling guidelines
 
@@ -141,13 +142,62 @@ verdict.
 
 Unchecked claims never count as supported. The verifier does not remove or rewrite anything in the answer.
 
-### Judge contract (next round)
+### Judge contract
 
 `ClaimJudge.judge(question, claims, evidence) -> JudgeOutput(verdicts={claim_id: Verdict(label, reason,
-explanation)}, usage)`. Cited claims are judged only against their cited chunks, and uncited claims against
-the generation evidence. A missing verdict or an unknown label becomes `not_checked` / `malformed_output`, and
-an exception becomes `not_checked` / `provider_error`. Uncited claims with no generation evidence are labeled
-`insufficient_evidence` (`no_generation_evidence`) without calling the judge.
+explanation)}, usage)`. `verifier.judge_claims` calls it and decides what evidence it gets.
+
+**The judge only sees canonical corpus text.**
+- A cited claim is judged only against the canonical records (`corpus.get`) of its own cited chunks. Supplied
+  chunk text is never used.
+- A cited ID that is not in the corpus is dropped. If none of a claim's cited IDs is in the corpus, the claim
+  is `insufficient_evidence` and the judge is not called. A citation with mismatched metadata or text is judged
+  on the canonical text, and its `citation_status` stays `invalid_citation`.
+- With `corpus=None`, cited claims stay `not_checked`.
+- An uncited claim is judged against the canonical copies of the generation evidence. When that evidence is
+  unknown, the claim is `insufficient_evidence` / `no_generation_evidence` and the judge is not called.
+- The judge is called at most twice per answer: once for the cited claims with their cited chunks, and once for
+  the uncited claims with the generation evidence.
+
+A missing verdict, or an unknown label or reason, becomes `not_checked` / `malformed_output`. An exception
+becomes `not_checked` / `provider_error`.
+
+### LLM judge (`verification/judge.py`)
+
+```python
+from evidenceroute.verification.judge import build_claude_judge
+judge = build_claude_judge(ledger="judge-costs.jsonl", cost_cap_usd=1.0, cache_dir="judge-cache")
+report = verify_answer(question, answer, citations, corpus=corpus, generation_evidence=evidence, judge=judge)
+```
+
+- **Model and settings.** Claude Sonnet 4.5 on Bedrock (`us.anthropic.claude-sonnet-4-5-20250929-v1:0`),
+  temperature 0, through `ClaudeClient`. `JudgeConfig` holds the defaults: 600 max output tokens, a 100k
+  estimated input-token limit per prompt, a 90 s timeout, and $3.3/M input and $16.5/M output.
+- **Prompt.** One call per claim. The prompt is `JUDGE_SYSTEM`, rendered by `render_prompt`, version
+  `JUDGE_PROMPT_VERSION`. It condenses section 1 of these guidelines. Its worked examples are about an invented
+  company, so no dataset chunk or claim appears in it (a test checks this). After the instructions come:
+  - the question;
+  - the claim, with citation markers removed, and its table header if it is a table row;
+  - whether the claim is cited or uncited;
+  - the full text of each evidence chunk, with company, ticker, fiscal year and section.
+- **What the model never sees.** The claim is called `C1`, never by its dataset claim ID. The model never sees
+  gold labels, reviewer notes, the claim origin or `perturbations.csv`.
+- **Output.** `{"claim": "C1", "label", "reason", "explanation"}`. The model cannot return `not_checked`.
+
+| Failure | Result |
+|---|---|
+| Client error, timeout or other exception | `not_checked` / `provider_error` |
+| Not one JSON object, or an unknown label or reason | `not_checked` / `malformed_output` |
+| Cost cap reached (ledger total plus the call's worst case would pass the cap) | `not_checked` / `budget_exhausted`; no later call is made |
+| Prompt over `max_input_tokens` | `not_checked` / `budget_exhausted`; listed under `usage.over_limit` in the metrics |
+
+- **Cost cap.** `capture.CostCappedLLMClient` enforces it and logs every call to a JSONL ledger.
+- **Cache.** One file per prompt under the cache directory, which is outside the repository. The key is the
+  model, the prompt version, the max output tokens and the full prompt. The cache keeps the raw output and the
+  usage of the original call. Errors are not cached.
+- **Usage.** `report.usage` counts fresh calls only. `judge.log` records, per claim, whether the cache was hit,
+  and the tokens, latency, cost and status.
+- **Offline testing.** `MockJudgeLLM` is an offline client for tests and dry runs.
 
 ## 3. Reused code
 
@@ -169,9 +219,12 @@ Not reused, and why:
 - `VERDICTS` and `VERIFY_SYSTEM` have three labels and no `insufficient_evidence`.
 - `_ids`, `_NUMBER`, `_is_year`, `_render` and `sentences._BULLET` are private.
 
-`best_window`, `parse_verdicts`, `rlm.provider.JsonClient`/`ScriptedTransport` and `research.budget` are
-candidates for the judge round. No #25 judge or abstention code exists on any branch yet; the existing
-abstention pieces are the Standard RAG message constants and `evaluation/rag_quality.citation_id_precision`.
+The judge reuses `rlm.provider.parse_json_object` and `estimate_input_tokens`, `research.claude_client.ClaudeClient`,
+`research.budget.BudgetExceededError`, and `capture.CostCappedLLMClient` and `call_cost`. It does not reuse
+`best_window`, because the judge sees the full chunk text, as the labelers did. It does not reuse
+`parse_verdicts`, because that has only three labels, or `JsonClient`, because `ClaudeClient` already serves the
+capture runs. No #25 judge or abstention code exists on any branch yet; the existing abstention pieces are the
+Standard RAG message constants and `evaluation/rag_quality.citation_id_precision`.
 
 ## 4. Claim dataset workflow
 
@@ -303,7 +356,57 @@ python Code/scripts/verification_data.py validate-extraction data/verification/e
   (matched by normalized span text), plus citation-association accuracy (`expected_chunk_ids`, with `none`
   for uncited). These are computed only for answers whose rows are all annotated.
 
-## 5. Known limitations
+## 5. Verifier evaluation
+
+`Code/scripts/evaluate_verification.py` scores the judge against the human labels.
+- **Two stages.** `evaluation.predict` builds each judge input only from the fields in `JUDGE_INPUT_FIELDS`
+  (question, claim text and kind, the table header from the excerpt, cited chunk IDs, and the answer record's
+  generation-evidence IDs). `evaluation.score` reads gold labels only after every prediction exists.
+- **Tuning.** Prompt and config decisions use dev only.
+- **Freeze.** `freeze` writes `freeze.json`:
+  - Contents: the verifier version, prompt version, model, config, and hashes of the prompt, `judge.py`,
+    `verifier.py` and the input-building code in `evaluation.py`.
+  - It needs a complete paid dev run made with exactly that verifier.
+  - Once held-out results exist, re-freezing needs `--reason`. The reason and the old freeze are kept in the
+    file's `history`.
+  - A held-out run, including `--cache-only` rescoring, refuses to start unless `freeze.json` matches the current
+    code.
+- **Metrics** (`metrics_{split}.json`):
+  - accuracy, macro-F1 over the four labels, and per-class precision, recall and F1;
+  - the confusion matrix: gold × predicted, including `not_checked`;
+  - coverage;
+  - unsupported detection (binary `unsupported`) and not-supported detection (anything but `supported`);
+  - judge-vs-gold kappa;
+  - reviewer 1 vs reviewer 2 Cohen's kappa;
+  - latency, tokens and cost: for fresh calls, and as recorded at the first call for cached ones;
+  - prompts that were over the limit.
+
+  How `not_checked` is counted: as wrong in accuracy and macro-F1, excluded under `judged_only`, and as not
+  flagged in the detection metrics.
+- **Breakdowns.** Every view is also split by cited vs uncited and by generated vs constructed claims. Held-out
+  is reported for all 54 claims and for the original 40, without the 14 later claims. `agreement.json` gives
+  reviewer kappa for all claims, dev, held-out, held-out original and held-out extra.
+
+```bash
+export PYTHONPATH=Code/src CLAUDE_PROVIDER=bedrock
+python Code/scripts/evaluate_verification.py estimate --split dev               # no call: uncached prompts, cost
+python Code/scripts/evaluate_verification.py run --split dev --cost-cap-usd 5     # paid; repeat after prompt changes
+python Code/scripts/evaluate_verification.py freeze
+python Code/scripts/evaluate_verification.py run --split heldout --cost-cap-usd 5 # paid, once
+python Code/scripts/evaluate_verification.py run --split heldout --cache-only     # free rescoring
+python Code/scripts/evaluate_verification.py agreement                            # reviewer kappa, no call
+python Code/scripts/evaluate_verification.py run --split dev --provider mock --out-dir /tmp/er-mock  # offline dry run
+```
+
+- **Where things go.** The cache is in `~/er-verification-runs/judge/cache` and the ledger in
+  `~/er-verification-runs/judge/judge-costs.jsonl`. `--cost-cap-usd` caps the ledger total over all runs.
+  Results go to `Code/results/verification/`.
+- **Mock runs.** Mock results are test data. They are refused for the results directory and for the paid-run
+  cache, and they can never satisfy `freeze`.
+- **Cost estimate.** About $1.2 per dev pass (80 calls; conservative bytes/3 token estimate, upper bound $1.8),
+  and about $0.7 for held-out (54 calls).
+
+## 6. Known limitations
 
 - **Process notes in older RLM answers.** Many uncited "claims" in the older RLM answer formats are notes
   about the research process ("Research is incomplete for the requested scope.") or filing labels such as
@@ -318,3 +421,11 @@ python Code/scripts/verification_data.py validate-extraction data/verification/e
   evidence only.
 - **RLM generation evidence.** For RLM, it is the set of chunks inspected during investigation. Synthesis
   works from findings that cite those chunks.
+- **Held-out `insufficient_evidence`.** Held-out has 6 `insufficient_evidence` claims against the target of 8.
+  This is reported (`below_target_labels`), and no claims were added.
+- **Little dev coverage for two paths.** Dev has 1 `insufficient_evidence` claim, so that class was not tuned
+  on dev. Dev has 1 uncited claim while held-out has 19, so the uncited path (judging against the full
+  generation evidence) is barely tuned. Held-out uncited results measure it close to untuned.
+- **Judge evidence size.** An uncited claim's prompt carries the whole generation evidence. The one dev uncited
+  claim's prompt is about 90k estimated tokens. A prompt over the limit is `not_checked` and is listed in the
+  metrics.
