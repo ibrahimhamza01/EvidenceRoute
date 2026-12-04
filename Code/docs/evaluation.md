@@ -134,7 +134,7 @@ Records store no question labels. The scorer joins split, scope, answerability a
 | Citations | `citation_support` | Share of valid cited chunks the judge says support a claim in the answer |
 | Answer | `correctness_score` | Judge label against `expected_answer`: correct 1, partially correct 0.5, incorrect 0 |
 | Answer | `completeness` | Corpus-wide answerable questions: share of qualifying companies the answer claims; `distractors_claimed` counts listed non-qualifying companies |
-| Abstention | `correct_abstention`, `false_abstention` | Abstention rate on unanswerable and on answerable questions |
+| Abstention | `unanswerable_handled`, `correct_abstention`, `false_abstention` | Unanswerable questions handled well (declined, or judged correct for saying with evidence that the figure is not disclosed); strict abstention rate on unanswerable questions; abstention rate on answerable questions |
 | Cost | latency, LLM calls, tokens | Mean and median per question; `usage_complete_rate` shows how often a strategy reported full token usage |
 
 All evidence metrics call `evaluation/metrics.py`. Gold evidence uses rows with `mapping_status=mapped` and `quote_verified=true` for answerable questions whose `gold_evidence_status` is `complete` (59 questions). Unanswerable questions count only for abstention and correctness.

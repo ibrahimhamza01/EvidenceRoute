@@ -150,6 +150,15 @@ def score_record(
     row["abstained_rule"] = record.abstained
     row["correct_abstention"] = None if answerable else float(abstained)
     row["false_abstention"] = float(abstained) if answerable else None
+    # Unanswerable questions are handled well either by declining or by saying, with evidence,
+    # that the figure is not disclosed (or answering only the in-corpus part when the reference
+    # allows it). The judge grades both as correct, so it decides when available.
+    if answerable:
+        row["unanswerable_handled"] = None
+    elif answer_judgment is not None:
+        row["unanswerable_handled"] = float(abstained or answer_judgment.correctness == "correct")
+    else:
+        row["unanswerable_handled"] = float(abstained)
 
     # Answer correctness (judge only).
     row["correctness"] = answer_judgment.correctness if answer_judgment else None
@@ -195,6 +204,7 @@ SUMMARY_METRICS = (
     "cited_recall", "cited_full_coverage", "retrieved_recall_at_5", "retrieved_recall_at_10", "mrr_at_10",
     "retrieved_recall_all", "retrieved_full_coverage_all", "citation_gold_rate", "citation_validity",
     "citation_support", "correctness_score", "completeness", "distractors_claimed", "correct_abstention",
+    "unanswerable_handled",
     "false_abstention", "router_correct",
 )
 
@@ -358,12 +368,13 @@ def markdown_report(report: dict) -> str:
                 f"| {_fmt(s['mrr_at_10'])} | {_fmt(s['citation_gold_rate'])} | {_fmt(s['citation_support'])} "
                 f"| {_fmt(s['completeness'])} |")
         lines += ["", "### Abstention and cost", "",
-                  "| System | Correct abstention | False abstention | Error rate | Mean latency (s) "
-                  "| Median latency (s) | LLM calls | Tokens | Usage complete |",
-                  "|---|---|---|---|---|---|---|---|---|"]
+                  "| System | Unanswerable handled | Correct abstention | False abstention | Error rate "
+                  "| Mean latency (s) | Median latency (s) | LLM calls | Tokens | Usage complete |",
+                  "|---|---|---|---|---|---|---|---|---|---|"]
         for s in overall:
             lines.append(
-                f"| {s['system']} | {_fmt(s['correct_abstention'])} | {_fmt(s['false_abstention'])} "
+                f"| {s['system']} | {_fmt(s['unanswerable_handled'])} | {_fmt(s['correct_abstention'])} "
+                f"| {_fmt(s['false_abstention'])} "
                 f"| {_fmt(s['error_rate'])} | {_fmt(s['mean_latency_seconds'], 2)} "
                 f"| {_fmt(s['median_latency_seconds'], 2)} | {_fmt(s['mean_llm_calls'], 1)} "
                 f"| {_fmt(s['mean_total_tokens'], 0)} | {_fmt(s['usage_complete_rate'])} |")

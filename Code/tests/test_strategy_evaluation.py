@@ -376,3 +376,13 @@ def test_run_driver_moves_error_records_aside(tmp_path):
     assert [r.question_id for r in read_records(out)] == ["s1"]
     assert [r.question_id for r in read_records(tmp_path / "rag.errors.jsonl")] == ["s2"]
     assert driver.split_errored(out) == {"s1"}  # idempotent
+
+
+def test_unanswerable_handled_credits_judged_correct_non_abstentions(bench):
+    rec = _rec(qid="u1", answer="NVIDIA does not report Automotive operating income [chunk:a].", abstained=False)
+    judged = AnswerJudgment(run_id="r1", system="rag", question_id="u1", judge_model="m", prompt_version="v1",
+                            prompt_sha256="x", correctness="correct", abstained=False)
+    row = score_record(rec, bench, answer_judgment=judged)
+    assert row["correct_abstention"] == 0.0 and row["unanswerable_handled"] == 1.0
+    assert score_record(rec, bench)["unanswerable_handled"] == 0.0  # rule fallback: not abstained
+    assert score_record(_rec(qid="s1"), bench)["unanswerable_handled"] is None
