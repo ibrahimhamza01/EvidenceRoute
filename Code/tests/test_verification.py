@@ -477,3 +477,123 @@ def test_live_capture_requires_bedrock_and_skips_questions_already_captured(tmp_
     monkeypatch.setenv("CLAUDE_PROVIDER", "bedrock")
     assert _script().main([*args, "--llm", "claude"]) == 0
     assert "already exists" in capsys.readouterr().out
+
+
+# --- Claim set builder, labeling sheet and label merge --------------------------------------------------------
+
+def _builder():
+    spec = importlib.util.spec_from_file_location("build_verification_claims",
+                                                  ROOT / "Code/scripts/build_verification_claims.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_excerpt_window_contains_a_claim_late_in_a_long_line():
+    line = "x" * 1000 + " The claim sits here." + "y" * 1000
+    start = line.index("The claim")
+    excerpt = dataset.excerpt_around(line, start, start + len("The claim sits here."))
+    assert "The claim sits here." in excerpt and excerpt.startswith("…") and excerpt.endswith("…")
+    assert len(excerpt) <= dataset.EXCERPT_CHARS + 2
+    assert dataset.excerpt_around("short line", 0, 5) == "short line"
+
+
+def test_builder_selection_filters_notes_lead_ins_and_dangling_references():
+    skip = _builder().selection_skip
+    row = lambda text, kind="sentence": {"claim_text": text, "claim_kind": kind}  # noqa: E731
+    assert skip(row("The cited filings describe different mechanisms.")) == "process_note"
+    assert skip(row("GOOGL FY2024 filing.")) == "process_note"
+    assert skip(row("The segments in its 2023 annual report are:")) == "lead_in"
+    assert skip(row("This was driven by lower semi-custom sales.")) == "needs_context"
+    assert skip(row("Completed Acquisition of Marathon Oil Corporation")) == "no_sentence_end"
+    assert skip(row("AMD | $2.6 billion | 2024", "table_row")) is None
+    assert skip(row("NVIDIA had 29,600 employees in 36 countries.")) is None
+
+
+def test_builder_near_duplicates():
+    near = _builder().near_duplicate
+    assert near("JPMorganChase employed more people, by approximately 104,000 employees.",
+                "JPMorganChase employed more people, by roughly 104,000 employees.")
+    assert not near("Cisco completed the acquisition of Splunk.", "Revenue decreased 6% in fiscal 2024.")
+
+
+def test_builder_perturbations_keep_markers_and_skip_years_dates_and_form_names():
+    import random
+
+    builder, rng = _builder(), random.Random(0)
+    raw = "As of June 30, 2024, the FY2024 10-K reported 228,000 employees [chunk:a]."
+    new, detail = builder.perturb(raw, "sentence", "number_change", rng, [])
+    assert new == "As of June 30, 2024, the FY2024 10-K reported 428,000 employees [chunk:a]." and detail == "228,000 -> 428,000"
+    assert builder.perturb("Revenue rose in 2024 [chunk:a].", "sentence", "number_change", rng, []) is None
+    new, _ = builder.perturb("Revenue rose in 2024 [chunk:a].", "sentence", "year_change", rng, [])
+    assert new == "Revenue rose in 2023 [chunk:a]."
+    new, _ = builder.perturb("Revenue rose in 2024 [chunk:a].", "sentence", "direction_flip", rng, [])
+    assert new == "Revenue fell in 2024 [chunk:a]."
+    new, _ = builder.perturb("Intel Corp says Intel uses TSMC [chunk:a].", "sentence", "company_swap", rng, [])
+    assert new == "AMD says AMD uses TSMC [chunk:a]."
+    assert builder.perturb("AMD and NVIDIA both use TSMC [chunk:a].", "sentence", "company_swap", rng, []) is None
+    new, detail = builder.perturb("Revenue was $2.6 billion [chunk:a] [chunk:b].", "sentence", "citation_swap", rng,
+                                  ["a", "b", "c"])
+    assert new == "Revenue was $2.6 billion [chunk:c] ." and detail == "a;b -> c"
+    new, _ = builder.perturb("Revenue was $2.6 billion [chunk:a].", "sentence", "added_corpus_wide_scope", rng, [])
+    assert new == "Revenue was $2.6 billion" + builder.SCOPE + " [chunk:a]."
+    assert builder.perturb("AMD | $2.6 billion |", "table_row", "added_unsupported_cause", rng, []) is None
+
+
+def _claims_for_sheet(tmp_path):
+    record = _record()
+    record_path = tmp_path / "rag-x.json"
+    record_path.write_text(record.model_dump_json(), encoding="utf-8")
+    rows = dataset.candidate_rows(record, record_path=str(record_path), corpus=CORPUS, benchmark=BENCHMARK, groups={})
+    rows.append({**rows[0], "claim_id": "rag-x-c001-x1", "claim_origin": "constructed_perturbation",
+                 "derived_from_claim_id": "rag-x-c001", "claim_text": "NVIDIA had 49,600 employees."})
+    path = tmp_path / "claims.csv"
+    dataset.write_rows(path, rows, dataset.CLAIM_COLUMNS)
+    return path, rows
+
+
+def test_labeling_sheet_hides_ids_and_origin_and_shows_evidence(tmp_path, monkeypatch):
+    module = _script()
+    monkeypatch.setattr(module, "_corpus", lambda path: CORPUS)
+    claims, rows = _claims_for_sheet(tmp_path)
+    out = tmp_path / "sheet"
+    assert module.main(["labeling-sheet", "--claims", str(claims), "--out-dir", str(out)]) == 0
+    sheet = (out / "labeling-sheet.md").read_text(encoding="utf-8")
+    labels = dataset.read_rows(out / "labels.csv")
+    key = dataset.read_rows(out / "labeling-key.csv")
+    assert len(labels) == len(key) == len(rows) == 3
+    assert {row["claim_id"] for row in key} == {row["claim_id"] for row in rows}
+    assert list(labels[0]) == list(dataset.LABEL_SHEET_COLUMNS)
+    assert all(not row[name] for row in labels for name in ("gold_label", "gold_reason", "reviewer"))
+    for hidden in ("rag-x", "constructed", "generated", "derived"):
+        assert hidden not in sheet and hidden not in (out / "labels.csv").read_text(encoding="utf-8")
+    assert EMPLOYEES.text in sheet and "Full generation evidence (1 chunks)" in sheet
+    assert module.main(["labeling-sheet", "--claims", str(claims), "--out-dir", str(out)]) == 1  # no overwrite
+
+
+def test_merge_labels_round_trip_conflicts_and_second_reviewer(tmp_path):
+    module = _script()
+    claims, rows = _claims_for_sheet(tmp_path)
+    key_path, labels_path = tmp_path / "key.csv", tmp_path / "labels.csv"
+    dataset.write_rows(key_path, [{"sheet_id": f"L{n}", "claim_id": row["claim_id"]} for n, row in enumerate(rows)],
+                       ("sheet_id", "claim_id"))
+    labels = [{**dict.fromkeys(dataset.LABEL_SHEET_COLUMNS, ""), "sheet_id": "L0", "gold_label": "supported",
+               "reviewer": "r1"},
+              {**dict.fromkeys(dataset.LABEL_SHEET_COLUMNS, ""), "sheet_id": "L2"}]  # unlabeled: left alone
+    dataset.write_rows(labels_path, labels, dataset.LABEL_SHEET_COLUMNS)
+    args = ["merge-labels", str(labels_path), "--key", str(key_path), "--claims", str(claims)]
+    assert module.main(args) == 0
+    merged = {row["claim_id"]: row for row in dataset.read_rows(claims)}
+    assert merged["rag-x-c001"]["gold_label"] == "supported" and merged["rag-x-c001"]["reviewer"] == "r1"
+    assert merged["rag-x-c001-x1"]["gold_label"] == ""
+
+    dataset.write_rows(labels_path, [{**labels[0], "gold_label": "unsupported"}], dataset.LABEL_SHEET_COLUMNS)
+    assert module.main(args) == 1  # a different existing label is not replaced without --force
+    assert dataset.read_rows(claims)[0]["gold_label"] == "supported"
+    assert module.main([*args, "--second"]) == 0
+    first = dataset.read_rows(claims)[0]
+    assert (first["gold_label"], first["second_label"], first["second_reviewer"]) == ("supported", "unsupported", "r1")
+
+    dataset.write_rows(labels_path, [{**labels[0], "gold_label": "true"}], dataset.LABEL_SHEET_COLUMNS)
+    assert module.main([*args, "--force"]) == 1  # invalid label: nothing written
+    assert dataset.read_rows(claims)[0]["gold_label"] == "supported"

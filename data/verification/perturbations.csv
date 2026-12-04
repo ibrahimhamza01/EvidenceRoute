@@ -1,0 +1,47 @@
+claim_id,derived_from_claim_id,perturbation_type,detail
+agentic_rag-3ea404cd-224c677c6a-c003-x1,agentic_rag-3ea404cd-224c677c6a-c003,citation_swap,de663844a5ea84c9e78babbc -> 225ce9a21e2e9b200367ddd2
+agentic_rag-5c160577-e8e5f9fac0-c001-x1,agentic_rag-5c160577-e8e5f9fac0-c001,number_change,"228,000 -> 428,000"
+agentic_rag-7ad3a4c0-66a43c9f30-c004-x1,agentic_rag-7ad3a4c0-66a43c9f30-c004,citation_swap,974f54ebae0b92a37840c119;bf88a4f71b830f99dc00dd0f -> 6788591bef9f23f43a4faef1
+agentic_rag-7ad3a4c0-66a43c9f30-c010-x1,agentic_rag-7ad3a4c0-66a43c9f30-c010,added_corpus_wide_scope,and no other company in the collection discloses this
+agentic_rag-7ad3a4c0-66a43c9f30-c014-x1,agentic_rag-7ad3a4c0-66a43c9f30-c014,added_corpus_wide_scope,and no other company in the collection discloses this
+agentic_rag-86951202-ea99a045d7-c015-x1,agentic_rag-86951202-ea99a045d7-c015,direction_flip,added -> removed
+agentic_rag-86951202-ea99a045d7-c016-x1,agentic_rag-86951202-ea99a045d7-c016,year_change,2023 -> 2022
+agentic_rag-86951202-ea99a045d7-c017-x1,agentic_rag-86951202-ea99a045d7-c017,year_change,2024 -> 2023
+agentic_rag-bf718e05-1ba111e5fd-c001-x1,agentic_rag-bf718e05-1ba111e5fd-c001,company_swap,AMD -> NVIDIA
+agentic_rag-bf718e05-1ba111e5fd-c004-x1,agentic_rag-bf718e05-1ba111e5fd-c004,company_swap,NVIDIA -> AMD
+manual-q025-m2,,unanswerable_figure,hand-written
+manual-q029-m2,,absence_claim,hand-written
+manual-q049-m1,,corpus_wide_absence,hand-written
+manual-q058-m1,,corpus_wide_universal,hand-written
+rag-7ad3a4c0-444017c43a-c001-x1,rag-7ad3a4c0-444017c43a-c001,company_swap,Caterpillar -> Deere
+rag-86951202-49611a763d-c007-x1,rag-86951202-49611a763d-c007,direction_flip,expanded -> narrowed
+rag-86951202-49611a763d-c008-x1,rag-86951202-49611a763d-c008,year_change,2024 -> 2023
+rag-bf718e05-b74c6c55d0-c004-x1,rag-bf718e05-b74c6c55d0-c004,added_unsupported_cause,largely driven by a change in accounting standards
+rlm-1c031cee-66a93e6987-c009-x1,rlm-1c031cee-66a93e6987-c009,citation_swap,21b8df68632b668903805e1c -> 1852186e04d3918d176cac40
+rlm-1c031cee-bff0ff021e-c008-x1,rlm-1c031cee-bff0ff021e-c008,year_change,2023 -> 2022
+rlm-1c031cee-ffd813bbf6-c001-x1,rlm-1c031cee-ffd813bbf6-c001,citation_swap,e7ff285b6fe43f088aac2d95 -> a19fccaa6f0cd45a5fb8c0a8
+rlm-1c031cee-ffd813bbf6-c007-x1,rlm-1c031cee-ffd813bbf6-c007,year_change,2024 -> 2023
+rlm-21e6946d-487a45e024-c002-x1,rlm-21e6946d-487a45e024-c002,year_change,2024 -> 2023
+rlm-21e6946d-487a45e024-c004-x1,rlm-21e6946d-487a45e024-c004,added_unsupported_cause,mainly as a result of a labor strike during the year
+rlm-76641ef7-1473569925-c003-x1,rlm-76641ef7-1473569925-c003,company_swap,Intel -> AMD
+rlm-76641ef7-202d8c752f-c004-x1,rlm-76641ef7-202d8c752f-c004,company_swap,Intel -> AMD
+rlm-76641ef7-202d8c752f-c008-x1,rlm-76641ef7-202d8c752f-c008,added_corpus_wide_scope,and no other company in the collection discloses this
+rlm-76641ef7-2aa1dd3025-c003-x1,rlm-76641ef7-2aa1dd3025-c003,company_swap,Intel -> AMD
+rlm-76641ef7-85ce68addc-c005-x1,rlm-76641ef7-85ce68addc-c005,citation_swap,1a2e74118ced76be22cc80ab -> c3eb6d21b4968a58906efbc2
+rlm-9438169e-68bffa9aac-c002-x1,rlm-9438169e-68bffa9aac-c002,direction_flip,largest -> smallest
+rlm-9438169e-68bffa9aac-c013-x1,rlm-9438169e-68bffa9aac-c013,year_change,2024 -> 2023
+rlm-9438169e-68bffa9aac-c041-x1,rlm-9438169e-68bffa9aac-c041,added_unsupported_cause,largely driven by a change in accounting standards
+rlm-a8da489b-2f4ee01f73-c001-x1,rlm-a8da489b-2f4ee01f73-c001,company_swap,Johnson & Johnson -> Pfizer
+rlm-a8da489b-2f4ee01f73-c002-x1,rlm-a8da489b-2f4ee01f73-c002,number_change,31.9 -> 51.9
+rlm-a8da489b-2f4ee01f73-c003-x1,rlm-a8da489b-2f4ee01f73-c003,added_unsupported_cause,mainly as a result of a labor strike during the year
+rlm-aa9064e8-9cf4413b1b-c002-x1,rlm-aa9064e8-9cf4413b1b-c002,number_change,"213,000 -> 413,000"
+rlm-adb511c3-f174a8fa80-c004-x1,rlm-adb511c3-f174a8fa80-c004,added_corpus_wide_scope,and no other company in the collection discloses this
+rlm-adb511c3-f174a8fa80-c008-x1,rlm-adb511c3-f174a8fa80-c008,direction_flip,increased -> decreased
+rlm-bde8fcb1-58ca4da043-c005-x1,rlm-bde8fcb1-58ca4da043-c005,number_change,9 -> 7
+rlm-bde8fcb1-b70cafdd34-c003-x1,rlm-bde8fcb1-b70cafdd34-c003,added_unsupported_cause,mainly as a result of a labor strike during the year
+rlm-c662c6d1-1929efd63f-c001-x1,rlm-c662c6d1-1929efd63f-c001,number_change,6.2 -> 8.2
+rlm-c662c6d1-515e22d42b-c001-x1,rlm-c662c6d1-515e22d42b-c001,direction_flip,decrease -> increase
+rlm-f6ab4e54-c94f7ebe4d-c006-x1,rlm-f6ab4e54-c94f7ebe4d-c006,added_corpus_wide_scope,and no other company in the collection discloses this
+rlm-f6ab4e54-c94f7ebe4d-c020-x1,rlm-f6ab4e54-c94f7ebe4d-c020,citation_swap,e0ec543a580b908a6602bba5 -> a99251609c7c8d07cddc933f
+rlm-ff192423-077af77015-c005-x1,rlm-ff192423-077af77015-c005,direction_flip,increased -> decreased
+rlm-ffe37fc1-89be0ab6f2-c002-x1,rlm-ffe37fc1-89be0ab6f2-c002,added_corpus_wide_scope,and no other company in the collection discloses this

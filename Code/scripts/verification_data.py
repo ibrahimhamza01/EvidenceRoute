@@ -8,6 +8,8 @@
   validate             check a claim CSV: ids, splits, leakage, labels, per-label counts
   extraction-template  answer records -> rows to hand-annotate for the extraction check
   validate-extraction  check the extraction annotations; report precision and recall once annotated
+  labeling-sheet       shuffled sheet with full evidence (origin hidden) + labels.csv + labeling-key.csv
+  merge-labels         copy labels from labels.csv back into claims.csv through the key
 
 Run with PYTHONPATH=Code/src from the repository root.
 """
@@ -180,6 +182,84 @@ def validate_extraction(args) -> int:
     return 1 if errors else 0
 
 
+def labeling_sheet(args) -> int:
+    """Shuffled sheet with opaque IDs. It never shows claim IDs, origins or perturbation types."""
+
+    import random
+
+    out_dir = args.out_dir
+    targets = [out_dir / name for name in ("labeling-sheet.md", "labels.csv", "labeling-key.csv")]
+    if any(path.exists() for path in targets) and not args.force:
+        print(f"labeling files exist in {out_dir}; pass --force to overwrite", file=sys.stderr)
+        return 1
+    rows = dataset.read_rows(args.claims)
+    corpus = _corpus(args.chunks)
+    order = list(rows)
+    random.Random(args.seed).shuffle(order)
+    records: dict[str, dataset.AnswerRecord] = {}
+    lines = [
+        "# Claim labeling sheet",
+        "",
+        "Label each claim from the evidence shown, following Code/docs/verification.md (section 1). Enter labels in",
+        "labels.csv, not here. gold_label: " + ", ".join(dataset.SUPPORT_LABELS) + ". gold_reason (optional): "
+        + ", ".join(reason for reason in dataset.SUPPORT_REASONS
+                    if reason not in {"provider_error", "malformed_output", "budget_exhausted"}) + ".",
+        "",
+        "Cited claims are judged against the chunks they cite. Uncited claims are judged against the full",
+        "generation evidence; the sheet says when that evidence is not available.",
+    ]
+    labels, key = [], []
+    for number, row in enumerate(order, start=1):
+        sheet_id = f"L{number:03d}"
+        key.append({"sheet_id": sheet_id, "claim_id": row["claim_id"]})
+        labels.append({**dict.fromkeys(dataset.LABEL_SHEET_COLUMNS, ""), "sheet_id": sheet_id,
+                       "question": row["question"], "claim": row["claim_text"]})
+        ids = [ident for ident in row["cited_chunk_ids"].split(";") if ident]
+        if ids:
+            basis = f"Cited chunks ({len(ids)})"
+        else:
+            path = row["answer_record_path"]
+            if path not in records:
+                records[path] = dataset.AnswerRecord.model_validate_json(Path(path).read_text(encoding="utf-8"))
+            evidence = records[path].generation_evidence
+            ids = [] if evidence is None else [ref.chunk_id for ref in evidence]
+            basis = (f"Uncited claim. Full generation evidence ({len(ids)} chunks)" if evidence is not None
+                     else "Uncited claim. The generation evidence is not available")
+        lines += ["", "---", "", f"## {sheet_id}", "", f"**Question:** {row['question']}", ""]
+        if row["claim_kind"] == "table_row" and "\n" in row["answer_excerpt"]:
+            lines += [f"**Table columns:** {row['answer_excerpt'].splitlines()[0].strip()}", ""]
+        lines += [f"**Claim:** {row['claim_text']}", "", f"**Evidence:** {basis}", ""]
+        for ident in ids:
+            chunk = corpus.get(ident)
+            if chunk is None:
+                lines += [f"### [chunk:{ident}] NOT IN THE CORPUS", ""]
+                continue
+            lines += [f"### [chunk:{ident}] {chunk.company_name} ({chunk.ticker}) FY{chunk.fiscal_year} "
+                      f"{chunk.section_id}: {chunk.section_name}", "", chunk.source_url, "", "~~~~text", chunk.text,
+                      "~~~~", ""]
+    out_dir.mkdir(parents=True, exist_ok=True)
+    targets[0].write_text("\n".join(lines) + "\n", encoding="utf-8")
+    dataset.write_rows(targets[1], labels, dataset.LABEL_SHEET_COLUMNS)
+    dataset.write_rows(targets[2], key, ("sheet_id", "claim_id"))
+    print(f"{len(order)} claims -> {targets[0]}, {targets[1]}; key (keep closed while labeling): {targets[2]}")
+    return 0
+
+
+def merge_labels(args) -> int:
+    claims = dataset.read_rows(args.claims)
+    key = {row["sheet_id"]: row["claim_id"] for row in dataset.read_rows(args.key)}
+    rows, errors, merged = dataset.merge_labels(claims, dataset.read_rows(args.labels), key, second=args.second,
+                                                force=args.force)
+    for error in errors:
+        print("error:", error)
+    if errors:
+        print("Nothing was written.")
+        return 1
+    dataset.write_rows(args.claims, rows, dataset.CLAIM_COLUMNS)
+    print(f"merged {merged} labeled rows into {args.claims}" + (" (second reviewer)" if args.second else ""))
+    return 0
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -232,6 +312,22 @@ def main(argv=None) -> int:
     sub.add_argument("annotations", type=Path)
     sub.add_argument("--answers", nargs="+", type=Path, required=True)
     sub.set_defaults(func=validate_extraction)
+
+    sub = commands.add_parser("labeling-sheet")
+    sub.add_argument("--claims", type=Path, default=Path("data/verification/claims.csv"))
+    sub.add_argument("--chunks", type=Path, default=DEFAULT_CORPUS)
+    sub.add_argument("--out-dir", type=Path, required=True)
+    sub.add_argument("--seed", type=int, default=30)
+    sub.add_argument("--force", action="store_true")
+    sub.set_defaults(func=labeling_sheet)
+
+    sub = commands.add_parser("merge-labels")
+    sub.add_argument("labels", type=Path)
+    sub.add_argument("--key", type=Path, required=True)
+    sub.add_argument("--claims", type=Path, default=Path("data/verification/claims.csv"))
+    sub.add_argument("--second", action="store_true", help="labels of the second reviewer")
+    sub.add_argument("--force", action="store_true", help="replace labels already in claims.csv")
+    sub.set_defaults(func=merge_labels)
 
     args = parser.parse_args(argv)
     return args.func(args)

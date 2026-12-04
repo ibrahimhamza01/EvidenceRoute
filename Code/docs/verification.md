@@ -194,6 +194,10 @@ CLAUDE_PROVIDER=bedrock python Code/scripts/verification_data.py capture --strat
 # answer records -> unlabeled candidate claim rows; a person curates them into claims.csv and labels them
 python Code/scripts/verification_data.py candidates --answers data/verification/answers --out data/verification/candidates.csv
 python Code/scripts/verification_data.py validate data/verification/claims.csv --chunks data/processed/full-v1/chunks.parquet
+# curated 120-claim set, blind labeling sheet, and labels back into claims.csv
+python Code/scripts/build_verification_claims.py --answers ~/er-verification-runs/answers
+python Code/scripts/verification_data.py labeling-sheet --out-dir ~/er-verification-runs/labeling
+python Code/scripts/verification_data.py merge-labels ~/er-verification-runs/labeling/labels.csv --key ~/er-verification-runs/labeling/labeling-key.csv
 # extraction check: 20 hand-annotated answers
 python Code/scripts/verification_data.py extraction-template --answers <20 answer records> --out data/verification/extraction_check.csv
 python Code/scripts/verification_data.py validate-extraction data/verification/extraction_check.csv --answers data/verification/answers
@@ -231,6 +235,41 @@ python Code/scripts/verification_data.py validate-extraction data/verification/e
 - **Validator checks.** Unique IDs, required fields, the allowed values, no question group in both splits,
   benchmark splits, perturbation parents, and cited IDs against the corpus. It reports counts by split, label
   and origin, and warns while held-out has fewer than 8 claims of any label.
+- **Building `claims.csv`.** `Code/scripts/build_verification_claims.py --answers ~/er-verification-runs/answers`
+  builds the 120-claim set deterministically (seed 30) and refuses to overwrite `claims.csv` without `--force`,
+  because that would drop any labels in it. Selection filters:
+  - Dropped: process notes about the run or the evidence packet, lead-ins ending in ":", fragments under 4
+    words, prose sentences without end punctuation, claims that open with a back-reference ("This…",
+    "It…"), and near-duplicates within a question group.
+  - Dev: RLM claims, cited ones preferred, at most 2 uncited, and only from records with generation
+    evidence. Held-out: the held-out captures.
+  - Picks are taken round-robin across question groups.
+  - Constructed claims are rule-based edits of selected claims: number, year, company, direction, an added
+    cause, an added corpus-wide scope, or a swapped citation. A few hand-written claims are added too. Each
+    stays in its parent's split.
+  - The intended edit is written to `perturbations.csv` (`claim_id`, `derived_from_claim_id`,
+    `perturbation_type`, `detail`). That intent is never a label: labelers do not see it, and the gold label
+    is whatever the evidence shows.
+  - The script copies the answer records that the selected claims use into `answers/`.
+- **Labeling round trip.**
+  1. `verification_data.py labeling-sheet --out-dir ~/er-verification-runs/labeling` writes three files:
+     - `labeling-sheet.md`: claims in shuffled order under opaque IDs (`L001`…), each with its full evidence
+       text. Cited claims show their cited chunks; uncited claims show the full generation evidence, or say
+       that it is not available.
+     - `labels.csv`: the file to fill in.
+     - `labeling-key.csv`: maps sheet IDs to claim IDs. Keep it closed while labeling.
+
+     Claim IDs, origins and perturbation types are never shown.
+  2. Fill in `gold_label`, plus `gold_reason`, `label_explanation`, `reviewer` and `reviewer_notes`, in
+     `labels.csv`. Rows left without a label are skipped.
+  3. `verification_data.py merge-labels ~/er-verification-runs/labeling/labels.csv --key
+     ~/er-verification-runs/labeling/labeling-key.csv` copies the labels into `claims.csv`:
+     - It checks every value.
+     - It refuses to replace a different existing label unless `--force`.
+     - It writes nothing if any row has an error.
+     - A second reviewer labels a fresh copy of `labels.csv` and merges with `--second`, which fills
+       `second_label` and `second_reviewer`.
+  4. Run `validate`.
 - **Extraction check.** Precision and recall of `extract_claims` against `is_factual_claim = yes` rows
   (matched by normalized span text), plus citation-association accuracy (`expected_chunk_ids`, with `none`
   for uncited). These are computed only for answers whose rows are all annotated.
@@ -243,5 +282,10 @@ python Code/scripts/verification_data.py validate-extraction data/verification/e
   measure how much this lowers precision.
 - **Generation context.** Only RLM reports in the current format (`inspected_evidence_ids`) carry their
   generation context. Older RLM answers have context `not_checked`.
+- **Dev context.** Most dev claims come from older-format RLM answers, so their uncited claims cannot be judged
+  against generation evidence. Dev is therefore almost all cited claims. Held-out has 17 uncited claims.
+- **Labeling bias from pairs.** A perturbed claim and its parent both appear in the sheet, shuffled apart.
+  Seeing a near-identical claim may hint that one of the two was edited. Label each claim from its own
+  evidence only.
 - **RLM generation evidence.** For RLM, it is the set of chunks inspected during investigation. Synthesis
   works from findings that cite those chunks.

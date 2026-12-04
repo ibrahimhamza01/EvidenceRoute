@@ -214,6 +214,20 @@ def _provenance(claim, checks) -> str:
     return next(status for status in _PROVENANCE_ORDER if status in statuses)
 
 
+EXCERPT_CHARS = 800
+
+
+def excerpt_around(line: str, start: int, end: int, limit: int = EXCERPT_CHARS) -> str:
+    """The answer line, or a window of about ``limit`` characters that contains the claim span, with "…" marks."""
+
+    if len(line) <= limit:
+        return line
+    margin = max(0, (limit - (end - start)) // 2)
+    left = max(0, min(start - margin, len(line) - limit))
+    right = max(end, left + limit)
+    return ("…" if left else "") + line[left:right] + ("…" if right < len(line) else "")
+
+
 def candidate_rows(record: AnswerRecord, *, record_path: str, corpus: ChunkCorpus | None,
                    benchmark: Mapping[str, tuple[str, str]], groups: Mapping[str, tuple[str, str]]) -> list[dict]:
     """Unlabeled claim rows for one answer. Test-data records are refused."""
@@ -234,13 +248,14 @@ def candidate_rows(record: AnswerRecord, *, record_path: str, corpus: ChunkCorpu
         lines = text.splitlines()
         prefix = "" if source == "final_answer" else "r"
         for claim in claims:
-            excerpt = lines[claim.line] if claim.kind != "table_row" or not claim.context else \
-                f"{claim.context}\n{lines[claim.line]}"
+            excerpt = excerpt_around(lines[claim.line], claim.start, claim.end)
+            if claim.kind == "table_row" and claim.context:
+                excerpt = f"{claim.context}\n{excerpt}"
             row = dict.fromkeys(CLAIM_COLUMNS, "")
             row.update(
                 claim_id=f"{record.answer_id}-{prefix}{claim.claim_id}", source_answer_id=record.answer_id,
                 question_id=question_id or "", question_group=group, question=record.question,
-                answer_excerpt=excerpt[:800], claim_text=claim.text, claim_kind=claim.kind,
+                answer_excerpt=excerpt, claim_text=claim.text, claim_kind=claim.kind,
                 cited_chunk_ids=";".join(claim.chunk_ids), citation_status=claim.citation_status,
                 provenance_status=_provenance(claim, checks), context_status=claim.context_status,
                 claim_origin="generated", source_strategy=record.strategy, model_name=record.model_name or "",
@@ -373,3 +388,49 @@ def validate_extraction(rows: Sequence[Mapping[str, str]],
         "recall": tp / (tp + fn) if tp + fn else None,
         "citation_association_accuracy": cited_ok / cited_total if cited_total else None,
     }
+
+
+# --- Labeling round trip -----------------------------------------------------------------------------------
+
+LABEL_SHEET_COLUMNS = ("sheet_id", "question", "claim", "gold_label", "gold_reason", "label_explanation", "reviewer",
+                       "reviewer_notes")
+_FIRST = {"gold_label": "gold_label", "gold_reason": "gold_reason", "label_explanation": "label_explanation",
+          "reviewer": "reviewer", "reviewer_notes": "reviewer_notes"}
+_SECOND = {"gold_label": "second_label", "reviewer": "second_reviewer"}
+
+
+def merge_labels(claim_rows: Sequence[dict], label_rows: Sequence[Mapping[str, str]], key: Mapping[str, str], *,
+                 second: bool = False, force: bool = False) -> tuple[list[dict], list[str], int]:
+    """(updated claim rows, errors, rows merged). Labels come from a labeling sheet; ``key`` maps sheet_id -> claim_id.
+
+    With ``second`` the label and reviewer go to second_label and second_reviewer. A different non-empty value
+    already in claims.csv is an error unless ``force``. Nothing is changed when there is any error.
+    """
+
+    columns = _SECOND if second else _FIRST
+    by_id = {row["claim_id"]: dict(row) for row in claim_rows}
+    errors: list[str] = []
+    merged = 0
+    for number, item in enumerate(label_rows, start=2):
+        values = {name: (item.get(name) or "").strip() for name in columns}
+        if not any(values.values()):
+            continue
+        claim_id = key.get(item.get("sheet_id") or "")
+        where = f"row {number} ({item.get('sheet_id')})"
+        if claim_id not in by_id:
+            errors.append(f"{where}: sheet_id not in the key or claim not in claims.csv")
+            continue
+        if values["gold_label"] not in SUPPORT_LABELS:
+            errors.append(f"{where}: gold_label must be one of {SUPPORT_LABELS}")
+        if values.get("gold_reason") and values["gold_reason"] not in SUPPORT_REASONS:
+            errors.append(f"{where}: gold_reason must be blank or one of the documented reasons")
+        row = by_id[claim_id]
+        for source, target in columns.items():
+            if row.get(target) and values[source] and row[target] != values[source] and not force:
+                errors.append(f"{where}: {target} of {claim_id} is already {row[target]!r}; pass --force to replace")
+            elif values[source]:
+                row[target] = values[source]
+        merged += 1
+    if errors:
+        return [dict(row) for row in claim_rows], errors, 0
+    return [by_id[row["claim_id"]] for row in claim_rows], errors, merged

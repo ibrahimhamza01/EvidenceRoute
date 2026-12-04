@@ -1,0 +1,137 @@
+{
+  "answer_id": "rag-7ad3a4c0-444017c43a",
+  "question_id": "q041",
+  "question": "How do Caterpillar and Deere describe the main segments they operate through?",
+  "strategy": "rag",
+  "model_name": "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+  "retrieval_settings": {
+    "method": "hybrid-rerank",
+    "embedder": "sentence-transformers:BAAI/bge-small-en-v1.5#prefix=fb3d45af17fb",
+    "index_path": "data/indexes/full-v1",
+    "hybrid": {
+      "rrf_k": 60,
+      "candidate_k": 50
+    },
+    "rerank": {
+      "enabled": true,
+      "candidate_k": 20,
+      "model_name": "BAAI/bge-reranker-base"
+    },
+    "top_k": 5,
+    "filters": null
+  },
+  "answer": "Based on the supplied SEC evidence:\n\n**Caterpillar** describes that it principally operates through its three primary segments: Construction Industries, Resource Industries, and Energy & Transportation. The company also provides financing and related services through its Financial Products segment [chunk:7b97122684598037ab1a1a82][chunk:0b63a43df1ac570f3a28f90b][chunk:da73f8d67d1ff68cd9bfba8a].\n\n**Deere** (Deere & Company/John Deere) describes that it manages its business through the following operating segments: production and precision agriculture (PPA), small agriculture and turf (SAT), construction and forestry (CF), and financial services (FS) [chunk:3c91d18dc68db31077b4b97a][chunk:1056529699da563d35d942ab].",
+  "raw_llm_output": "Based on the supplied SEC evidence:\n\n**Caterpillar** describes that it principally operates through its three primary segments: Construction Industries, Resource Industries, and Energy & Transportation. The company also provides financing and related services through its Financial Products segment [chunk:7b97122684598037ab1a1a82][chunk:0b63a43df1ac570f3a28f90b][chunk:da73f8d67d1ff68cd9bfba8a].\n\n**Deere** (Deere & Company/John Deere) describes that it manages its business through the following operating segments: production and precision agriculture (PPA), small agriculture and turf (SAT), construction and forestry (CF), and financial services (FS) [chunk:3c91d18dc68db31077b4b97a][chunk:1056529699da563d35d942ab].",
+  "answer_replaced": false,
+  "cited_chunks": [
+    {
+      "chunk_id": "7b97122684598037ab1a1a82",
+      "document_id": "0000018230_0000018230-24-000009",
+      "company_name": "CATERPILLAR INC",
+      "ticker": "CAT",
+      "fiscal_year": 2023,
+      "section_id": "item_1",
+      "section_name": "Business",
+      "chunk_index": 0,
+      "char_start": 0,
+      "char_end": 1064,
+      "source_url": "https://www.sec.gov/Archives/edgar/data/18230/000001823024000009/cat-20231231.htm",
+      "text_sha256": "aaf3f16d2471649f8ac138b48431030bd3ea30fdfb67ca89b7fccc9114d203ee"
+    },
+    {
+      "chunk_id": "0b63a43df1ac570f3a28f90b",
+      "document_id": "0000018230_0000018230-25-000008",
+      "company_name": "CATERPILLAR INC",
+      "ticker": "CAT",
+      "fiscal_year": 2024,
+      "section_id": "item_1",
+      "section_name": "Business",
+      "chunk_index": 0,
+      "char_start": 0,
+      "char_end": 1064,
+      "source_url": "https://www.sec.gov/Archives/edgar/data/18230/000001823025000008/cat-20241231.htm",
+      "text_sha256": "bf4e4e30478d33cf1d2addf439ca345d810f3403ddd584b365ca3379c50ec57e"
+    },
+    {
+      "chunk_id": "da73f8d67d1ff68cd9bfba8a",
+      "document_id": "0000018230_0000018230-23-000011",
+      "company_name": "CATERPILLAR INC",
+      "ticker": "CAT",
+      "fiscal_year": 2022,
+      "section_id": "item_1",
+      "section_name": "Business",
+      "chunk_index": 0,
+      "char_start": 0,
+      "char_end": 1064,
+      "source_url": "https://www.sec.gov/Archives/edgar/data/18230/000001823023000011/cat-20221231.htm",
+      "text_sha256": "223124a2bd1ead7f82a2443ba0d71a8b92e33a49d7a82047e84675d607e38239"
+    },
+    {
+      "chunk_id": "3c91d18dc68db31077b4b97a",
+      "document_id": "0000315189_0001558370-22-018703",
+      "company_name": "DEERE & CO",
+      "ticker": "DE",
+      "fiscal_year": 2022,
+      "section_id": "item_8",
+      "section_name": "Financial Statements and Supplementary Data",
+      "chunk_index": 10,
+      "char_start": 15404,
+      "char_end": 16375,
+      "source_url": "https://www.sec.gov/Archives/edgar/data/315189/000155837022018703/de-20221030x10k.htm",
+      "text_sha256": "ffec99f7594615c768d10c145f0fc9a1c9a692dd4384006cc0f4c231e8ee75af"
+    },
+    {
+      "chunk_id": "1056529699da563d35d942ab",
+      "document_id": "0000315189_0001558370-23-019812",
+      "company_name": "DEERE & CO",
+      "ticker": "DE",
+      "fiscal_year": 2023,
+      "section_id": "item_8",
+      "section_name": "Financial Statements and Supplementary Data",
+      "chunk_index": 10,
+      "char_start": 15753,
+      "char_end": 17459,
+      "source_url": "https://www.sec.gov/Archives/edgar/data/315189/000155837023019812/de-20231029x10k.htm",
+      "text_sha256": "efc93eafb8812d18dcaccff4f400304ff078c3a7280c0d8ef3ea63c136a19fda"
+    }
+  ],
+  "generation_evidence": [
+    {
+      "chunk_id": "7b97122684598037ab1a1a82",
+      "text_sha256": "aaf3f16d2471649f8ac138b48431030bd3ea30fdfb67ca89b7fccc9114d203ee"
+    },
+    {
+      "chunk_id": "0b63a43df1ac570f3a28f90b",
+      "text_sha256": "bf4e4e30478d33cf1d2addf439ca345d810f3403ddd584b365ca3379c50ec57e"
+    },
+    {
+      "chunk_id": "da73f8d67d1ff68cd9bfba8a",
+      "text_sha256": "223124a2bd1ead7f82a2443ba0d71a8b92e33a49d7a82047e84675d607e38239"
+    },
+    {
+      "chunk_id": "3c91d18dc68db31077b4b97a",
+      "text_sha256": "ffec99f7594615c768d10c145f0fc9a1c9a692dd4384006cc0f4c231e8ee75af"
+    },
+    {
+      "chunk_id": "1056529699da563d35d942ab",
+      "text_sha256": "efc93eafb8812d18dcaccff4f400304ff078c3a7280c0d8ef3ea63c136a19fda"
+    }
+  ],
+  "corpus_fingerprint": "86667380f1e341e89781cd7f92251cd3afc95b4c6d71356543e2d6a5d31caeb6",
+  "usage": {
+    "llm_calls": 1,
+    "llm_errors": [],
+    "estimated_cost_usd": 0.0106293,
+    "price_usd_per_million": {
+      "input": 3.3,
+      "output": 16.5
+    },
+    "input_tokens": 2201,
+    "output_tokens": 204,
+    "usage_complete": true,
+    "llm_latency_seconds": 2.457,
+    "verification_status": "not_checked"
+  },
+  "test_data": false,
+  "source": "capture:rag"
+}

@@ -1,0 +1,48 @@
+{
+  "answer_id": "rlm-76641ef7-2aa1dd3025",
+  "question_id": null,
+  "question": "In their fiscal 2024 filings, how do NVIDIA and Intel describe their use of outside foundries?",
+  "strategy": "rlm",
+  "model_name": null,
+  "retrieval_settings": {
+    "source_format": "rlm_report"
+  },
+  "answer": "Intel describes its use of outside foundries as a strategic complement to its own manufacturing capabilities. Intel states it intends to continue using external foundries where their capabilities or capacities support Intel Products businesses offerings. Intel also references its SCIP (Semiconductor Co-Investment Program) program, which has supported accelerated manufacturing investment since early 2021, with the latest SCIP agreement signed in the second quarter of 2024, though no further transactions are contemplated in the near term. [chunk:0eef30bc9bb14c06d6831160]\n\nNVIDIA describes its use of outside foundries as a core business model based on a fabless and contracting manufacturing strategy. NVIDIA employs and partners with key suppliers for all phases of the manufacturing process, including wafer fabrication, assembly, testing, and packaging. The company relies on the expertise of industry-leading suppliers that are certified by the International Organization for Standardization in areas such as fabrication, assembly, quality control and assurance, reliability, and testing. [chunk:85ab0c04a637396d59a434f7]",
+  "raw_llm_output": null,
+  "answer_replaced": false,
+  "cited_chunks": [
+    {
+      "chunk_id": "0eef30bc9bb14c06d6831160",
+      "document_id": "0000050863_0000050863-25-000009",
+      "company_name": "INTEL CORP",
+      "ticker": "INTC",
+      "fiscal_year": 2024,
+      "section_id": "item_1",
+      "section_name": "Business",
+      "chunk_index": 8,
+      "char_start": 10241,
+      "char_end": 12011,
+      "source_url": "https://www.sec.gov/Archives/edgar/data/50863/000005086325000009/intc-20241228.htm",
+      "text_sha256": "aa8ecd99d126fef7e1f0cc49e8805262a0c2e8ff1ec5495d8fcccb014c76be53"
+    },
+    {
+      "chunk_id": "85ab0c04a637396d59a434f7",
+      "document_id": "0001045810_0001045810-24-000029",
+      "company_name": "NVIDIA CORPORATION",
+      "ticker": "NVDA",
+      "fiscal_year": 2024,
+      "section_id": "item_1",
+      "section_name": "Business",
+      "chunk_index": 20,
+      "char_start": 25916,
+      "char_end": 27299,
+      "source_url": "https://www.sec.gov/Archives/edgar/data/1045810/000104581024000029/nvda-20240128.htm",
+      "text_sha256": "cb30dd1fd1c512df01963880fbeab0fdec98b924407c2cf9854ea8a89647eb3e"
+    }
+  ],
+  "generation_evidence": null,
+  "corpus_fingerprint": null,
+  "usage": {},
+  "test_data": false,
+  "source": ".rlm-runs/hybrid-comparison-3affbbf-20261129-104213/hybrid/q042/report.json"
+}

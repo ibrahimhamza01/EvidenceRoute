@@ -1,0 +1,186 @@
+{
+  "answer_id": "agentic_rag-7ad3a4c0-66a43c9f30",
+  "question_id": "q041",
+  "question": "How do Caterpillar and Deere describe the main segments they operate through?",
+  "strategy": "agentic_rag",
+  "model_name": "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+  "retrieval_settings": {
+    "method": "hybrid-rerank",
+    "embedder": "sentence-transformers:BAAI/bge-small-en-v1.5#prefix=fb3d45af17fb",
+    "index_path": "data/indexes/full-v1",
+    "hybrid": {
+      "rrf_k": 60,
+      "candidate_k": 50
+    },
+    "rerank": {
+      "enabled": true,
+      "candidate_k": 20,
+      "model_name": "BAAI/bge-reranker-base"
+    },
+    "top_k": 5,
+    "filters": null
+  },
+  "answer": "# Comparison of Main Operating Segments: Caterpillar vs. Deere\n\n## Caterpillar Inc.\n\nCaterpillar operates through **five operating segments, of which four are reportable segments** [chunk:974f54ebae0b92a37840c119][chunk:bf88a4f71b830f99dc00dd0f][chunk:010ef0cdc576f1625209c9d2]. The company describes its reportable segments as follows:\n\n1. **Construction Industries**: A segment primarily responsible for supporting customers using machinery in infrastructure and building construction applications. Responsibilities include business strategy, product design, product management and development, manufacturing, marketing and sales and product support. The product portfolio includes asphalt pavers; backhoe loaders; cold planers; compactors; compact track loaders; forestry machines; material handlers; motor graders; pipelayers; road reclaimers; skid steer loaders; telehandlers; track-type loaders; track-type tractors (small, medium); track excavators (mini, small, medium, large); wheel excavators; wheel loaders (compact, small, medium); and related parts and work tools [chunk:974f54ebae0b92a37840c119][chunk:bf88a4f71b830f99dc00dd0f].\n\nThe evidence shows Caterpillar also has **Resource Industries** and **Energy & Transportation** as reportable segments, though detailed descriptions of these segments are not provided in the supplied passages [chunk:974f54ebae0b92a37840c119][chunk:010ef0cdc576f1625209c9d2].\n\nAdditionally, Caterpillar has two main categories of business organization: **Machinery, Energy & Transportation** (Caterpillar Inc. and its subsidiaries, excluding Financial Products, relating to the design, manufacturing and marketing of products) and a **Financial Products** segment [chunk:6788591bef9f23f43a4faef1].\n\n## Deere & Company\n\nDeere's operations are organized and reported in **four business segments** [chunk:209733e4972fc0ead1b63c9b][chunk:004e2ab3f86b5134d1f14bd7]. The company describes its segments as follows:\n\n1. **Production and Precision Agriculture (PPA)**: Defines, develops, and delivers global equipment and technology solutions to unlock customer value for production-scale growers of large grains, small grains, cotton, and sugarcane. The segment's primary products include large and certain mid-size tractors, combines, cotton pickers, sugarcane harvesters and loaders, and soil preparation, seeding, application, crop care equipment, and related attachments and service parts [chunk:209733e4972fc0ead1b63c9b][chunk:004e2ab3f86b5134d1f14bd7].\n\n2. **Small Agriculture and Turf (SAT)**: Defines, develops, and delivers global equipment and technology solutions to unlock customer value for dairy and livestock producers, high-value and small acreage crop producers, and turf and utility customers. The segment's primary products include certain mid-size tractors, utility and compact utility tractors, as well as hay and forage equipment, riding and commercial lawn equipment, golf course equipment, utility vehicles, and related attachments and service parts [chunk:209733e4972fc0ead1b63c9b][chunk:004e2ab3f86b5134d1f14bd7].\n\n3. **Construction and Forestry (CF)**: Defines, develops, and delivers a broad range of machines and technology solutions organized along the earthmoving, forestry, and roadbuilding production systems. The segment's primary products include backhoe loaders, crawler dozers and loaders, four-wheel-drive loaders, excavators, skid-steer loaders, milling machines, log harvesters, and related attachments and service parts [chunk:209733e4972fc0ead1b63c9b].\n\n4. **Financial Services**: The evidence shows this as a fourth segment [chunk:8273205588b379ee07932db9], though a detailed description is not provided in the supplied passages.\n\n## Key Differences\n\n- Caterpillar operates through **five operating segments** (four reportable), while Deere operates through **four business segments** [chunk:974f54ebae0b92a37840c119][chunk:209733e4972fc0ead1b63c9b].\n- Both companies have construction equipment segments and financial services segments.\n- Deere has two distinct agriculture-focused segments (Production & Precision Agriculture and Small Agriculture & Turf), while the supplied evidence does not show Caterpillar having agriculture-specific segments.\n- Both companies include forestry equipment, but in different segments: Caterpillar includes forestry machines in Construction Industries, while Deere includes forestry in its Construction & Forestry segment [chunk:bf88a4f71b830f99dc00dd0f][chunk:209733e4972fc0ead1b63c9b].",
+  "raw_llm_output": "# Comparison of Main Operating Segments: Caterpillar vs. Deere\n\n## Caterpillar Inc.\n\nCaterpillar operates through **five operating segments, of which four are reportable segments** [chunk:974f54ebae0b92a37840c119][chunk:bf88a4f71b830f99dc00dd0f][chunk:010ef0cdc576f1625209c9d2]. The company describes its reportable segments as follows:\n\n1. **Construction Industries**: A segment primarily responsible for supporting customers using machinery in infrastructure and building construction applications. Responsibilities include business strategy, product design, product management and development, manufacturing, marketing and sales and product support. The product portfolio includes asphalt pavers; backhoe loaders; cold planers; compactors; compact track loaders; forestry machines; material handlers; motor graders; pipelayers; road reclaimers; skid steer loaders; telehandlers; track-type loaders; track-type tractors (small, medium); track excavators (mini, small, medium, large); wheel excavators; wheel loaders (compact, small, medium); and related parts and work tools [chunk:974f54ebae0b92a37840c119][chunk:bf88a4f71b830f99dc00dd0f].\n\nThe evidence shows Caterpillar also has **Resource Industries** and **Energy & Transportation** as reportable segments, though detailed descriptions of these segments are not provided in the supplied passages [chunk:974f54ebae0b92a37840c119][chunk:010ef0cdc576f1625209c9d2].\n\nAdditionally, Caterpillar has two main categories of business organization: **Machinery, Energy & Transportation** (Caterpillar Inc. and its subsidiaries, excluding Financial Products, relating to the design, manufacturing and marketing of products) and a **Financial Products** segment [chunk:6788591bef9f23f43a4faef1].\n\n## Deere & Company\n\nDeere's operations are organized and reported in **four business segments** [chunk:209733e4972fc0ead1b63c9b][chunk:004e2ab3f86b5134d1f14bd7]. The company describes its segments as follows:\n\n1. **Production and Precision Agriculture (PPA)**: Defines, develops, and delivers global equipment and technology solutions to unlock customer value for production-scale growers of large grains, small grains, cotton, and sugarcane. The segment's primary products include large and certain mid-size tractors, combines, cotton pickers, sugarcane harvesters and loaders, and soil preparation, seeding, application, crop care equipment, and related attachments and service parts [chunk:209733e4972fc0ead1b63c9b][chunk:004e2ab3f86b5134d1f14bd7].\n\n2. **Small Agriculture and Turf (SAT)**: Defines, develops, and delivers global equipment and technology solutions to unlock customer value for dairy and livestock producers, high-value and small acreage crop producers, and turf and utility customers. The segment's primary products include certain mid-size tractors, utility and compact utility tractors, as well as hay and forage equipment, riding and commercial lawn equipment, golf course equipment, utility vehicles, and related attachments and service parts [chunk:209733e4972fc0ead1b63c9b][chunk:004e2ab3f86b5134d1f14bd7].\n\n3. **Construction and Forestry (CF)**: Defines, develops, and delivers a broad range of machines and technology solutions organized along the earthmoving, forestry, and roadbuilding production systems. The segment's primary products include backhoe loaders, crawler dozers and loaders, four-wheel-drive loaders, excavators, skid-steer loaders, milling machines, log harvesters, and related attachments and service parts [chunk:209733e4972fc0ead1b63c9b].\n\n4. **Financial Services**: The evidence shows this as a fourth segment [chunk:8273205588b379ee07932db9], though a detailed description is not provided in the supplied passages.\n\n## Key Differences\n\n- Caterpillar operates through **five operating segments** (four reportable), while Deere operates through **four business segments** [chunk:974f54ebae0b92a37840c119][chunk:209733e4972fc0ead1b63c9b].\n- Both companies have construction equipment segments and financial services segments.\n- Deere has two distinct agriculture-focused segments (Production & Precision Agriculture and Small Agriculture & Turf), while the supplied evidence does not show Caterpillar having agriculture-specific segments.\n- Both companies include forestry equipment, but in different segments: Caterpillar includes forestry machines in Construction Industries, while Deere includes forestry in its Construction & Forestry segment [chunk:bf88a4f71b830f99dc00dd0f][chunk:209733e4972fc0ead1b63c9b].",
+  "answer_replaced": false,
+  "cited_chunks": [
+    {
+      "chunk_id": "974f54ebae0b92a37840c119",
+      "document_id": "0000018230_0000018230-24-000009",
+      "company_name": "CATERPILLAR INC",
+      "ticker": "CAT",
+      "fiscal_year": 2023,
+      "section_id": "item_8",
+      "section_name": "Financial Statements and Supplementary Data",
+      "chunk_index": 132,
+      "char_start": 188135,
+      "char_end": 189697,
+      "source_url": "https://www.sec.gov/Archives/edgar/data/18230/000001823024000009/cat-20231231.htm",
+      "text_sha256": "0306dbcebc53e10ea146cce172244684c8fe9cf52371faa474014265a5bd4dab"
+    },
+    {
+      "chunk_id": "bf88a4f71b830f99dc00dd0f",
+      "document_id": "0000018230_0000018230-25-000008",
+      "company_name": "CATERPILLAR INC",
+      "ticker": "CAT",
+      "fiscal_year": 2024,
+      "section_id": "item_8",
+      "section_name": "Financial Statements and Supplementary Data",
+      "chunk_index": 133,
+      "char_start": 186239,
+      "char_end": 187452,
+      "source_url": "https://www.sec.gov/Archives/edgar/data/18230/000001823025000008/cat-20241231.htm",
+      "text_sha256": "77b27d6c2a6fbca5638f88c48108419a3758fb81263c8c0dc93ada11dbfc5893"
+    },
+    {
+      "chunk_id": "010ef0cdc576f1625209c9d2",
+      "document_id": "0000018230_0000018230-23-000011",
+      "company_name": "CATERPILLAR INC",
+      "ticker": "CAT",
+      "fiscal_year": 2022,
+      "section_id": "item_8",
+      "section_name": "Financial Statements and Supplementary Data",
+      "chunk_index": 132,
+      "char_start": 188296,
+      "char_end": 189910,
+      "source_url": "https://www.sec.gov/Archives/edgar/data/18230/000001823023000011/cat-20221231.htm",
+      "text_sha256": "c6bded69be7b37c16ab57be439a9ebe6ec4354170765c4128042a17a2e7313ec"
+    },
+    {
+      "chunk_id": "6788591bef9f23f43a4faef1",
+      "document_id": "0000018230_0000018230-24-000009",
+      "company_name": "CATERPILLAR INC",
+      "ticker": "CAT",
+      "fiscal_year": 2023,
+      "section_id": "item_1",
+      "section_name": "Business",
+      "chunk_index": 1,
+      "char_start": 864,
+      "char_end": 2522,
+      "source_url": "https://www.sec.gov/Archives/edgar/data/18230/000001823024000009/cat-20231231.htm",
+      "text_sha256": "fdabe62d522b236584ae59576b030008557836d5ba89473275d02a89f37ab080"
+    },
+    {
+      "chunk_id": "209733e4972fc0ead1b63c9b",
+      "document_id": "0000315189_0001558370-24-016169",
+      "company_name": "DEERE & CO",
+      "ticker": "DE",
+      "fiscal_year": 2024,
+      "section_id": "item_8",
+      "section_name": "Financial Statements and Supplementary Data",
+      "chunk_index": 131,
+      "char_start": 191702,
+      "char_end": 193485,
+      "source_url": "https://www.sec.gov/Archives/edgar/data/315189/000155837024016169/de-20241027x10k.htm",
+      "text_sha256": "5fd3c057a67986ad119e49a3c92cee7677a27c601c9fde04d600188e0a82413d"
+    },
+    {
+      "chunk_id": "004e2ab3f86b5134d1f14bd7",
+      "document_id": "0000315189_0001558370-22-018703",
+      "company_name": "DEERE & CO",
+      "ticker": "DE",
+      "fiscal_year": 2022,
+      "section_id": "item_8",
+      "section_name": "Financial Statements and Supplementary Data",
+      "chunk_index": 143,
+      "char_start": 210403,
+      "char_end": 211890,
+      "source_url": "https://www.sec.gov/Archives/edgar/data/315189/000155837022018703/de-20221030x10k.htm",
+      "text_sha256": "22cd47fcecd69fc247f1e3a996fd6adf14bdc1d22d1fd53305a28eed55f87b89"
+    },
+    {
+      "chunk_id": "8273205588b379ee07932db9",
+      "document_id": "0000315189_0001558370-24-016169",
+      "company_name": "DEERE & CO",
+      "ticker": "DE",
+      "fiscal_year": 2024,
+      "section_id": "item_8",
+      "section_name": "Financial Statements and Supplementary Data",
+      "chunk_index": 134,
+      "char_start": 196399,
+      "char_end": 198181,
+      "source_url": "https://www.sec.gov/Archives/edgar/data/315189/000155837024016169/de-20241027x10k.htm",
+      "text_sha256": "f94fc1e49f9434d9802fd3b2f74fb73267443e8570401a6595b169e8e75d6532"
+    }
+  ],
+  "generation_evidence": [
+    {
+      "chunk_id": "974f54ebae0b92a37840c119",
+      "text_sha256": "0306dbcebc53e10ea146cce172244684c8fe9cf52371faa474014265a5bd4dab"
+    },
+    {
+      "chunk_id": "bf88a4f71b830f99dc00dd0f",
+      "text_sha256": "77b27d6c2a6fbca5638f88c48108419a3758fb81263c8c0dc93ada11dbfc5893"
+    },
+    {
+      "chunk_id": "010ef0cdc576f1625209c9d2",
+      "text_sha256": "c6bded69be7b37c16ab57be439a9ebe6ec4354170765c4128042a17a2e7313ec"
+    },
+    {
+      "chunk_id": "6788591bef9f23f43a4faef1",
+      "text_sha256": "fdabe62d522b236584ae59576b030008557836d5ba89473275d02a89f37ab080"
+    },
+    {
+      "chunk_id": "dd2010a17e10d9f5f09a2c11",
+      "text_sha256": "003b5004f0bf7ca56ad4e2ee70a6d38dd3ed4215a0063a5f3a80afe3b5b0a112"
+    },
+    {
+      "chunk_id": "209733e4972fc0ead1b63c9b",
+      "text_sha256": "5fd3c057a67986ad119e49a3c92cee7677a27c601c9fde04d600188e0a82413d"
+    },
+    {
+      "chunk_id": "004e2ab3f86b5134d1f14bd7",
+      "text_sha256": "22cd47fcecd69fc247f1e3a996fd6adf14bdc1d22d1fd53305a28eed55f87b89"
+    },
+    {
+      "chunk_id": "8273205588b379ee07932db9",
+      "text_sha256": "f94fc1e49f9434d9802fd3b2f74fb73267443e8570401a6595b169e8e75d6532"
+    },
+    {
+      "chunk_id": "41399338b3512a67f3a77f16",
+      "text_sha256": "85784b6cb0f453dac0174a8dbd16c278bae5388cb7ed10cd17a56f6a073c30fa"
+    },
+    {
+      "chunk_id": "0869e7f4256a86ef653fb493",
+      "text_sha256": "4725e35708cd50ac99825dc684b212c07cb8c7f995ba77d044f9325d4400e230"
+    }
+  ],
+  "corpus_fingerprint": "86667380f1e341e89781cd7f92251cd3afc95b4c6d71356543e2d6a5d31caeb6",
+  "usage": {
+    "llm_calls": 2,
+    "llm_errors": [],
+    "estimated_cost_usd": 0.042002399999999995,
+    "price_usd_per_million": {
+      "input": 3.3,
+      "output": 16.5
+    },
+    "input_tokens": 6458,
+    "output_tokens": 1254,
+    "usage_complete": true,
+    "llm_latency_seconds": 16.773,
+    "verification_status": "not_checked",
+    "status": "success"
+  },
+  "test_data": false,
+  "source": "capture:agentic_rag"
+}

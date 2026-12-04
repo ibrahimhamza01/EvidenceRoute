@@ -1,0 +1,76 @@
+{
+  "answer_id": "rlm-c662c6d1-c8b32e3c7f",
+  "question_id": null,
+  "question": "How did AMD's Gaming segment revenue change from 2023 to 2024, and what reason did AMD give in each annual report?",
+  "strategy": "rlm",
+  "model_name": null,
+  "retrieval_settings": {
+    "source_format": "rlm_report"
+  },
+  "answer": "The reviewed evidence supports a partial answer.\n\nAMD's Gaming segment revenue decreased from $6.2 billion in 2023 to $2.6 billion in 2024, representing a 58% decline year-over-year. In the 2023 annual report (discussing fiscal 2023 results), AMD stated that Gaming net revenue of $6.2 billion decreased by 9% compared to $6.8 billion in 2022, primarily due to lower semi-custom product revenue. In the 2024 annual report (discussing fiscal 2024 results), AMD reported that Gaming net revenue of $2.6 billion decreased by 58% compared to $6.2 billion in 2023, and stated that the decrease was primarily due to lower semi-custom product revenue. Both annual reports attributed the Gaming segment revenue declines to the same primary reason: lower semi-custom product revenue. [chunk:57aa606c8bd45c12183c644d] [chunk:acc709e2dd2c5c9220c5faad] [chunk:b1264f20bfdf71052fa53895]\n\nAMD's Gaming segment revenue decreased from $6.2 billion in 2023 to $2.6 billion in 2024, representing a 58% decline. In the 2023 annual report, AMD reported that Gaming segment revenue of $6.2 billion in 2023 decreased by 9% compared to $6.8 billion in 2022, primarily due to lower semi-custom product sales. In the 2024 annual report, AMD reported that Gaming net revenue of $2.6 billion in 2024 decreased by 58% compared to $6.2 billion in 2023, primarily due to lower semi-custom product revenue. [chunk:3d8f0c21add8b9d8de891059] [chunk:57aa606c8bd45c12183c644d] [chunk:acc709e2dd2c5c9220c5faad] [chunk:b1264f20bfdf71052fa53895]",
+  "raw_llm_output": null,
+  "answer_replaced": false,
+  "cited_chunks": [
+    {
+      "chunk_id": "57aa606c8bd45c12183c644d",
+      "document_id": "0000002488_0000002488-25-000012",
+      "company_name": "ADVANCED MICRO DEVICES, INC.",
+      "ticker": "AMD",
+      "fiscal_year": 2024,
+      "section_id": "item_7",
+      "section_name": "Management's Discussion and Analysis",
+      "chunk_index": 1,
+      "char_start": 1042,
+      "char_end": 2245,
+      "source_url": "https://www.sec.gov/Archives/edgar/data/2488/000000248825000012/amd-20241228.htm",
+      "text_sha256": "d9b888c58893a1983e6750de0e3f5472b7f15cae503330c02b00782a5939422b"
+    },
+    {
+      "chunk_id": "acc709e2dd2c5c9220c5faad",
+      "document_id": "0000002488_0000002488-25-000012",
+      "company_name": "ADVANCED MICRO DEVICES, INC.",
+      "ticker": "AMD",
+      "fiscal_year": 2024,
+      "section_id": "item_7",
+      "section_name": "Management's Discussion and Analysis",
+      "chunk_index": 15,
+      "char_start": 19465,
+      "char_end": 21193,
+      "source_url": "https://www.sec.gov/Archives/edgar/data/2488/000000248825000012/amd-20241228.htm",
+      "text_sha256": "cbc229e2352925c186b7f6261a8f954bf974b4debcde364d3d67fcc0a4acba7b"
+    },
+    {
+      "chunk_id": "b1264f20bfdf71052fa53895",
+      "document_id": "0000002488_0000002488-24-000012",
+      "company_name": "ADVANCED MICRO DEVICES, INC.",
+      "ticker": "AMD",
+      "fiscal_year": 2023,
+      "section_id": "item_7",
+      "section_name": "Management's Discussion and Analysis",
+      "chunk_index": 17,
+      "char_start": 21727,
+      "char_end": 23208,
+      "source_url": "https://www.sec.gov/Archives/edgar/data/2488/000000248824000012/amd-20231230.htm",
+      "text_sha256": "7d30c5547e43de8f0652abeb7362d88927de4d4b215578ecd06ed1033dabe2b5"
+    },
+    {
+      "chunk_id": "3d8f0c21add8b9d8de891059",
+      "document_id": "0000002488_0000002488-24-000012",
+      "company_name": "ADVANCED MICRO DEVICES, INC.",
+      "ticker": "AMD",
+      "fiscal_year": 2023,
+      "section_id": "item_7",
+      "section_name": "Management's Discussion and Analysis",
+      "chunk_index": 6,
+      "char_start": 6769,
+      "char_end": 8568,
+      "source_url": "https://www.sec.gov/Archives/edgar/data/2488/000000248824000012/amd-20231230.htm",
+      "text_sha256": "f93c7cb7d8072ce88f8c4439c635ef61605ca7ca7a3de1da059b2126bb24cb53"
+    }
+  ],
+  "generation_evidence": null,
+  "corpus_fingerprint": null,
+  "usage": {},
+  "test_data": false,
+  "source": ".rlm-runs/comprehensive-ce7131c-20261129-085048/q029-v2/report.json"
+}

@@ -1,0 +1,60 @@
+{
+  "answer_id": "rlm-46b1df83-53427558be",
+  "question_id": null,
+  "question": "Compare the climate-related business risks disclosed by Exxon Mobil and Chevron in FY2024 Item 1A. Explain their similarities and differences using evidence from both companies.",
+  "strategy": "rlm",
+  "model_name": null,
+  "retrieval_settings": {
+    "source_format": "rlm_report",
+    "retrieval": {
+      "mode": "hybrid",
+      "embedding_model": "sentence-transformers:BAAI/bge-small-en-v1.5#prefix=fb3d45af17fb",
+      "index_path": "/home/ubuntu/EvidenceRoute/data/indexes/full-v1",
+      "index_identity": "sentence-transformers:BAAI/bge-small-en-v1.5#prefix=fb3d45af17fb|86667380f1e341e89781cd7f92251cd3afc95b4c6d71356543e2d6a5d31caeb6|24766|cosine",
+      "index_reused": true,
+      "reranking_mode": "cross-encoder",
+      "candidate_k": 50,
+      "initialization_seconds": 14.681670595004107,
+      "reranker_model_id": "cross-encoder:BAAI/bge-reranker-base@2cfc18c9415c912f9d8155881c133215df768a70#max_length=512",
+      "reranker_initialization_seconds": 2.4585583450025297
+    }
+  },
+  "answer": "Net zero ambition. The cited filings describe different mechanisms. [chunk:f6849b6262974a9f700ce53f] [chunk:441512d5d0507d9be60cc216]\n\nCHEVRON CORP (CVX) FY2024 filing. The ultimate effect of international agreements; national, regional, and state legislation and regulation; and government and private actions related to GHG emissions and climate change on the company’s financial performance, and the timing of these effects, will depend on a number of factors. [chunk:f6849b6262974a9f700ce53f]\n\nCHEVRON CORP (CVX) FY2024 filing. Such factors include, among others, the sectors covered, the GHG emissions reductions required, the use of standardized carbon accounting, the extent to which Chevron would be able to receive, generate, purchase, or retire credits, the price and availability of credits and the extent to which the company is able to recover, or continue to recover, the costs incurred through the pricing of the company’s products in the competitive marketplace. [chunk:f6849b6262974a9f700ce53f]\n\nRegulatory frameworks. The cited sources support a relationship. [chunk:f6849b6262974a9f700ce53f] [chunk:441512d5d0507d9be60cc216]\n\nEXXON MOBIL CORP (XOM) FY2024 filing. Driven by concern over the risks of climate change, a number of countries have adopted, or are considering the adoption of, regulatory frameworks to report on or reduce greenhouse gas emissions, including emissions from the production and use of oil and gas and their products, as well as increase the use of or support for different emission-reduction technologies. [chunk:441512d5d0507d9be60cc216]",
+  "raw_llm_output": null,
+  "answer_replaced": false,
+  "cited_chunks": [
+    {
+      "chunk_id": "f6849b6262974a9f700ce53f",
+      "document_id": "0000093410_0000093410-25-000009",
+      "company_name": "CHEVRON CORP",
+      "ticker": "CVX",
+      "fiscal_year": 2024,
+      "section_id": "item_1a",
+      "section_name": "Risk Factors",
+      "chunk_index": 20,
+      "char_start": 25414,
+      "char_end": 27034,
+      "source_url": "https://www.sec.gov/Archives/edgar/data/93410/000009341025000009/cvx-20241231.htm",
+      "text_sha256": "444cea93906f32b252cd99843f34ed707f95e141d3a1ac6e6041e46f80e7c4e2"
+    },
+    {
+      "chunk_id": "441512d5d0507d9be60cc216",
+      "document_id": "0000034088_0000034088-25-000010",
+      "company_name": "EXXON MOBIL CORP",
+      "ticker": "XOM",
+      "fiscal_year": 2024,
+      "section_id": "item_1a",
+      "section_name": "Risk Factors",
+      "chunk_index": 9,
+      "char_start": 12768,
+      "char_end": 14560,
+      "source_url": "https://www.sec.gov/Archives/edgar/data/34088/000003408825000010/xom-20241231.htm",
+      "text_sha256": "1b07a505ea1dd195fa848eb55b051ea2b4c885aea3bbacf97fb7fb20af25d993"
+    }
+  ],
+  "generation_evidence": null,
+  "corpus_fingerprint": null,
+  "usage": {},
+  "test_data": false,
+  "source": ".rlm-runs/diverse-live-20261130-115729/03-energy-cross-company/report.json"
+}
