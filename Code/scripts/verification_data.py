@@ -1,7 +1,9 @@
 """Dataset tooling for claim verification (issue #30). No labels are assigned here.
 
   import-rlm           saved RLM report.json files -> answer records
-  capture              run Standard or Agentic RAG, save answer records (default --llm mock = test data)
+  capture              run Standard or Agentic RAG, save answer records (default --llm mock = test data).
+                       --llm claude needs CLAUDE_PROVIDER=bedrock, enforces --cost-cap-usd over a cost ledger,
+                       skips questions already captured live, and stops without saving on any LLM error.
   candidates           answer records -> unlabeled candidate claim rows
   validate             check a claim CSV: ids, splits, leakage, labels, per-label counts
   extraction-template  answer records -> rows to hand-annotate for the extraction check
@@ -33,16 +35,17 @@ def _corpus(path):
 
 
 def import_rlm(args) -> int:
-    seen = set()
+    chosen: dict[str, tuple[Path, dataset.AnswerRecord]] = {}
     for path in args.reports:
         try:
             record = dataset.record_from_rlm_report(json.loads(Path(path).read_text(encoding="utf-8")), str(path))
         except (ValueError, json.JSONDecodeError) as exc:
             print(f"skip {path}: {exc}", file=sys.stderr)
             continue
-        if record.answer_id in seen:
-            continue
-        seen.add(record.answer_id)
+        kept = chosen.get(record.answer_id)
+        if kept is None or (kept[1].test_data and not record.test_data):  # same answer twice: keep the live copy
+            chosen[record.answer_id] = (path, record)
+    for path, record in chosen.values():
         if record.test_data and not args.include_test_data:
             print(f"skip {path}: not a live run (test data)", file=sys.stderr)
             continue
@@ -50,26 +53,54 @@ def import_rlm(args) -> int:
     return 0
 
 
+def _captured(out_dir: Path) -> set[tuple[str, str]]:
+    records = dataset.load_records([out_dir]).values() if out_dir.is_dir() else []
+    return {(record.strategy, record.question_id) for record in records if not record.test_data}
+
+
 def capture(args) -> int:
+    import os
+
     from evidenceroute.research.agentic.offline import OfflineAgentLLM
     from evidenceroute.verification.capture import (
+        CostCappedLLMClient,
         build_agreed_retriever,
         capture_agentic_rag,
         capture_standard_rag,
+        failure_reason,
+        is_test_run,
     )
 
+    live = args.llm == "claude"
+    if live and os.environ.get("CLAUDE_PROVIDER") != "bedrock":
+        print("config error: --llm claude requires CLAUDE_PROVIDER=bedrock", file=sys.stderr)
+        return 2
+    strategy = {"rag": "rag", "agentic": "agentic_rag"}[args.strategy]
+    done = _captured(args.out_dir)
+    todo = [question_id for question_id in args.question_ids if (strategy, question_id) not in done]
+    for question_id in sorted(set(args.question_ids) - set(todo)):
+        print(f"skip {strategy} {question_id}: a live record already exists in {args.out_dir}")
+    if not todo:
+        return 0
     corpus = _corpus(args.chunks)
     retriever, settings = build_agreed_retriever(corpus, method=args.retrieval, embedder=args.embedder,
-                                                 index_dir=args.index_dir)
+                                                 index_path=args.index_path)
+    if live and is_test_run(settings, live_llm=True):
+        print(f"config error: live calls need the agreed retrieval, got {settings}", file=sys.stderr)
+        return 2
     fingerprint = corpus.fingerprint()
     benchmark = {row["question_id"]: row["question"] for row in dataset.read_rows(args.benchmark)}
-    live = args.llm == "claude"
-    for question_id in args.question_ids:
+    ledger = args.ledger or args.out_dir / "capture-costs.jsonl"
+    for question_id in todo:
         question = benchmark[question_id]
         if live:
             from evidenceroute.research.claude_client import ClaudeClient
 
-            client = ClaudeClient()
+            claude = ClaudeClient(max_tokens=args.max_output_tokens)
+            client = CostCappedLLMClient(claude, ledger, args.cost_cap_usd, max_output_tokens=args.max_output_tokens,
+                                         label=f"{strategy}:{question_id}")
+            print(f"{strategy} {question_id}: provider={claude.provider} model={claude.model_name} "
+                  f"spent so far ${client.spent():.4f} of ${args.cost_cap_usd:.2f}")
         else:
             client = OfflineAgentLLM(question)
         common = dict(question_id=question_id, top_k=args.top_k, corpus_fingerprint=fingerprint, live_llm=live)
@@ -77,7 +108,17 @@ def capture(args) -> int:
             record = capture_standard_rag(question, retriever, client, settings, **common)
         else:
             record = capture_agentic_rag(question, corpus, retriever, client, settings, **common)
-        print(dataset.save_record(record, args.out_dir), "test_data" if record.test_data else "")
+        reason = failure_reason(record)
+        if reason:
+            print(f"STOP {strategy} {question_id}: {reason}. Nothing saved for this question.", file=sys.stderr)
+            if live:
+                print(f"ledger total ${client.spent():.4f}", file=sys.stderr)
+            return 2
+        path = dataset.save_record(record, args.out_dir)
+        usage = record.usage
+        print(f"saved {path} test_data={record.test_data} calls={usage['llm_calls']} "
+              f"tokens={usage['input_tokens']}+{usage['output_tokens']} cost=${usage['estimated_cost_usd']:.4f}"
+              + (f" ledger_total=${client.spent():.4f}" if live else ""))
     return 0
 
 
@@ -155,8 +196,12 @@ def main(argv=None) -> int:
     sub.add_argument("--question-ids", nargs="+", required=True)
     sub.add_argument("--retrieval", choices=["bm25", "hybrid", "hybrid-rerank"], default="hybrid-rerank")
     sub.add_argument("--embedder", default=None, help="default BAAI/bge-small-en-v1.5; 'hashing' for offline runs")
-    sub.add_argument("--index-dir", type=Path, default=Path("data/indexes/full-v1"))
+    sub.add_argument("--index-path", type=Path, default=Path("data/indexes/full-v1"),
+                     help="existing dense index; it is never built or rebuilt here")
     sub.add_argument("--top-k", type=int, default=5)
+    sub.add_argument("--cost-cap-usd", type=float, default=1.50, help="total cap over the ledger, all runs")
+    sub.add_argument("--ledger", type=Path, default=None, help="default: OUT_DIR/capture-costs.jsonl")
+    sub.add_argument("--max-output-tokens", type=int, default=2048)
     sub.add_argument("--chunks", type=Path, default=DEFAULT_CORPUS)
     sub.add_argument("--benchmark", type=Path, default=DEFAULT_BENCHMARK)
     sub.add_argument("--out-dir", type=Path, required=True)

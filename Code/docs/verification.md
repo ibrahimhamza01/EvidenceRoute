@@ -190,7 +190,7 @@ export PYTHONPATH=Code/src
 # saved RLM runs -> answer records (live Bedrock runs only; replays are test data)
 python Code/scripts/verification_data.py import-rlm .rlm-runs/q058/report.json --out-dir data/verification/answers
 # new answers with the agreed retrieval (hybrid candidate_k=50 per retriever, then bge reranker candidate_k=20). --llm claude makes paid calls.
-python Code/scripts/verification_data.py capture --strategy rag --llm claude --question-ids q003 --out-dir data/verification/answers
+CLAUDE_PROVIDER=bedrock python Code/scripts/verification_data.py capture --strategy rag --llm claude --question-ids q003 --out-dir ~/er-verification-runs/answers --cost-cap-usd 1.50
 # answer records -> unlabeled candidate claim rows; a person curates them into claims.csv and labels them
 python Code/scripts/verification_data.py candidates --answers data/verification/answers --out data/verification/candidates.csv
 python Code/scripts/verification_data.py validate data/verification/claims.csv --chunks data/processed/full-v1/chunks.parquet
@@ -204,6 +204,18 @@ python Code/scripts/verification_data.py validate-extraction data/verification/e
   (IDs and text hashes), the corpus fingerprint, usage and `test_data`. Standard RAG replaces an answer that
   has invalid citations with the abstention message. In that case `candidates` also extracts claims from the
   raw LLM output and records `answer_text_source = raw_llm_output`.
+- **Paid capture safeguards.**
+  - `--llm claude` requires `CLAUDE_PROVIDER=bedrock` and the agreed retrieval.
+  - The dense index at `--index-path` (default `data/indexes/full-v1`) must already match the corpus. It is
+    never built or rebuilt.
+  - Every model call is logged to `OUT_DIR/capture-costs.jsonl` at the project's Bedrock prices ($3.3/M input,
+    $16.5/M output). A call is refused unless the logged total plus that call's worst case (conservative
+    input estimate plus `--max-output-tokens`) stays within `--cost-cap-usd`. A failed call is logged at its
+    worst case.
+  - Any client error (credentials, config, cost cap, output-limit stop) or error answer stops the run, and
+    nothing is saved for that question.
+  - A question that already has a live record in `OUT_DIR` for that strategy is skipped, so commands can be
+    re-run safely.
 - **Test data.** Any run with a mock or offline LLM, a hashing embedder, retrieval other than hybrid + rerank
   with `candidate_k=20`, or a replayed RLM transport has `test_data=true`. `candidates` refuses those records.
 - **Splits.** A benchmark question keeps its `eval_split`, and any group containing a benchmark question

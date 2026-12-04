@@ -1,6 +1,7 @@
 """Offline tests for the claim verification package (issue #30). No network, no model downloads."""
 
 import importlib.util
+import json
 from pathlib import Path
 
 import pytest
@@ -21,10 +22,17 @@ from evidenceroute.verification import (
     verify_answer,
 )
 from evidenceroute.verification import dataset
+from evidenceroute.research.budget import BudgetExceededError
+from evidenceroute.research.llm_client import LLMClientError
+from evidenceroute.research.standard_rag import BUDGET_ERROR_MESSAGE, SERVICE_ERROR_MESSAGE
 from evidenceroute.verification.capture import (
     AGREED_METHOD,
+    CostCappedLLMClient,
+    build_agreed_retriever,
+    call_cost,
     capture_agentic_rag,
     capture_standard_rag,
+    failure_reason,
     is_test_run,
 )
 
@@ -379,10 +387,93 @@ def test_capture_agentic_rag_finds_the_synthesis_call():
     assert record.usage["llm_calls"] == 2
 
 
-def test_script_validates_the_empty_template(capsys):
+def _script():
     spec = importlib.util.spec_from_file_location("verification_data", ROOT / "Code/scripts/verification_data.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    return module
+
+
+def test_script_validates_the_empty_template(capsys):
+    module = _script()
     benchmark = str(ROOT / "data/benchmark/questions.csv")
     assert module.main(["validate", str(ROOT / "data/verification/claims_template.csv"), "--benchmark", benchmark]) == 0
     assert '"total": 0' in capsys.readouterr().out
+
+
+class FailingLLM:
+    def __init__(self):
+        self.calls = 0
+
+    def generate(self, prompt):
+        self.calls += 1
+        raise LLMClientError("Claude generation failed: NoCredentialsError")
+
+
+def test_cost_cap_logs_every_call_and_refuses_calls_that_could_pass_the_cap(tmp_path):
+    ledger = tmp_path / "costs.jsonl"
+    client = CostCappedLLMClient(FixedLLM("ok"), ledger, 0.05, max_output_tokens=1000)
+    client.generate("hello")
+    assert client.spent() == pytest.approx(call_cost(3, 2))
+    failing = FailingLLM()
+    with pytest.raises(LLMClientError):
+        CostCappedLLMClient(failing, ledger, 0.05, max_output_tokens=1000).generate("hello")
+    assert client.spent() > 0.0165  # a failed call is charged at its worst case
+    blocked = FailingLLM()
+    with pytest.raises(BudgetExceededError, match="Cost cap"):
+        CostCappedLLMClient(blocked, ledger, 0.05, max_output_tokens=3000).generate("hello")
+    assert blocked.calls == 0 and len(ledger.read_text().splitlines()) == 2
+
+
+def test_client_errors_and_cost_cap_stops_are_failures_not_answers(tmp_path):
+    failed = capture_standard_rag("Q?", FakeRetriever(), FailingLLM(), SETTINGS, live_llm=True)
+    assert failed.answer == SERVICE_ERROR_MESSAGE and "NoCredentialsError" in failure_reason(failed)
+    capped = CostCappedLLMClient(FixedLLM("x"), tmp_path / "c.jsonl", 0.0, max_output_tokens=10)
+    stopped = capture_standard_rag("Q?", FakeRetriever(), capped, SETTINGS, live_llm=True)
+    assert stopped.answer == BUDGET_ERROR_MESSAGE and "Cost cap" in failure_reason(stopped)
+    agentic = capture_agentic_rag("Q?", CORPUS, FakeRetriever(), FailingLLM(), SETTINGS, live_llm=True)
+    assert "NoCredentialsError" in failure_reason(agentic)
+    good = capture_standard_rag("Q?", FakeRetriever(), FixedLLM("Employees were 29,600 [chunk:a]."), SETTINGS)
+    assert failure_reason(good) is None
+    assert good.usage["estimated_cost_usd"] == pytest.approx(call_cost(3, 2))
+
+
+def test_agreed_retriever_reuses_a_current_index_and_never_rebuilds(tmp_path):
+    from evidenceroute.retrieval.dense import DenseRetriever, HashingEmbedder
+
+    missing = tmp_path / "missing"
+    with pytest.raises(FileNotFoundError):
+        build_agreed_retriever(CORPUS, method="hybrid", embedder="hashing", index_path=missing)
+    assert not missing.exists()
+    for name in ("current", "stale"):
+        dense = DenseRetriever(CORPUS, HashingEmbedder(), index_path=tmp_path / name)
+        dense.build()
+        dense.client.close()
+    with pytest.raises(RuntimeError, match="not rebuilding"):
+        build_agreed_retriever(ChunkCorpus([EMPLOYEES]), method="hybrid", embedder="hashing",
+                               index_path=tmp_path / "stale")
+    retriever, settings = build_agreed_retriever(CORPUS, method="hybrid", embedder="hashing",
+                                                 index_path=tmp_path / "current")
+    assert retriever.search("employees countries", top_k=1)[0].chunk.chunk_id == "a"
+    assert settings["index_path"] == str(tmp_path / "current") and is_test_run(settings, live_llm=True)
+
+
+def test_import_rlm_keeps_the_live_copy_of_a_duplicated_answer(tmp_path):
+    report = {"question": "Q?", "answer": "A [chunk:a].", "model_name": "us.anthropic.claude-sonnet-4-5-20250929-v1:0"}
+    replay, live = tmp_path / "replay.json", tmp_path / "live.json"
+    replay.write_text(json.dumps({**report, "replay_mode": "offline"}))
+    live.write_text(json.dumps(report))
+    assert _script().main(["import-rlm", str(replay), str(live), "--out-dir", str(tmp_path / "out")]) == 0
+    records = list(dataset.load_records([tmp_path / "out"]).values())
+    assert len(records) == 1 and not records[0].test_data and records[0].source == str(live)
+
+
+def test_live_capture_requires_bedrock_and_skips_questions_already_captured(tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv("CLAUDE_PROVIDER", raising=False)
+    args = ["capture", "--strategy", "rag", "--question-ids", "q001", "--out-dir", str(tmp_path)]
+    assert _script().main([*args, "--llm", "claude"]) == 2
+    assert "CLAUDE_PROVIDER=bedrock" in capsys.readouterr().err
+    dataset.save_record(_record(question_id="q001"), tmp_path)
+    monkeypatch.setenv("CLAUDE_PROVIDER", "bedrock")
+    assert _script().main([*args, "--llm", "claude"]) == 0
+    assert "already exists" in capsys.readouterr().out
