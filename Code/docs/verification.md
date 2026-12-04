@@ -5,9 +5,9 @@ router. It splits the answer into factual claims, checks every citation against 
 (`data/processed/full-v1/chunks.parquet`), checks whether each cited chunk was in the evidence given to the
 generation model, and records a support verdict per claim. Strategy code is not changed.
 
-Status: extraction, provenance, the interface, the dataset tooling, the labeling guidelines, the LLM claim
-judge (`verification/judge.py`) and the evaluation (`Code/scripts/evaluate_verification.py`) are in place.
-Results are pending the paid dev and held-out runs (section 5).
+Status: complete. Extraction, provenance, the interface, the dataset tooling, the labeling guidelines, the LLM
+claim judge (`verification/judge.py`, prompt `j2`, frozen) and its evaluation are in place. Results are in
+section 6.
 
 ## 1. Labeling guidelines
 
@@ -432,7 +432,138 @@ python Code/scripts/evaluate_verification.py run --split dev --provider mock --o
 - **Cost estimate.** About $1.2 per dev pass (80 calls; conservative bytes/3 token estimate, upper bound $1.8),
   and about $0.7 for held-out (54 calls).
 
-## 6. Known limitations
+## 6. Results
+
+Every number below comes from `Code/results/verification/` (`metrics_dev.json`, `metrics_heldout.json`,
+`agreement.json`, `freeze.json`), except the extraction check, which is the output of `validate-extraction`. The
+`j1` dev numbers are from `metrics_dev.json` as committed in `2761cf6`, before the `j2` dev run replaced it.
+
+**Setup.**
+- Judge: Claude Sonnet 4.5 on Bedrock, temperature 0, one call per claim, verifier `0.2.0`, prompt `j2`.
+- Frozen at fingerprint `2e627ec2e2a8…`.
+- Held-out was run once, after the freeze.
+- In accuracy and macro-F1, `not_checked` counts as wrong.
+
+### Dev: `j1` vs `j2` (80 claims)
+
+| Metric | `j1` | `j2` |
+|---|---|---|
+| Accuracy | 0.762 | 0.912 |
+| Macro-F1 | 0.575 | 0.786 |
+| Coverage | 1.000 | 0.988 |
+| Judged-only accuracy | 0.762 | 0.924 |
+| Kappa vs gold | 0.621 | 0.854 |
+| F1: supported / partially / unsupported / insufficient | 0.897 / 0.421 / 0.829 / 0.154 | 0.945 / 0.917 / 0.947 / 0.333 |
+| Unsupported detection P / R | 0.773 / 0.895 | 0.947 / 0.947 |
+
+`j2` was tuned on these same dev errors, so its dev numbers are optimistic. They are not an estimate of
+held-out performance.
+
+### Held-out (frozen `j2`)
+
+"Original 40" leaves out the 14 claims added after the first labeling round.
+
+| Metric | All 54 | Original 40 |
+|---|---|---|
+| Accuracy | 0.759 | 0.800 |
+| Macro-F1 | 0.728 | 0.713 |
+| Coverage | 0.981 | 0.975 |
+| Judged-only accuracy / macro-F1 | 0.774 / 0.739 | 0.821 / 0.725 |
+| Kappa vs gold | 0.668 | 0.696 |
+| Unsupported detection P / R / F1 | 0.750 / 0.562 / 0.643 | 0.727 / 0.800 / 0.762 |
+| Not-supported detection P / R / F1 | 0.909 / 0.968 / 0.937 | 0.857 / 0.947 / 0.900 |
+
+Per class (precision / recall / F1, with gold count n):
+
+| Label | All 54 | n | Original 40 | n |
+|---|---|---|---|---|
+| supported | 1.000 / 0.870 / 0.930 | 23 | 1.000 / 0.857 / 0.923 | 21 |
+| partially_supported | 0.750 / 0.667 / 0.706 | 9 | 0.714 / 0.625 / 0.667 | 8 |
+| unsupported | 0.750 / 0.562 / 0.643 | 16 | 0.727 / 0.800 / 0.762 | 10 |
+| insufficient_evidence | 0.462 / 1.000 / 0.632 | 6 | 0.333 / 1.000 / 0.500 | 1 |
+
+Confusion matrix, held-out, all 54 (rows are gold labels, columns are predictions):
+
+| Gold | supported | partially | unsupported | insufficient | not_checked |
+|---|---|---|---|---|---|
+| supported | 20 | 2 | 1 | 0 | 0 |
+| partially_supported | 0 | 6 | 2 | 0 | 1 |
+| unsupported | 0 | 0 | 9 | 7 | 0 |
+| insufficient_evidence | 0 | 0 | 0 | 6 | 0 |
+
+### Breakdowns: cited vs uncited, generated vs constructed
+
+Values are accuracy / kappa vs gold, with n. Macro-F1 is also in the metrics files, but within a subgroup it
+averages all four labels. A label that is absent from the subgroup then counts as 0: generated claims are
+almost all `supported`, for example. Accuracy and kappa are the better guide here.
+
+| Subgroup | Dev `j1` | Dev `j2` | Held-out 54 | Held-out 40 |
+|---|---|---|---|---|
+| Cited | 0.759 / 0.614 (79) | 0.911 / 0.851 (79) | 0.857 / 0.797 (35) | 0.913 / 0.853 (23) |
+| Uncited | 1.000 / — (1) | 1.000 / — (1) | 0.579 / 0.420 (19) | 0.647 / 0.500 (17) |
+| Generated | 0.800 / 0.182 (50) | 0.900 / 0.413 (50) | 0.833 / 0.484 (24) | 0.833 / 0.484 (24) |
+| Constructed | 0.700 / 0.396 (30) | 0.933 / 0.866 (30) | 0.700 / 0.563 (30) | 0.750 / 0.536 (16) |
+
+### Agreement: reviewers vs judge (Cohen's kappa)
+
+| Set | Reviewer 1 vs 2 (raw agreement) | Judge vs gold |
+|---|---|---|
+| All 134 | 0.941 (0.963) | — |
+| Dev 80 | 0.956 (0.975) | `j1` 0.621, `j2` 0.854 |
+| Held-out 54 | 0.920 (0.944) | 0.668 |
+| Held-out original 40 | 0.919 (0.950) | 0.696 |
+| Held-out extra 14 | 0.893 (0.929) | — |
+
+On held-out the judge agrees with the gold labels much less than the two reviewers agree with each other.
+
+### Coverage, latency and cost
+
+| Run | Calls | Input / output tokens | Cost | Latency mean / median / p95 per call | Wall time | Not checked |
+|---|---|---|---|---|---|---|
+| Dev `j1` | 80 | 209,456 / 8,537 | $0.832 | 2.17 / 2.08 / 3.08 s | 174 s | 0 |
+| Dev `j2` | 80 | 260,096 / 8,031 | $0.991 | 2.24 / 2.04 / 3.12 s | 179 s | 1 (`malformed_output`) |
+| Held-out `j2` | 54 | 169,936 / 6,150 | $0.662 | 2.35 / 2.18 / 3.64 s | 127 s | 1 (`malformed_output`) |
+
+- Total spend was $2.485, about $0.012 per judged claim.
+- There were no provider errors, cost-cap stops or prompts over the input limit.
+- Re-scoring from the cache costs nothing.
+
+### Claim extraction check
+
+Twenty hand-annotated answers (`data/verification/extraction_check.csv`, records in
+`data/verification/extraction_answers`):
+
+| Measure | Value |
+|---|---|
+| Precision | 0.800 (88 true positives, 22 false positives) |
+| Recall | 1.000 (0 false negatives) |
+| Citation-association accuracy | 1.000 |
+
+The extractor finds every annotated claim. About one span in five that it extracts is not a factual claim.
+
+### Representative held-out failures
+
+- **`unsupported` predicted as `insufficient_evidence`: 7 of 16 claims.**
+  - All 7 are constructed claims. 6 are hand-written, and 5 of those are among the 14 later claims. Each one
+    states a figure for a metric that the cited or generation evidence never reports. Examples: "AMD paid TSMC
+    approximately $5 billion for wafers in 2023"; "Deere employed approximately 12,000 people in its
+    Construction & Forestry segment in fiscal 2024".
+  - The reviewers labeled these `unsupported` (`beyond_evidence`), because the evidence covers the topic. The
+    judge applied the other rule in section 1: "a number for a metric the evidence does not report is
+    `insufficient_evidence`".
+  - The two rules overlap for such claims. Most of this class's errors come from that ambiguity rather than from
+    misreading the evidence. No label was changed.
+- **Uncited claims about the evidence itself.**
+  - Example 1: "this passage does not explicitly name TSMC as the foundry Intel uses" (gold `supported`) was
+    judged against all the generation evidence and called `contradicted`.
+  - Example 2: a "no company other than AMD and NVIDIA" claim (gold `partially_supported`) was also called
+    `contradicted`.
+- **Attribution in uncited claims.** A claim that put a product's appearance in FY2022 instead of FY2023 was
+  called `unsupported` (`wrong_attribution`). The reviewers gave `partially_supported`.
+- **Malformed output.** One dev claim and one held-out claim got no parsable verdict. Both are comparisons
+  across two lists or companies. They are `not_checked` and count as wrong.
+
+## 7. Known limitations
 
 - **Process notes in older RLM answers.** Many uncited "claims" in the older RLM answer formats are notes
   about the research process ("Research is incomplete for the requested scope.") or filing labels such as
@@ -460,3 +591,59 @@ python Code/scripts/evaluate_verification.py run --split dev --provider mock --o
   - `j2` is one tuning round on `j1`'s dev errors. It covers the four clarifications in section 1. Its rules
     and examples are general, use invented companies, and contain no dataset text.
   - Dev results for `j2` are therefore optimistic. Held-out was not read while tuning.
+- **Tuning after labeling.** `j2` and the section 1 "clarifications added after labeling" were both written
+  from dev errors after both reviewers had labeled. The dev `j2` numbers are in-sample. Only held-out measures
+  the frozen judge.
+- **Held-out composition.** Held-out has 6 `insufficient_evidence` claims against the target of 8. Original-40
+  has only 1. 14 held-out claims were added after the first labeling round, to fill that label, and were
+  designed after the first labels were seen. Results are reported with and without them.
+- **Different strategies in dev and held-out.** Dev is all RLM answers (80). Held-out is Standard RAG (14) and
+  Agentic RAG (40). Held-out therefore also measures a shift in answer style, citation density and the use of
+  generation evidence.
+- **Many constructed claims.** 60 of 134 claims are constructed (dev 30, held-out 30), mostly rule-based
+  perturbations. Generated claims are almost all `supported` (dev 47 of 50, held-out 21 of 24). Performance on
+  real generated errors is therefore barely measured.
+- **Small samples.** Held-out has 54 claims, and its per-class counts are 23 / 9 / 16 / 6. One claim moves
+  held-out accuracy by 1.9 points. Per-class and subgroup figures (uncited 19, original-40 IE 1) carry wide
+  uncertainty. No confidence intervals are reported.
+- **`unsupported` often predicted as `insufficient_evidence`.** Held-out `unsupported` recall is 0.562: 7 of 16
+  were predicted `insufficient_evidence`. See the failures in section 6.
+- **Uncited claims are weak.** On held-out, uncited claims reach 0.579 accuracy and 0.420 kappa (n = 19), against
+  0.857 and 0.797 for cited claims. Dev had one uncited claim, so this path was effectively not tuned.
+
+## 8. Running the verifier on saved strategy records (note for #25)
+
+The verifier needs no strategy code. Pass the answer, the cited chunks and, where known, the generation
+evidence.
+
+```python
+from pathlib import Path
+from evidenceroute.retrieval import load_chunks
+from evidenceroute.verification import verify_answer, to_response_status
+from evidenceroute.verification.dataset import AnswerRecord
+from evidenceroute.verification.judge import build_claude_judge
+
+corpus = load_chunks("data/processed/full-v1/chunks.parquet")
+judge = build_claude_judge(ledger="runs/judge-costs.jsonl", cost_cap_usd=2.0, cache_dir="runs/judge-cache")
+
+record = AnswerRecord.model_validate_json(Path("path/to/record.json").read_text(encoding="utf-8"))
+evidence = (None if record.generation_evidence is None
+            else [corpus.get(ref.chunk_id) for ref in record.generation_evidence if ref.chunk_id in corpus])
+report = verify_answer(record.question, record.answer, record.cited_chunks, corpus=corpus,
+                       generation_evidence=evidence, judge=judge)
+status = to_response_status(report)   # feeds ResearchResponse.verification_status
+```
+
+- **Input records.**
+  - `AnswerRecord` files come from `verification_data.py capture` or `import-rlm`. Their `cited_chunks` are
+    metadata dicts with text hashes, and provenance compares those hashes with the corpus.
+  - For a live `ResearchResponse`, pass `response.citations` and the generation evidence listed in section 2.
+- **Paid runs.** Set `CLAUDE_PROVIDER=bedrock`. Use one ledger and one cache per evaluation, so repeated runs
+  are free and capped.
+- **Offline checks.** Pass `judge=None` to get provenance and context checks only, with every support verdict
+  `not_checked`. For tests, use `LLMClaimJudge(MockJudgeLLM(), JudgeConfig(model_name="mock-judge"))`.
+- **Reading the report.** Use `report.counts`, `unsupported_rate`, `coverage` and `usage` (calls, tokens,
+  latency, cost). `not_checked` claims are never counted as supported. Compare strategies only on reports with
+  the same `verifier_version`. The figures in section 6 apply to prompt `j2` and verifier `0.2.0`.
+- **Expected cost.** About $0.012 per claim at the project's Bedrock prices, more for uncited claims, which
+  carry the whole generation evidence.
