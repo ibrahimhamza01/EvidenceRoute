@@ -96,15 +96,17 @@ def build_retriever(args):
     from evidenceroute.retrieval import load_chunks
 
     corpus = load_chunks(args.chunks)
-    retriever = build_research_retriever(corpus, args.retrieval, index_dir=args.index_dir,
-                                         rerank_candidates=args.rerank_candidates)
+    retriever = build_research_retriever(corpus, args.retrieval, embedder_name=args.embedder,
+                                         index_dir=args.index_dir, rerank_candidates=args.rerank_candidates)
     return corpus, retriever
 
 
 def llm_client(args, question: str, strategy: str):
     if args.provider == "claude":
         from evidenceroute.research.claude_client import ClaudeClient
-        return ClaudeClient(max_tokens=args.max_output_tokens)
+        # Always Bedrock: ClaudeClient otherwise falls back to the Anthropic API (and any personal key).
+        return ClaudeClient(provider="bedrock", max_tokens=args.max_output_tokens,
+                            timeout_seconds=args.llm_timeout_seconds)
     if strategy == "agentic":
         from evidenceroute.research.agentic.offline import OfflineAgentLLM
         return OfflineAgentLLM(question)
@@ -156,12 +158,24 @@ def run_agentic(args, row, corpus, retriever, common) -> object:
                               model=getattr(client, "model_name", None), **common)
 
 
+def dense_index_path(index_dir: Path, embedder: str) -> Path:
+    """The per-model index directory that build_research_retriever uses, found without loading the model."""
+    prefix = ("sentence-transformers_" + embedder).replace("/", "_").replace(":", "_")
+    matches = [p for p in Path(index_dir).iterdir() if p.is_dir() and p.name.split("#", 1)[0] == prefix]
+    if len(matches) != 1:
+        raise SystemExit(f"Expected one dense index for {embedder} under {index_dir}, found {len(matches)}. "
+                         "Run Standard RAG once with --retrieval hybrid to build it.")
+    return matches[0]
+
+
 def run_rlm(args, row, common) -> object:
     rlm_id = f"{args.run_id}-{row['question_id']}"
     report_path = ROOT / ".rlm-runs" / rlm_id / "report.json"
     if not report_path.exists():
         extra = (["--no-rerank"] if args.retrieval == "hybrid"
                  else ["--rerank-candidates", str(args.rerank_candidates)])
+        # Same dense index as Standard and Agentic RAG (rlm.py defaults to data/indexes/full-v1 itself).
+        extra += ["--index-path", str(dense_index_path(args.index_dir, args.embedder).relative_to(ROOT))]
         preset = args.rlm_preset or RLM_PRESETS[row["scope"]]
         code = subprocess.call([sys.executable, str(ROOT / "Code/scripts/rlm.py"), "run", preset, rlm_id,
                                 row["question"], *extra], cwd=ROOT)
@@ -184,6 +198,8 @@ def main(argv=None) -> int:
     parser.add_argument("--chunks", type=Path, default=DEFAULT_CORPUS)
     parser.add_argument("--index-dir", type=Path, default=DEFAULT_INDEX)
     parser.add_argument("--retrieval", choices=RETRIEVAL_METHODS, default="hybrid-rerank")
+    parser.add_argument("--embedder", default="BAAI/bge-small-en-v1.5",
+                        help="'hashing' runs the dense path offline (not semantic; smoke tests only)")
     parser.add_argument("--rerank-candidates", type=int, default=DEFAULT_RERANK_CANDIDATES)
     parser.add_argument("--top-k", type=int, default=5)
     parser.add_argument("--max-rounds", type=int, default=3)
@@ -191,7 +207,9 @@ def main(argv=None) -> int:
     parser.add_argument("--max-llm-calls", type=int, default=8)
     parser.add_argument("--max-total-tokens", type=int, default=32000)
     parser.add_argument("--max-seconds", type=float, default=180.0)
-    parser.add_argument("--max-output-tokens", type=int, default=2048)
+    parser.add_argument("--llm-timeout-seconds", type=float, default=150.0)
+    # 4096 matches the setting the #21 live Agentic validation needed for complete synthesis.
+    parser.add_argument("--max-output-tokens", type=int, default=4096)
     parser.add_argument("--rlm-preset", choices=["standard", "corpus", "large"],
                         help="Override the per-scope RLM preset")
     parser.add_argument("--output-dir", type=Path, help="Default: Code/results/strategy_eval/<run-id>")
@@ -199,6 +217,8 @@ def main(argv=None) -> int:
 
     if args.strategy == "rlm" and args.provider == "mock":
         parser.error("RLM has no offline provider; its own tests cover the workflow offline")
+    if args.strategy == "rlm" and args.embedder == "hashing":
+        parser.error("RLM needs the semantic index; --embedder hashing is for offline RAG smoke tests")
     if args.strategy == "rlm" and args.retrieval == "bm25":
         parser.error("Use --retrieval hybrid or hybrid-rerank for RLM (rlm.py's --bm25-only is a debug mode)")
     if args.provider == "claude" and args.limit is None and not args.question_ids and args.split == "all":

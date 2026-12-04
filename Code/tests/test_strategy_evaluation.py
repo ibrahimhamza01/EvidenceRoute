@@ -348,3 +348,14 @@ def test_run_driver_labels_and_question_selection():
     assert [r["question_id"] for r in driver.select_questions(rows, "all", ["b"], None)] == ["b"]
     with pytest.raises(SystemExit):
         driver.select_questions(rows, "all", ["zz"], None)
+
+
+def test_abstention_rule_ignores_partial_absence_in_substantive_answers():
+    corpus_wide = ("Three companies added the risk in FY2024: NVIDIA [chunk:a] and AMD [chunk:b]. "
+                   "For Intel, the filings do not disclose a comparable risk.")
+    assert not detect_abstention(corpus_wide, has_citations=True)
+    hedged = "NVIDIA reported 29,600 employees.\n\nThe split by country cannot be determined from the excerpt."
+    assert not detect_abstention(hedged)  # refusal phrase outside the opening paragraph
+    assert detect_abstention("Insufficient evidence: no filings in the corpus match this scope.", has_citations=True)
+    assert detect_abstention("The supplied filings do not contain Tesla's 2019 revenue, so I cannot answer this.",
+                             has_citations=False)

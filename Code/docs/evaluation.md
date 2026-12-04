@@ -161,6 +161,12 @@ python Code/scripts/score_strategies.py --records /tmp/er_mock/records.jsonl --j
 python -m pytest Code/tests/test_strategy_evaluation.py
 ```
 
+### Running live
+
+`scripts/run_strategy_eval.py --provider claude` always calls Claude through Bedrock (it never falls back to the Anthropic API), with a 4,096-token output cap (the setting #21's live Agentic validation needed) and a 150 s request timeout. Run one strategy at a time: the embedded Qdrant index allows one process. RLM gets `--index-path` pointing at the same per-model dense index that Standard and Agentic RAG use, because `rlm.py` otherwise looks for an index directly under `data/indexes/full-v1/`. RLM's preset follows the question scope (`standard` for simple and multi-source, `corpus` for corpus-wide).
+
+Comparison caveats to report with the results: RLM runs its own claim check (`rlm/verify.py`) and removes unsupported text before publishing, which Standard and Agentic RAG do not; and the strategies see different evidence budgets (Standard RAG top 5, Agentic top 5 per task, RLM 9 passages per call).
+
 ### Known limitations of the strategy outputs (as merged on `main`, 2026-12-03)
 
 - Standard RAG and Agentic RAG replace an answer with the abstention message when a citation ID is invalid (`unsupported`). Those cases count as abstentions with status `unsupported`, so false abstention partly reflects citation failures; report both.

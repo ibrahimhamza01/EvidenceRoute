@@ -31,7 +31,8 @@ class ClaudeJudge:
         except ImportError:
             sys.exit("evidenceroute.research.claude_client is not on this branch yet (Issue #15). "
                      "Use --judge mock, or rebase once #15 is merged.")
-        self.client = ClaudeClient()
+        # Always Bedrock: ClaudeClient otherwise falls back to the Anthropic API (and any personal key).
+        self.client = ClaudeClient(provider="bedrock", max_tokens=1024, timeout_seconds=120)
         self.model = getattr(self.client, "model_name", "claude")
 
     def complete(self, prompt: str) -> str:

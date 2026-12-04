@@ -51,19 +51,24 @@ _ABSTENTION_PATTERNS = [
 ]
 
 
-def detect_abstention(answer: str, status: str | None = None) -> bool:
+def detect_abstention(answer: str, status: str | None = None, *, has_citations: bool | None = None) -> bool:
     """Rule-based abstention flag from the final answer text and strategy status.
 
-    Error messages (budget, service, retrieval) are failures, not abstentions.
+    Error messages (budget, service, retrieval) are failures, not abstentions. Refusal
+    phrases count only in the opening paragraph, and not when the answer cites evidence:
+    substantive answers often say a filing does not disclose something for one company.
     """
     text = (answer or "").strip()
     if text in {RAG_BUDGET_MESSAGE, RAG_SERVICE_MESSAGE, RAG_RETRIEVAL_ERROR_MESSAGE}:
         return False
     if status in {"no_evidence", "abstained", "insufficient_evidence"}:
         return True
-    if text == RAG_ABSTENTION_MESSAGE or not text:
+    if text == RAG_ABSTENTION_MESSAGE or not text or _ABSTENTION_PATTERNS[0].search(text):
         return True
-    return any(p.search(text) for p in _ABSTENTION_PATTERNS)
+    if has_citations:
+        return False
+    opening = text.split("\n\n", 1)[0][:400]
+    return any(p.search(opening) for p in _ABSTENTION_PATTERNS)
 
 
 def _get(obj: Any, name: str, default: Any = None) -> Any:
@@ -152,7 +157,7 @@ def from_standard_rag(
                 git_sha=git_sha),
         status=status,
         answer=answer,
-        abstained=detect_abstention(answer, status),
+        abstained=detect_abstention(answer, status, has_citations=bool(_get(response, "citations"))),
         retrieved_chunk_ids=chunk_ids_from(retrieved),
         retrieval_ranked=True,
         cited=cited_from(_get(response, "citations")),
@@ -185,7 +190,7 @@ def from_agentic_state(
                 raw_trace_path=raw_trace_path, created_at=created_at, git_sha=git_sha),
         status=status,
         answer=answer,
-        abstained=detect_abstention(answer, status),
+        abstained=detect_abstention(answer, status, has_citations=bool(_get(response, "citations"))),
         retrieved_chunk_ids=chunk_ids_from(state.get("evidence")),
         retrieval_ranked=False,  # evidence accumulates per task; its order is not a ranking
         cited=cited_from(_get(response, "citations")),
@@ -238,7 +243,7 @@ def from_rlm_report(
                 git_sha=git_sha),
         status=status,
         answer=answer,
-        abstained=detect_abstention(answer, status),
+        abstained=detect_abstention(answer, status, has_citations=bool(cited)),
         # Chunks the recursive analysis actually read; RLM has no single ranked list.
         retrieved_chunk_ids=list(report.get("inspected_evidence_ids") or []),
         retrieval_ranked=False,
