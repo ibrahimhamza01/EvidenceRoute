@@ -1,0 +1,34 @@
+{
+  "answer_id": "rlm-aa9064e8-9cf4413b1b",
+  "question_id": null,
+  "question": "Which employed more people at the end of 2024, JPMorganChase or Bank of America, and by roughly how many?",
+  "strategy": "rlm",
+  "model_name": null,
+  "retrieval_settings": {
+    "source_format": "rlm_report"
+  },
+  "answer": "The reviewed evidence supports a partial answer.\n\nBank of America employed approximately 213,000 employees at December 31, 2024. [chunk:6a5c90e292d860804577d391]",
+  "raw_llm_output": null,
+  "answer_replaced": false,
+  "cited_chunks": [
+    {
+      "chunk_id": "6a5c90e292d860804577d391",
+      "document_id": "0000070858_0000070858-25-000139",
+      "company_name": "BANK OF AMERICA CORP /DE/",
+      "ticker": "BAC",
+      "fiscal_year": 2024,
+      "section_id": "item_1",
+      "section_name": "Business",
+      "chunk_index": 5,
+      "char_start": 6598,
+      "char_end": 8349,
+      "source_url": "https://www.sec.gov/Archives/edgar/data/70858/000007085825000139/bac-20241231.htm",
+      "text_sha256": "1670780a204335bcedcf1416ec92690bb4d0fbed8d7c85fe68bfb3f901de52fb"
+    }
+  ],
+  "generation_evidence": null,
+  "corpus_fingerprint": null,
+  "usage": {},
+  "test_data": false,
+  "source": ".rlm-runs/generalization-5a69e4b-20261129-232305/q034/report.json"
+}

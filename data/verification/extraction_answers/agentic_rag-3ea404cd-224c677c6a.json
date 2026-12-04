@@ -1,0 +1,82 @@
+{
+  "answer_id": "agentic_rag-3ea404cd-224c677c6a",
+  "question_id": "q003",
+  "question": "What are AMD's four reportable segments as described in its 2023 annual report?",
+  "strategy": "agentic_rag",
+  "model_name": "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+  "retrieval_settings": {
+    "method": "hybrid-rerank",
+    "embedder": "sentence-transformers:BAAI/bge-small-en-v1.5#prefix=fb3d45af17fb",
+    "index_path": "data/indexes/full-v1",
+    "hybrid": {
+      "rrf_k": 60,
+      "candidate_k": 50
+    },
+    "rerank": {
+      "enabled": true,
+      "candidate_k": 20,
+      "model_name": "BAAI/bge-reranker-base"
+    },
+    "top_k": 5,
+    "filters": null
+  },
+  "answer": "Based on the supplied SEC filing evidence, AMD's four reportable segments as described in its 2023 annual report are:\n\n1. **Data Center segment** - which primarily includes server CPUs, GPUs, APUs, DPUs, FPGAs, SmartNICs, AI accelerators and Adaptive SoC products for data centers [chunk:de663844a5ea84c9e78babbc]\n\n2. **Client segment** - which primarily includes CPUs, APUs, and chipsets for desktop, notebook and handheld personal computers [chunk:de663844a5ea84c9e78babbc]\n\n3. **Gaming segment** - which primarily includes discrete GPUs, semi-custom SoC products and development services [chunk:de663844a5ea84c9e78babbc]\n\n4. **Embedded segment** - which primarily includes embedded CPUs, GPUs, APUs, FPGAs, SOMs, and Adaptive SoC products [chunk:de663844a5ea84c9e78babbc]\n\nThe filing also notes that in addition to these reportable segments, AMD has an \"All Other\" category, which is not a reportable segment [chunk:de663844a5ea84c9e78babbc].",
+  "raw_llm_output": "Based on the supplied SEC filing evidence, AMD's four reportable segments as described in its 2023 annual report are:\n\n1. **Data Center segment** - which primarily includes server CPUs, GPUs, APUs, DPUs, FPGAs, SmartNICs, AI accelerators and Adaptive SoC products for data centers [chunk:de663844a5ea84c9e78babbc]\n\n2. **Client segment** - which primarily includes CPUs, APUs, and chipsets for desktop, notebook and handheld personal computers [chunk:de663844a5ea84c9e78babbc]\n\n3. **Gaming segment** - which primarily includes discrete GPUs, semi-custom SoC products and development services [chunk:de663844a5ea84c9e78babbc]\n\n4. **Embedded segment** - which primarily includes embedded CPUs, GPUs, APUs, FPGAs, SOMs, and Adaptive SoC products [chunk:de663844a5ea84c9e78babbc]\n\nThe filing also notes that in addition to these reportable segments, AMD has an \"All Other\" category, which is not a reportable segment [chunk:de663844a5ea84c9e78babbc].",
+  "answer_replaced": false,
+  "cited_chunks": [
+    {
+      "chunk_id": "de663844a5ea84c9e78babbc",
+      "document_id": "0000002488_0000002488-24-000012",
+      "company_name": "ADVANCED MICRO DEVICES, INC.",
+      "ticker": "AMD",
+      "fiscal_year": 2023,
+      "section_id": "item_1",
+      "section_name": "Business",
+      "chunk_index": 9,
+      "char_start": 12623,
+      "char_end": 14187,
+      "source_url": "https://www.sec.gov/Archives/edgar/data/2488/000000248824000012/amd-20231230.htm",
+      "text_sha256": "fe92ba23ddff3d404fc1e66748dea03e6abb6c7e46a06cb8e8e4c98c980715b5"
+    }
+  ],
+  "generation_evidence": [
+    {
+      "chunk_id": "4ca86a1d2d65c05884e83d03",
+      "text_sha256": "ce899d6cc3f3dff2653bb3b5e39090bbbeffd412856e92ae94f1093e2c9faff4"
+    },
+    {
+      "chunk_id": "4f1e22939b2b3f07a45b0bfe",
+      "text_sha256": "e598a7565d08846a76be420f508b72c9d8908c834019097ec6bde69a26bc852b"
+    },
+    {
+      "chunk_id": "c07766ee8b88d67ff7e56fc7",
+      "text_sha256": "b464c2e07d251a56b1a2c9a3680305228b71482d4f5c209e010b2197eda5d936"
+    },
+    {
+      "chunk_id": "de663844a5ea84c9e78babbc",
+      "text_sha256": "fe92ba23ddff3d404fc1e66748dea03e6abb6c7e46a06cb8e8e4c98c980715b5"
+    },
+    {
+      "chunk_id": "225ce9a21e2e9b200367ddd2",
+      "text_sha256": "5d896371ae01ac63d0f34680a387eca054409fca5e20c8493c7021a31526002e"
+    }
+  ],
+  "corpus_fingerprint": "86667380f1e341e89781cd7f92251cd3afc95b4c6d71356543e2d6a5d31caeb6",
+  "usage": {
+    "llm_calls": 2,
+    "llm_errors": [],
+    "estimated_cost_usd": 0.015906,
+    "price_usd_per_million": {
+      "input": 3.3,
+      "output": 16.5
+    },
+    "input_tokens": 3005,
+    "output_tokens": 363,
+    "usage_complete": true,
+    "llm_latency_seconds": 4.533,
+    "verification_status": "not_checked",
+    "status": "success"
+  },
+  "test_data": false,
+  "source": "capture:agentic_rag"
+}

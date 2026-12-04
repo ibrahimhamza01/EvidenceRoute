@@ -1,0 +1,19 @@
+{
+  "answer_id": "rlm-76641ef7-5f4314356f",
+  "question_id": null,
+  "question": "In their fiscal 2024 filings, how do NVIDIA and Intel describe their use of outside foundries?",
+  "strategy": "rlm",
+  "model_name": null,
+  "retrieval_settings": {
+    "source_format": "rlm_report"
+  },
+  "answer": "Unable to interpret the research question.",
+  "raw_llm_output": null,
+  "answer_replaced": false,
+  "cited_chunks": [],
+  "generation_evidence": null,
+  "corpus_fingerprint": null,
+  "usage": {},
+  "test_data": false,
+  "source": ".rlm-runs/acceptance-96df992-retry1/q042/report.json"
+}
