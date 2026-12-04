@@ -5,9 +5,47 @@ router. It splits the answer into factual claims, checks every citation against 
 (`data/processed/full-v1/chunks.parquet`), checks whether each cited chunk was in the evidence given to the
 generation model, and records a support verdict per claim. Strategy code is not changed.
 
-Status: complete. Extraction, provenance, the interface, the dataset tooling, the labeling guidelines, the LLM
-claim judge (`verification/judge.py`, prompt `j2`, frozen) and its evaluation are in place. Results are in
-section 6.
+## Summary
+
+**What it does.**
+- Splits an answer into factual claims: sentences, bullets and table rows.
+- Checks each citation against the canonical corpus, and whether it was among the evidence given to the
+  generation model.
+- Asks an LLM judge (Claude Sonnet 4.5, prompt `j2`) whether the cited evidence supports each claim. The labels
+  are `supported`, `partially_supported`, `unsupported` and `insufficient_evidence`.
+- If a claim cannot be judged, it is marked `not_checked`, never `supported`.
+- The answer itself is not changed.
+
+**Held-out results** (frozen judge, 2 human reviewers; details in [section 6](#6-results)):
+
+| | All 54 claims | Original 40 claims |
+|---|---|---|
+| Accuracy | 0.759 | 0.800 |
+| Macro-F1 | 0.728 | 0.713 |
+| Judge vs gold kappa | 0.668 | 0.696 |
+| Reviewer vs reviewer kappa | 0.920 | 0.919 |
+| Coverage (claims judged) | 0.981 | 0.975 |
+| `unsupported` recall | 0.562 | 0.800 |
+
+The original 40 leave out the 14 claims added in a later labeling round. Cost was about $0.012 per claim, with
+a mean of 2.3 s per call.
+
+**Main weaknesses** (details in [section 7](#7-known-limitations)):
+- The judge often labels `unsupported` claims as `insufficient_evidence`: 7 of 16 on held-out.
+- Uncited claims are judged poorly: 0.579 accuracy, n = 19.
+- The judge agrees with the gold labels much less than the two reviewers agree with each other.
+- The prompt and some guideline clarifications were tuned on dev errors after labeling.
+- The samples are small and many claims are constructed.
+- Extraction precision is 0.800; recall is 1.000.
+
+**How to use it.**
+- Verify one answer: see [section 2](#2-interface-for-25-and-the-strategies), or
+  [section 8](#8-running-the-verifier-on-saved-strategy-records-note-for-25) for saved strategy records.
+- Reproduce the evaluation: see [section 5](#5-verifier-evaluation). With the response cache, re-scoring needs no
+  paid call:
+  `PYTHONPATH=Code/src python Code/scripts/evaluate_verification.py run --split heldout --cache-only`.
+- The labeling rules are in [section 1](#1-labeling-guidelines), and the dataset workflow in
+  [section 4](#4-claim-dataset-workflow).
 
 ## 1. Labeling guidelines
 
@@ -249,8 +287,24 @@ The judge reuses `rlm.provider.parse_json_object` and `estimate_input_tokens`, `
 `research.budget.BudgetExceededError`, and `capture.CostCappedLLMClient` and `call_cost`. It does not reuse
 `best_window`, because the judge sees the full chunk text, as the labelers did. It does not reuse
 `parse_verdicts`, because that has only three labels, or `JsonClient`, because `ClaudeClient` already serves the
-capture runs. No #25 judge or abstention code exists on any branch yet; the existing abstention pieces are the
-Standard RAG message constants and `evaluation/rag_quality.citation_id_precision`.
+capture runs.
+
+**#25 code (`origin/feat/strategy-evaluation`, reviewed at `1309094`, not merged into `main`).** That branch has
+`evaluation/judge.py` and rule-based abstention in `evaluation/strategy_adapters.py`. Nothing from it was reused
+here. The verifier does not import it, and it was reviewed after the verifier was frozen. They differ as follows:
+
+| | #25 (`evaluation/judge.py`, `strategy_adapters.py`) | This verifier |
+|---|---|---|
+| Unit judged | The whole answer, plus one cited chunk at a time | One extracted claim at a time |
+| Answer judge | `ANSWER_PROMPT`: correctness against the benchmark `expected_answer` (`correct` / `partially_correct` / `incorrect`), an `abstained` flag, and companies claimed | No reference answer. It judges support from evidence only, with 4 labels, and the judge never sees gold data |
+| Citation check | `CITATION_PROMPT`: does this chunk support at least one claim in the answer (yes/no). Validity means the chunk exists in the corpus | Per claim, against that claim's own cited chunks. Provenance also checks metadata, text hash and generation context, separately from support |
+| Uncited claims | Not identified separately; the answer judge grades the whole answer against the reference | Identified, and judged against the generation evidence, or `insufficient_evidence` when that is unknown |
+| Abstention | `detect_abstention`: refusal phrases, fixed messages and status, overridden by the judge's `abstained` flag | Not detected. The extractor only skips fixed abstention and service messages, using the constants imported from `research/` |
+| Failures | Unparsable output raises an error | Provider error, malformed output or budget stop gives `not_checked` with a reason |
+
+The two are complementary. #25 scores answer correctness and abstention, while this verifier scores claim-level
+support and citation provenance. #25 can call `verify_answer` on its records (section 8) without changing
+either module.
 
 ## 4. Claim dataset workflow
 
@@ -278,8 +332,8 @@ python Code/scripts/build_verification_claims.py --answers ~/er-verification-run
 python Code/scripts/verification_data.py labeling-sheet --out-dir ~/er-verification-runs/labeling
 python Code/scripts/verification_data.py merge-labels ~/er-verification-runs/labeling/labels.csv --key ~/er-verification-runs/labeling/labeling-key.csv
 # extraction check: 20 hand-annotated answers
-python Code/scripts/verification_data.py extraction-template --answers <20 answer records> --out data/verification/extraction_check.csv
-python Code/scripts/verification_data.py validate-extraction data/verification/extraction_check.csv --answers data/verification/answers
+python Code/scripts/verification_data.py extraction-template --answers data/verification/extraction_answers --out data/verification/extraction_check.csv
+python Code/scripts/verification_data.py validate-extraction data/verification/extraction_check.csv --answers data/verification/extraction_answers
 ```
 
 - **Answer records.** Each one stores the question, strategy, model, retrieval settings, the final answer,
@@ -565,51 +619,57 @@ The extractor finds every annotated claim. About one span in five that it extrac
 
 ## 7. Known limitations
 
-- **Process notes in older RLM answers.** Many uncited "claims" in the older RLM answer formats are notes
-  about the research process ("Research is incomplete for the requested scope.") or filing labels such as
-  "GOOGL FY2024 filing." Labels with a year are kept because they contain a digit. The extraction check will
-  measure how much this lowers precision.
-- **Generation context.** Only RLM reports in the current format (`inspected_evidence_ids`) carry their
-  generation context. Older RLM answers have context `not_checked`.
-- **Dev context.** Most dev claims come from older-format RLM answers, so their uncited claims cannot be judged
-  against generation evidence. Dev is therefore almost all cited claims. Held-out has 19 uncited claims, 2 of them from the extra round.
-- **Labeling bias from pairs.** A perturbed claim and its parent both appear in the sheet, shuffled apart.
-  Seeing a near-identical claim may hint that one of the two was edited. Label each claim from its own
-  evidence only.
-- **RLM generation evidence.** For RLM, it is the set of chunks inspected during investigation. Synthesis
-  works from findings that cite those chunks.
-- **Held-out `insufficient_evidence`.** Held-out has 6 `insufficient_evidence` claims against the target of 8.
-  This is reported (`below_target_labels`), and no claims were added.
-- **Little dev coverage for two paths.** Dev has 1 `insufficient_evidence` claim, so that class was not tuned
-  on dev. Dev has 1 uncited claim while held-out has 19, so the uncited path (judging against the full
-  generation evidence) is barely tuned. Held-out uncited results measure it close to untuned.
-- **Judge evidence size.** An uncited claim's prompt carries the whole generation evidence. The one dev uncited
-  claim's prompt is about 90k estimated tokens. A prompt over the limit is `not_checked` and is listed in the
-  metrics.
-- **Prompt history.**
-  - `j1` was written from the guidelines alone. On dev it scored 0.762 accuracy and 0.575 macro-F1.
-  - `j2` is one tuning round on `j1`'s dev errors. It covers the four clarifications in section 1. Its rules
-    and examples are general, use invented companies, and contain no dataset text.
-  - Dev results for `j2` are therefore optimistic. Held-out was not read while tuning.
-- **Tuning after labeling.** `j2` and the section 1 "clarifications added after labeling" were both written
-  from dev errors after both reviewers had labeled. The dev `j2` numbers are in-sample. Only held-out measures
-  the frozen judge.
-- **Held-out composition.** Held-out has 6 `insufficient_evidence` claims against the target of 8. Original-40
-  has only 1. 14 held-out claims were added after the first labeling round, to fill that label, and were
-  designed after the first labels were seen. Results are reported with and without them.
-- **Different strategies in dev and held-out.** Dev is all RLM answers (80). Held-out is Standard RAG (14) and
-  Agentic RAG (40). Held-out therefore also measures a shift in answer style, citation density and the use of
-  generation evidence.
+**Data**
+- **Held-out composition.** Held-out has 6 `insufficient_evidence` claims against the target of 8, and the
+  original 40 contain only 1. 14 held-out claims were added after the first labeling round to fill that label.
+  They were designed after the first labels had been seen. Results are reported with and without them, and no
+  further claims were added.
+- **Dev and held-out come from different strategies.** Dev is all RLM answers (80). Held-out is Standard RAG
+  (14) and Agentic RAG (40). Held-out therefore also measures a shift in answer style, citation density and the
+  use of generation evidence.
 - **Many constructed claims.** 60 of 134 claims are constructed (dev 30, held-out 30), mostly rule-based
-  perturbations. Generated claims are almost all `supported` (dev 47 of 50, held-out 21 of 24). Performance on
-  real generated errors is therefore barely measured.
-- **Small samples.** Held-out has 54 claims, and its per-class counts are 23 / 9 / 16 / 6. One claim moves
-  held-out accuracy by 1.9 points. Per-class and subgroup figures (uncited 19, original-40 IE 1) carry wide
-  uncertainty. No confidence intervals are reported.
+  perturbations. Generated claims are almost all `supported` (dev 47 of 50, held-out 21 of 24), so performance
+  on real errors in generated answers is barely measured.
+- **Labeling bias from pairs.** A perturbed claim and its parent both appear in the labeling sheet, shuffled
+  apart. Seeing a near-identical claim may hint that one of the two was edited.
+- **Small samples.** Held-out has 54 claims, with per-class counts of 23 / 9 / 16 / 6. One claim moves held-out
+  accuracy by 1.9 points. Per-class and subgroup figures (uncited n = 19; original-40 `insufficient_evidence`
+  n = 1) carry wide uncertainty. No confidence intervals are reported.
+
+**Tuning**
+- **Tuned on dev after labeling.**
+  - `j1` was written from the guidelines alone. On dev it scored 0.762 accuracy and 0.575 macro-F1.
+  - `j2` and the section 1 "clarifications added after labeling" were both written from `j1`'s dev errors,
+    after both reviewers had labeled. No label was changed.
+  - The dev `j2` numbers (0.912 accuracy) are therefore in-sample. Only held-out measures the frozen judge.
+    Held-out was not read while tuning.
+  - Dev has 1 `insufficient_evidence` claim, so that class was not tuned at all.
+
+**Judge behaviour**
 - **`unsupported` often predicted as `insufficient_evidence`.** Held-out `unsupported` recall is 0.562: 7 of 16
-  were predicted `insufficient_evidence`. See the failures in section 6.
-- **Uncited claims are weak.** On held-out, uncited claims reach 0.579 accuracy and 0.420 kappa (n = 19), against
-  0.857 and 0.797 for cited claims. Dev had one uncited claim, so this path was effectively not tuned.
+  were predicted `insufficient_evidence`. Most are claims about a metric the evidence never reports, where two
+  section 1 rules overlap (see section 6).
+- **Uncited claims are weak.**
+  - On held-out, uncited claims reach 0.579 accuracy and 0.420 kappa (n = 19). Cited claims reach 0.857 and
+    0.797.
+  - Dev has 1 uncited claim, so this path was effectively not tuned. Dev answers are mostly older-format RLM
+    reports without generation evidence, which left dev almost all cited.
+  - 2 of the 19 held-out uncited claims come from the extra round.
+- **Large prompts for uncited claims.** An uncited claim's prompt carries the whole generation evidence. The
+  one dev uncited claim used 68,305 input tokens (the conservative estimate was 94,183, against the
+  100,000-token limit). A prompt over the limit is `not_checked` and is listed in the metrics. None was over the
+  limit in these runs.
+
+**Extraction and context**
+- **Extraction precision is 0.800** (recall 1.000) on 20 answers: 8 RLM, 6 Standard RAG, 6 Agentic RAG.
+  - 16 of the 22 false positives are notes about the research process in RLM answers, such as "Research is
+    incomplete for the requested scope.".
+  - The other 6 are lead-ins with a figure ("Based on AMD's 2023 annual report, …:") and bold filing labels with
+    a year. These are kept because units with a digit are never skipped.
+- **Generation context.** Only Standard RAG and Agentic RAG captures, and RLM reports in the current format
+  (`inspected_evidence_ids`), carry their generation evidence. Older RLM answers have context `not_checked`.
+  For RLM, the generation evidence is the set of chunks inspected during investigation. Synthesis works from
+  findings that cite those chunks.
 
 ## 8. Running the verifier on saved strategy records (note for #25)
 
