@@ -214,14 +214,17 @@ def from_rlm_report(
 ) -> StrategyRecord:
     """``report``: the dict ``run_research`` returns and saves; ``response`` adds chunk metadata.
 
-    Status: ``insufficient_evidence`` when no filing matched the question's scope,
+    Status: ``failed`` when the run reported errors and used no tokens (the model never
+    answered), ``insufficient_evidence`` when no filing matched the question's scope,
     ``incomplete_<reason>`` when a budget stopped the run early (the partial answer is
     still scored), otherwise ``success``. ``error`` carries the first reported run error.
     """
     answer = (_get(response, "answer") if response is not None else None) or report.get("answer") or ""
     assigned = (report.get("scope") or {}).get("assigned_documents") or []
     stopped = (report.get("incomplete") or {}).get("stopped_reason")
-    if not assigned:
+    if report.get("errors") and not report.get("total_tokens"):
+        status = "failed"  # the model never answered (for example aws_authentication)
+    elif not assigned:
         status = "insufficient_evidence"
     elif stopped:
         status = f"incomplete_{stopped}"

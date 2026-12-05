@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 import time
@@ -168,17 +169,24 @@ def dense_index_path(index_dir: Path, embedder: str) -> Path:
     return matches[0]
 
 
+def rlm_report_usable(report: dict) -> bool:
+    """A saved report is reused only if the model actually answered: no run errors and tokens used."""
+    return not report.get("errors") and (report.get("total_tokens") or 0) > 0
+
+
 def run_rlm(args, row, common) -> object:
     rlm_id = f"{args.run_id}-{row['question_id']}"
     report_path = ROOT / ".rlm-runs" / rlm_id / "report.json"
-    if not report_path.exists():
+    stale = report_path.exists() and not rlm_report_usable(json.loads(report_path.read_text(encoding="utf-8")))
+    if not report_path.exists() or stale:
         extra = (["--no-rerank"] if args.retrieval == "hybrid"
                  else ["--rerank-candidates", str(args.rerank_candidates)])
         # Same dense index as Standard and Agentic RAG (rlm.py defaults to data/indexes/full-v1 itself).
         extra += ["--index-path", str(dense_index_path(args.index_dir, args.embedder).relative_to(ROOT))]
         preset = args.rlm_preset or RLM_PRESETS[row["scope"]]
+        env = dict(os.environ, RLM_OVERWRITE="1") if stale else None  # replace a failed earlier attempt
         code = subprocess.call([sys.executable, str(ROOT / "Code/scripts/rlm.py"), "run", preset, rlm_id,
-                                row["question"], *extra], cwd=ROOT)
+                                row["question"], *extra], cwd=ROOT, env=env)
         if not report_path.exists():
             raise RuntimeError(f"rlm.py exited with {code} and wrote no report for {rlm_id}")
     report = json.loads(report_path.read_text(encoding="utf-8"))
@@ -265,7 +273,7 @@ def main(argv=None) -> int:
     if not rows:
         return 0
 
-    if args.provider == "claude" and args.strategy != "rlm":  # rlm.py checks its own setup
+    if args.provider == "claude":
         preflight(args)
 
     corpus = retriever = None

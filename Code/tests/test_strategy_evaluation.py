@@ -408,3 +408,25 @@ def test_run_judge_rejudges_answers_from_an_older_prompt_but_keeps_citations(tmp
     answers, _ = read_judgments(cache)
     assert answers[("r1", "rag", "s1")].prompt_version == ANSWER_PROMPT_VERSION
     assert run_judge(MockJudge(), records, bench.questions, cache, chunk_lookup={"a": chunk}.get) == {}
+
+
+def test_rlm_adapter_marks_runs_without_model_output_as_failed():
+    rec = from_rlm_report(_rlm_report(errors=["aws_authentication"], input_tokens=0, output_tokens=0,
+                                      total_tokens=0, citation_ids=[],
+                                      answer="The research did not produce cited findings for this question."),
+                          run_id="r", provider="bedrock")
+    assert rec.status == "failed" and rec.error == "aws_authentication"
+
+
+def test_run_driver_reuses_only_usable_rlm_reports():
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parents[1] / "scripts" / "run_strategy_eval.py"
+    spec = importlib.util.spec_from_file_location("run_strategy_eval_rlm", path)
+    driver = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(driver)
+
+    assert driver.rlm_report_usable(_rlm_report())
+    assert not driver.rlm_report_usable(_rlm_report(errors=["aws_authentication"], total_tokens=0))
+    assert not driver.rlm_report_usable(_rlm_report(total_tokens=0))
