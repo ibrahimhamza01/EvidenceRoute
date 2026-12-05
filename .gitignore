@@ -230,3 +230,4 @@ __marimo__/
 
 # Issue #25 raw strategy traces (large; regenerate or keep locally)
 /Code/results/strategy_eval/**/raw/
+/Code/results/strategy_eval/**/*.judge-cache/
