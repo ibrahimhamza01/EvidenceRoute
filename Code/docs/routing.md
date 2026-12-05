@@ -155,3 +155,66 @@ Limits: 6.7% of 1,440 explanations exceed a relative convergence delta of 0.05 (
 ### Limitations and next steps
 
 Template-generated training data transferred poorly to the real benchmark questions, and DistilBERT replaced some lexical shortcuts with template-specific ones. Heldout has only 21 questions, so one question changes accuracy by about 5 points. A larger set of real, varied routing questions is the most likely improvement; it is left as future work because the models are frozen after the follow-up.
+
+## Router to strategy integration (Issue #24)
+
+`routing/integration.py` connects the router to the three research strategies:
+
+```
+question -> router (scope, confidence) -> strategy (Standard RAG / Agentic RAG / RLM) -> ResearchResponse with SEC citations
+```
+
+| File | Purpose |
+| --- | --- |
+| `Code/src/evidenceroute/routing/integration.py` | `route_and_run`, `RouterConfig`, `RoutingDecision`, `RoutedResponse`. Strategies are passed in as functions, so this module imports no strategy code. |
+| `Code/src/evidenceroute/routing/strategies.py` | `load_router` and the real strategy functions, built on the public entry points of #15 (`run_standard_rag`, `run_agentic_rag`) and #16 (`rlm.py run`). |
+| `Code/scripts/ask.py` | Command-line entry point. |
+| `Code/tests/test_router_integration.py` | Offline tests with stub strategies, plus an opt-in live smoke test. |
+
+### Running it
+
+```bash
+# Routed, offline (no paid calls). Simple and multi-source questions run with mock LLMs.
+PYTHONPATH=Code/src python Code/scripts/ask.py --question "What was Apple's net sales in fiscal 2023?"
+
+# Routed, live with Claude Sonnet 4.5 on Bedrock (paid; same AWS setup as the #15 and #16 CLIs)
+PYTHONPATH=Code/src python Code/scripts/ask.py --provider claude --question "..."
+
+# Forced strategy (oracle routing for evaluation) and JSON output
+PYTHONPATH=Code/src python Code/scripts/ask.py --strategy agentic --json --question "..."
+```
+
+### Routing policy
+
+- **Router.** `--router logreg` (default) retrains the TF-IDF + logistic regression router on the 44 benchmark dev questions with seed 42 at startup, which reproduces the #18 model (3/21 heldout errors) in milliseconds and needs no saved artifact. `--router naive_bayes` does the same for naive Bayes. `--router transformer` loads a saved DistilBERT router from #23 (`data/models/`, not in Git; train it first).
+- **Mapping.** `simple -> rag`, `multi_source -> agentic`, `corpus_wide -> rlm`. Override with `--map SCOPE=STRATEGY` (repeatable).
+- **Forced strategy.** `--strategy rag|agentic|rlm` skips the router. The record then has `mode: oracle` and no predicted scope.
+- **Low confidence.** `--confidence-threshold T` sends predictions with confidence below `T` to `--fallback-strategy` (default `agentic`, which can handle both single and multi-filing questions) and records `low_confidence` in `fallback_reason`. It is **off by default**: the LogReg confidences on the 21 heldout questions range from 0.33 to 0.50, so a fixed threshold would send most questions to the fallback. Choose `T` on dev questions only.
+- **Failures.** If the chosen strategy raises or is unavailable, the result is an explicit error (`status: error`, the reason in `error`, no citations). With `--fallback-on-error`, the fallback strategy runs instead and `fallback_reason` records `strategy_error` with the original error. A strategy is never switched silently.
+- **Budgets.** Standard RAG and Agentic RAG run under the #15 `ExecutionLimits` (`--max-llm-calls`, `--max-total-tokens`, `--max-execution-seconds`, plus the LLM timeout, output-token and retry settings; defaults match the #15 CLIs). RLM uses its own preset budgets (`--rlm-preset standard|corpus|large`, see the RLM guide).
+- **RLM** runs through `rlm.py run` (its progress output goes to stderr, so `--json` output stays valid) and is read back from `.rlm-runs/<run id>/report.json`; cited chunk IDs are restored to full chunks from the canonical corpus, and an ID missing from the corpus is an error. RLM has no mock mode, so with `--provider mock` a question routed to RLM returns an explicit error unless `--fallback-on-error` is set.
+
+### Recorded metadata
+
+Every result carries the `ResearchResponse` from the strategy (answer, SEC citations with source URLs, strategy) and:
+
+| Field | Meaning |
+| --- | --- |
+| `mode` | `predicted` (router) or `oracle` (forced) |
+| `predicted_scope`, `confidence` | Router output; `null` when forced |
+| `chosen_strategy` | Strategy that produced the answer |
+| `fallback_reason` | Why the mapped strategy was not used; `null` otherwise |
+| `status`, `error` | Strategy status (for example `success`, `no_evidence`, `incomplete_deadline`) or `error` with the reason |
+| `router_seconds`, `strategy_seconds`, `total_seconds` | Per-stage latency |
+| `llm_calls`, `input_tokens`, `output_tokens`, `cost_usd` | Usage as reported by the strategy; `null` when not reported (cost is reported by RLM only) |
+
+`mode`, `predicted_scope`, `confidence`, `chosen_strategy` and `fallback_reason` match the `RoutingInfo` record used by the #25 strategy evaluation.
+
+### Tests
+
+```bash
+PYTHONPATH=Code/src python -m pytest -q Code/tests/test_router_integration.py
+EVIDENCEROUTE_LIVE=1 PYTHONPATH=Code/src python -m pytest -q Code/tests/test_router_integration.py -k live   # paid
+```
+
+One test also runs `ask.py` end to end with mock LLMs over the canonical corpus (skipped when `full-v1` is missing): a simple question reaches Standard RAG, a multi-source question reaches Agentic RAG, both return SEC citations, and a corpus-wide question returns an explicit RLM error. The other offline tests cover every scope, custom mappings, forced strategies, the low-confidence fallback, strategy errors with and without fallback, unavailable strategies, citation pass-through, recorded metadata, config validation, rebuilding an RLM report, and that the default router reproduces the #18 heldout result.
