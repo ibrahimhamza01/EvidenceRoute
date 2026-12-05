@@ -24,6 +24,7 @@ from evidenceroute.research.claude_client import ClaudeClient
 from evidenceroute.research.budget import ExecutionLimits
 from evidenceroute.research.retriever import (
     build_research_retriever,
+    DEFAULT_RERANK_CANDIDATES,
     RETRIEVAL_METHODS,
 )
 from evidenceroute.retrieval import load_chunks
@@ -132,6 +133,10 @@ def main(argv=None):
         choices=RETRIEVAL_METHODS,
         default="bm25",
     )
+    parser.add_argument(
+        "--rerank-candidates", type=int, default=DEFAULT_RERANK_CANDIDATES,
+        help="Hybrid candidates the cross-encoder rescores (hybrid-rerank only).",
+    )
     parser.add_argument("--top-k", type=int, default=5)
     parser.add_argument("--limit", type=int)
     parser.add_argument(
@@ -176,7 +181,10 @@ def main(argv=None):
 
     tools = SECTools(
         corpus,
-        build_research_retriever(corpus, args.retrieval),
+        build_research_retriever(
+            corpus, args.retrieval,
+            rerank_candidates=args.rerank_candidates,
+        ),
     )
 
     report = evaluate(

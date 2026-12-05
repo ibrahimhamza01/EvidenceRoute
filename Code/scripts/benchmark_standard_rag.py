@@ -17,6 +17,7 @@ from evidenceroute.evaluation.metrics import (
 from evidenceroute.retrieval import load_chunks
 from evidenceroute.research.retriever import (
     build_research_retriever,
+    DEFAULT_RERANK_CANDIDATES,
     RETRIEVAL_METHODS,
 )
 
@@ -162,6 +163,10 @@ def main(argv=None):
         default="bm25",
     )
     parser.add_argument(
+        "--rerank-candidates", type=int, default=DEFAULT_RERANK_CANDIDATES,
+        help="Hybrid candidates the cross-encoder rescores (hybrid-rerank only).",
+    )
+    parser.add_argument(
         "--embedder", default="BAAI/bge-small-en-v1.5",
     )
     parser.add_argument(
@@ -203,6 +208,7 @@ def main(argv=None):
         embedder_name=args.embedder,
         index_dir=args.index_dir,
         rebuild=args.rebuild_index,
+        rerank_candidates=args.rerank_candidates,
     )
 
     report = evaluate(
