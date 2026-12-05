@@ -1,0 +1,790 @@
+{
+  "answer_id": "rlm-9438169e-68bffa9aac",
+  "question_id": "q058",
+  "question": "Which company has the largest workforce among the fiscal 2024 filers?",
+  "strategy": "rlm",
+  "model_name": "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+  "retrieval_settings": {
+    "source_format": "rlm_report",
+    "retrieval_mode": "hybrid+rerank"
+  },
+  "answer": "Walmart Inc. had the largest workforce among the 25 fiscal 2024 filers reviewed, employing approximately 2.1 million associates worldwide, with approximately 1.6 million in the U.S. and approximately 0.5 million internationally [chunk:1cbd89ab7bf46778d6b3c1de] [chunk:20addb51b0cba63e6020a66d]. (partially supported) Amazon was the second-largest employer with approximately 1,556,000 full-time and part-time employees as of December 31, 2024 [chunk:c6c0368cdc4c147a1677b381]. The host-verified table shows workforce counts for all 25 companies; one limitation is that Home Depot's fiscal 2024 filing reported workforce data only as of the end of fiscal 2023 (approximately 463,100 associates), not fiscal 2024 [chunk:6fd5950a09c2dc95125513bf]. (partially supported)\n\n**Host-verified values (total employees), sorted by value**\n\n| Company | Value | As of | Source |\n|---|---|---|---|\n| Walmart Inc. | 2.1 million associates | fiscal year 2024 | [chunk:20addb51b0cba63e6020a66d] |\n| AMAZON COM INC | 1,556,000 full-time and part-time employees | December 31, 2024 | [chunk:c6c0368cdc4c147a1677b381] |\n| HOME DEPOT, INC. | 463,100 associates | end of fiscal 2023 | [chunk:6fd5950a09c2dc95125513bf] |\n| UNITEDHEALTH GROUP INC | 400,000 employees | December 31, 2024 | [chunk:c3a2e9687517e795161cf9a6] |\n| COSTCO WHOLESALE CORP /NEW | 333,000 employees | end of 2024 | [chunk:492b5289bb94028dd5b8945b] |\n| JPMORGAN CHASE & CO | 317,233 employees | December 31, 2024 | [chunk:c53aef70a52e6146693eea82] |\n| MICROSOFT CORP | 228,000 people on a full-time basis | June 30, 2024 | [chunk:e7de7e9271bb086e46599108] |\n| BANK OF AMERICA CORP /DE/ | 213,000 employees | December 31, 2024 | [chunk:6a5c90e292d860804577d391] |\n| Alphabet Inc. | 183,323 employees | December 31, 2024 | [chunk:c3230dd019de56903030875c] |\n| Apple Inc. | 164,000 full-time equivalent employees | September 28, 2024 | [chunk:2ba53013ab9625bc3aed0c6f] |\n| JOHNSON & JOHNSON | 139,800 employees | December 29, 2024 | [chunk:8964453c43f0d7139494e363] |\n| CATERPILLAR INC | 112,900 persons | December 31, 2024 | [chunk:9107e4613fdef38264f64313] |\n| INTEL CORP | 108,900 people | December 28, 2024 | [chunk:141cd638d7e5e99e66ec498d] |\n| PROCTER & GAMBLE Co | 108,000 employees | June 30, 2024 | [chunk:1c6f9a35fb464483b63ef954] |\n| CISCO SYSTEMS, INC. | 90,400 employees | July 27, 2024 | [chunk:aea82e733d2d98ebff622de2] |\n| PFIZER INC | 81,000 people | December 31, 2024 | [chunk:01221a9698663908aebb4277] |\n| DEERE & CO | 75,800 employees | October 27, 2024 | [chunk:9270322b0e64e6ff190eddb6] |\n| Meta Platforms, Inc. | 74,067 employees | December 31, 2024 | [chunk:7b118048ac3d867225a93bb0] |\n| EXXON MOBIL CORP | 61 thousand employees | year ended 2024 | [chunk:b75971a787e344a91c25a93c] |\n| GOLDMAN SACHS GROUP INC | 46,500 employees | December 2024 | [chunk:e1f46674b29ee613a1fbb93e] |\n| CHEVRON CORP | 45,298 employees | fiscal year 2024 | [chunk:7932bae393799e2486a2e980] |\n| VISA INC. | 31,600 employees | fiscal 2024 | [chunk:4b9bb3f8a4867556d1ccf318] |\n| NVIDIA CORPORATION | 29,600 employees | end of fiscal year 2024 | [chunk:8b7deb3e2b688baf905dd233] |\n| ADVANCED MICRO DEVICES, INC. | 28,000 employees | December 28, 2024 | [chunk:aaca3fd3e94deccb91193bbf] |\n| CONOCOPHILLIPS | 11,800 employees | year-end 2024 | [chunk:c6153aace95a34b3a8ddaa9f] |\n\nThe largest employers span retail, technology, healthcare, and financial services. Walmart's 2.1 million associates made it substantially larger than Amazon's 1.56 million employees [chunk:1cbd89ab7bf46778d6b3c1de] [chunk:20addb51b0cba63e6020a66d] [chunk:c6c0368cdc4c147a1677b381]. (partially supported) Home Depot reported 463,100 associates at the end of fiscal 2023, with approximately 88.8% in the United States [chunk:6fd5950a09c2dc95125513bf]. UnitedHealth Group employed nearly 400,000 people as of December 31, 2024, including more than 140,000 clinical professionals [chunk:c3a2e9687517e795161cf9a6]. Costco employed 333,000 employees worldwide at the end of fiscal 2024, an increase from 316,000 in 2023, distributed across 219,000 in the United States, 53,000 in Canada, and 61,000 in Other International operations [chunk:492b5289bb94028dd5b8945b]. (partially supported) JPMorgan Chase reported 317,233 employees globally as of December 31, 2024, an increase of 7,307 from the prior year, with 59% located in the United States [chunk:c53aef70a52e6146693eea82].\n\nTechnology companies showed varied workforce sizes and recent changes. Microsoft employed approximately 228,000 people on a full-time basis as of June 30, 2024, with 126,000 in the U.S. and 102,000 internationally [chunk:e7de7e9271bb086e46599108]. Bank of America employed approximately 213,000 employees at December 31, 2024, unchanged from December 31, 2023 [chunk:6a5c90e292d860804577d391] [chunk:dbfeee93198e50a26bbd387d]. Alphabet reported 183,323 employees as of December 31, 2024 [chunk:c3230dd019de56903030875c] [chunk:6cb8bb8d93a9909073f5e0da]. Apple reported approximately 164,000 full-time equivalent employees as of September 28, 2024 [chunk:2ba53013ab9625bc3aed0c6f]. Intel reported 108,900 people as of December 28, 2024 and undertook significant headcount reductions in 2024 as part of a restructuring plan that included employee severance charges of $2.2 billion [chunk:141cd638d7e5e99e66ec498d] [chunk:7029e7ac39b60f869189ffcf] [chunk:427fe7ffef1bc591c8cba399]. AMD reported approximately 28,000 employees as of December 28, 2024 and implemented a restructuring plan in the fourth quarter of 2024 that would reduce its global workforce by approximately 4% [chunk:aaca3fd3e94deccb91193bbf] [chunk:8b49899a7202f216ac9151d3]. NVIDIA reported approximately 29,600 employees as of the end of fiscal 2024, with 22,200 engaged in research and development [chunk:8b7deb3e2b688baf905dd233] [chunk:a6c8581ebcc2479b1daaa2a7].\n\nJohnson & Johnson reported approximately 139,800 employees as of December 29, 2024, an increase from approximately 134,400 as of December 31, 2023 [chunk:8964453c43f0d7139494e363] [chunk:281cc77bbedcee795f93b43c]. Caterpillar employed approximately 112,900 full-time persons as of December 31, 2024, a decrease of 300 from 113,200 as of December 31, 2023, with approximately 51,500 inside the United States and 61,400 outside [chunk:9107e4613fdef38264f64313]. (partially supported) Procter & Gamble reported approximately 108,000 employees as of June 30, 2024, unchanged from the prior year [chunk:1c6f9a35fb464483b63ef954]. Pfizer employed approximately 81,000 people worldwide as of December 31, 2024 [chunk:01221a9698663908aebb4277]. Deere reported approximately 75,800 total employees as of October 27, 2024 [chunk:9270322b0e64e6ff190eddb6]. Meta reported 74,067 employees as of December 31, 2024 [chunk:7b118048ac3d867225a93bb0]. Exxon Mobil reported 61 thousand regular employees at year-end 2024, compared to 62 thousand in both 2023 and 2022 [chunk:b75971a787e344a91c25a93c]. Goldman Sachs reported 46,500 employees as of December 2024 [chunk:e1f46674b29ee613a1fbb93e]. Chevron reported 45,298 employees in fiscal 2024, with 30% in the United States and 69% in International locations [chunk:7932bae393799e2486a2e980]. Visa reported approximately 31,600 employees in fiscal 2024, a 10 percent increase from approximately 28,800 in fiscal 2023 [chunk:4b9bb3f8a4867556d1ccf318]. ConocoPhillips reported approximately 11,800 employees at year-end 2024, with 67% in the U.S. [chunk:c6153aace95a34b3a8ddaa9f].\n\n**Coverage.** Scope: 25 companies, 25 filings (one 10-K per company per fiscal year), fiscal years 2024. Excerpts were reviewed for 25 of 25 assigned filings. Accepted findings cite 25 assigned filings. The sample contains 166 of 8336 eligible chunks. Claim check: 23 supported, 5 partially supported, 0 removed as unsupported, 0 unchecked. 1 optional follow-up investigation(s) were not run. Coverage status: complete. This answer is not an exhaustive review of the assigned filings.",
+  "raw_llm_output": null,
+  "answer_replaced": false,
+  "cited_chunks": [
+    {
+      "chunk_id": "1cbd89ab7bf46778d6b3c1de"
+    },
+    {
+      "chunk_id": "20addb51b0cba63e6020a66d"
+    },
+    {
+      "chunk_id": "c6c0368cdc4c147a1677b381"
+    },
+    {
+      "chunk_id": "6fd5950a09c2dc95125513bf"
+    },
+    {
+      "chunk_id": "c3a2e9687517e795161cf9a6"
+    },
+    {
+      "chunk_id": "492b5289bb94028dd5b8945b"
+    },
+    {
+      "chunk_id": "c53aef70a52e6146693eea82"
+    },
+    {
+      "chunk_id": "e7de7e9271bb086e46599108"
+    },
+    {
+      "chunk_id": "6a5c90e292d860804577d391"
+    },
+    {
+      "chunk_id": "c3230dd019de56903030875c"
+    },
+    {
+      "chunk_id": "2ba53013ab9625bc3aed0c6f"
+    },
+    {
+      "chunk_id": "8964453c43f0d7139494e363"
+    },
+    {
+      "chunk_id": "9107e4613fdef38264f64313"
+    },
+    {
+      "chunk_id": "141cd638d7e5e99e66ec498d"
+    },
+    {
+      "chunk_id": "1c6f9a35fb464483b63ef954"
+    },
+    {
+      "chunk_id": "aea82e733d2d98ebff622de2"
+    },
+    {
+      "chunk_id": "01221a9698663908aebb4277"
+    },
+    {
+      "chunk_id": "9270322b0e64e6ff190eddb6"
+    },
+    {
+      "chunk_id": "7b118048ac3d867225a93bb0"
+    },
+    {
+      "chunk_id": "b75971a787e344a91c25a93c"
+    },
+    {
+      "chunk_id": "e1f46674b29ee613a1fbb93e"
+    },
+    {
+      "chunk_id": "7932bae393799e2486a2e980"
+    },
+    {
+      "chunk_id": "4b9bb3f8a4867556d1ccf318"
+    },
+    {
+      "chunk_id": "8b7deb3e2b688baf905dd233"
+    },
+    {
+      "chunk_id": "aaca3fd3e94deccb91193bbf"
+    },
+    {
+      "chunk_id": "c6153aace95a34b3a8ddaa9f"
+    },
+    {
+      "chunk_id": "dbfeee93198e50a26bbd387d"
+    },
+    {
+      "chunk_id": "6cb8bb8d93a9909073f5e0da"
+    },
+    {
+      "chunk_id": "7029e7ac39b60f869189ffcf"
+    },
+    {
+      "chunk_id": "427fe7ffef1bc591c8cba399"
+    },
+    {
+      "chunk_id": "8b49899a7202f216ac9151d3"
+    },
+    {
+      "chunk_id": "a6c8581ebcc2479b1daaa2a7"
+    },
+    {
+      "chunk_id": "281cc77bbedcee795f93b43c"
+    }
+  ],
+  "generation_evidence": [
+    {
+      "chunk_id": "2ba53013ab9625bc3aed0c6f",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "f561b32e393a7fa52c88fcb7",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "2be49b9e36ea5a47d5ba0896",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "70bd4e3a88bf33a9b59b578e",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "89e1fa5cb79e3a14f1894597",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "5f4b2b87a09f06e2f46fd9e1",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "aaca3fd3e94deccb91193bbf",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "8b49899a7202f216ac9151d3",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "9c1ec90099c08726982637f6",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "2df68fdb3b6ab7c589c7f177",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "c53098280dae6eccba22a348",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "80129b1f0d2e1dc0a878f0e3",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "c6c0368cdc4c147a1677b381",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "59a7f66dc998b284b6f8c19c",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "f280fa952aa8fdae23e89426",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "687c053d807f6f5c1d9f457e",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "0be25012d5a69ed357e2aadc",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "e676a1bb0682753c4466e458",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "6a5c90e292d860804577d391",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "f660daa9ebcf1df8fc929071",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "1158e82306a9ec2d97af96a7",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "dbfeee93198e50a26bbd387d",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "adfbdceef6ab9af02ae5e8a4",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "64bfd55304e5f2f82fcc1a9f",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "9107e4613fdef38264f64313",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "3769c356db28e3db661dfd0a",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "23ca76aa3a5eedb4cb9b1d9c",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "9739675b54c0a7b63382f6a2",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "24a94aa86b954db95e40472d",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "a9e000e7251404b5d77c95a1",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "c6153aace95a34b3a8ddaa9f",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "fd87b2c31354b5d14129f4a6",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "45319614241a7698276126ff",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "0fb57bee88e60797024a84bc",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "71b16282e2121a496717b005",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "7e285008d5bb0fcf85e2e364",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "492b5289bb94028dd5b8945b",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "09d6e7fae8a7cd9acbfca1de",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "3a949caca0cd09c30659b063",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "df3f0779966e909a8f7fa01b",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "468d1cd94e449257b24a8cef",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "04914c5655fd1973eac2bdc0",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "aea82e733d2d98ebff622de2",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "64431b373109d4ca3adf2888",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "39d435e7d7fed3b48e126756",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "345892da69e7ce393c2b03b4",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "2981ba23d315d75a62775bab",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "423ad0ecfa9d1bee91a7321d",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "7932bae393799e2486a2e980",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "1e6f4939cac4ddf06c11b5f2",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "5c3a32df255af8ee443a06ff",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "60fbec392f839c41ab9f1624",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "202c3325fe7b94a44b5e757c",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "0e13eca82295cf1c4d11bf5a",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "9270322b0e64e6ff190eddb6",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "60e2cd1eda7f2cff19c68356",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "4bf6a4c5f21659ae64036324",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "08abe2704b33ebfcc29452b7",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "19e940ccca5725393d5ed82f",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "31e8dcf92d1d3e912a6920a9",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "c3230dd019de56903030875c",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "475bcee5db6dd4df4b687006",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "3ddd4e8c60b7eabbbf9cb71c",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "6cb8bb8d93a9909073f5e0da",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "d365584bfc81e1f03e24381e",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "2ed7e2e7e24804e40d788482",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "ddbf90a25f1068513eb98ea1",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "f7bb66c7b063b904245e525f",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "e1f46674b29ee613a1fbb93e",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "0dda764b056679a39eab220b",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "3f89e42db60fd97ffd47f4d8",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "1e2b026f6e5ef453a7c7446b",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "6fd5950a09c2dc95125513bf",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "e8f6582253b5124e55265d4c",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "76e93c7e898c6e3e0cf29273",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "2a680257346f5cfa30f497a2",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "bf7bfd442dd76d98d7b7b4e3",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "5f0877206eb88e0504a81ee0",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "141cd638d7e5e99e66ec498d",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "7029e7ac39b60f869189ffcf",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "a538c255d3cbb24e45247c9b",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "0ae31533156cf012a0870d38",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "427fe7ffef1bc591c8cba399",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "914a81c9e82d895999993576",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "8964453c43f0d7139494e363",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "10a32c603197bf338f761d48",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "334ff7e854ac9ffe98fc990c",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "2398bb4dbe56d1d2229b703b",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "281cc77bbedcee795f93b43c",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "c554b2e6474c027af291e6c6",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "c53aef70a52e6146693eea82",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "556727b5754594286c5c0638",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "3d99300898610cfb1051790e",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "de05124495994da631eb7fa6",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "f030a0041a23ff23edc81cb9",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "28f21c745043f6fac7c4fb72",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "ad1a0795de60b200989e6015",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "15dc841221bd704f56edb588",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "e5f86a2fb80668bd3138425a",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "512dc157c018790125f70475",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "7b118048ac3d867225a93bb0",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "7372f82b1397ee142e6e19d9",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "e7de7e9271bb086e46599108",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "1b3e2202a1ff0ab18a477ac1",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "3c7915e3f84a99df9064d748",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "5b619c1a6eaad3bc1998f1de",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "15d36be99050cba142edac45",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "727d9da3590b1c7a342eadb3",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "8b7deb3e2b688baf905dd233",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "a6c8581ebcc2479b1daaa2a7",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "85a343c6996a2ae563a1a0c6",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "e618b19387b3ca4c6be61b8f",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "20cb5cd3bf85785d384995e9",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "456243207f0328a611d5aaa9",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "01221a9698663908aebb4277",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "b7fd934856f160a5ab7c1bf6",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "e208e18821a1f1357271fbae",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "66e004f3c3907e38595858b9",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "da40a0491c15040bd251240a",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "f06c77242fdd3fc3245baf4e",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "1c6f9a35fb464483b63ef954",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "5c0720659e9f08bcc5072b4b",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "c4c73afac7d6290372d5d816",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "146d6ac5f8f6cbbddf3ab40b",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "20496f14d287777e5a953dbb",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "2d6b9098ba6f91ffe1da709c",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "0f79643e0fcf92860e2c07e0",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "c3a2e9687517e795161cf9a6",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "80a24af84cf636e3257a1331",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "31229f6caf21d2b163a99ad0",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "a12d52c90894146607841e98",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "37912e4c6f7b12a00bc95b51",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "4b9bb3f8a4867556d1ccf318",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "34903f536b8a2a8f8d513594",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "ebca04e5c6d0fae9b73835a5",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "697ffb517c5f89435a24f97c",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "e4c3ae93dae7f6e600538180",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "2bdabb0c5c523c3df774abde",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "1cbd89ab7bf46778d6b3c1de",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "3cedf07f7fea4e1607f9e46e",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "20addb51b0cba63e6020a66d",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "595fd89d24e1ce1fa8608d16",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "3ed735b420757c58a90dbdd1",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "76161f569b6a8a57b9be3ecb",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "b75971a787e344a91c25a93c",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "c4e3f464f93292c2e2fbdd45",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "a53ad968e107ebc0e17b6c49",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "d681a0717d0248e7348e23a1",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "02092a4d2d53d58f895bbcd6",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "58eefd74eb6d04b4745e6b42",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "fbc207a251a75ebfae360c29",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "e9a054dc83bf04c2a4f8aa43",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "3f84b907b00505d98d1a4544",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "3a521f8b18a2e15bf54fb63e",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "53cc9a5b7d5dd09c68cabab8",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "55161f090727b44b7f42f873",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "38beb19fe6ce383e3e3a2892",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "bc7169229b526f24ee513b1a",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "2ce4f9600abd03bcf7f19702",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "5b05c540f3fab4f89359804d",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "3d98ed6e9369444437528e89",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "1871e0bd6c91b2755f7c65c3",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "59a94e302ebe4b19f31bb79c",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "8591bdf20abf870d4a2dc5bd",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "9355170248df8180240aec83",
+      "text_sha256": null
+    },
+    {
+      "chunk_id": "6beea84ba97e9f82ef3e3055",
+      "text_sha256": null
+    }
+  ],
+  "corpus_fingerprint": null,
+  "usage": {
+    "input_tokens": 116191,
+    "output_tokens": 10819,
+    "approximate_cost_usd": 0.561944,
+    "latency_seconds": 75.430868
+  },
+  "test_data": false,
+  "source": ".rlm-runs/q058/report.json"
+}

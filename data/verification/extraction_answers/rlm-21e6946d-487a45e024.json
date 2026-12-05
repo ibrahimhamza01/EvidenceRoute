@@ -1,0 +1,48 @@
+{
+  "answer_id": "rlm-21e6946d-487a45e024",
+  "question_id": null,
+  "question": "How large was Costco's workforce at the end of fiscal 2024, and where do most of those employees work?",
+  "strategy": "rlm",
+  "model_name": null,
+  "retrieval_settings": {
+    "source_format": "rlm_report"
+  },
+  "answer": "The reviewed evidence supports a partial answer.\n\nCostco's total workforce was 333,000 employees at the end of fiscal 2024. [chunk:df3f0779966e909a8f7fa01b] [chunk:492b5289bb94028dd5b8945b]\n\nMost of Costco's employees work in membership warehouses and distribution channels, where approximately 95% of employees are located. Geographically, the United States represented the largest employee segment with 219,000 employees out of the 333,000 total. [chunk:492b5289bb94028dd5b8945b]",
+  "raw_llm_output": null,
+  "answer_replaced": false,
+  "cited_chunks": [
+    {
+      "chunk_id": "df3f0779966e909a8f7fa01b",
+      "document_id": "0000909832_0000909832-24-000049",
+      "company_name": "COSTCO WHOLESALE CORP /NEW",
+      "ticker": "COST",
+      "fiscal_year": 2024,
+      "section_id": "item_1",
+      "section_name": "Business",
+      "chunk_index": 8,
+      "char_start": 10793,
+      "char_end": 12502,
+      "source_url": "https://www.sec.gov/Archives/edgar/data/909832/000090983224000049/cost-20240901.htm",
+      "text_sha256": "7e0ed93c80057217ad42634399ea9c75758ed2bba196e8ee9f5cb052c7ff3307"
+    },
+    {
+      "chunk_id": "492b5289bb94028dd5b8945b",
+      "document_id": "0000909832_0000909832-24-000049",
+      "company_name": "COSTCO WHOLESALE CORP /NEW",
+      "ticker": "COST",
+      "fiscal_year": 2024,
+      "section_id": "item_1",
+      "section_name": "Business",
+      "chunk_index": 7,
+      "char_start": 9427,
+      "char_end": 10993,
+      "source_url": "https://www.sec.gov/Archives/edgar/data/909832/000090983224000049/cost-20240901.htm",
+      "text_sha256": "b77cbd882740b3d4d98d40cb86c4442b2f037cf3a074c40d9bebea29181f5b8a"
+    }
+  ],
+  "generation_evidence": null,
+  "corpus_fingerprint": null,
+  "usage": {},
+  "test_data": false,
+  "source": ".rlm-runs/comprehensive-04f39f1-20261129-094836/q010/report.json"
+}

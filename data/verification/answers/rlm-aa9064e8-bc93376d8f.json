@@ -1,0 +1,48 @@
+{
+  "answer_id": "rlm-aa9064e8-bc93376d8f",
+  "question_id": null,
+  "question": "Which employed more people at the end of 2024, JPMorganChase or Bank of America, and by roughly how many?",
+  "strategy": "rlm",
+  "model_name": null,
+  "retrieval_settings": {
+    "source_format": "rlm_report"
+  },
+  "answer": "JPMorganChase had 317,233 employees globally as of December 31, 2024. [chunk:c53aef70a52e6146693eea82]\n\nBank of America employed approximately 213,000 employees at December 31, 2024. [chunk:6a5c90e292d860804577d391]\n\nJPMorganChase employed more people than Bank of America at the end of 2024, by approximately 104,000 employees. [chunk:c53aef70a52e6146693eea82] [chunk:6a5c90e292d860804577d391]\n\nJPMorganChase employed more people than Bank of America at the end of 2024, by roughly 104,000 employees. [chunk:c53aef70a52e6146693eea82] [chunk:6a5c90e292d860804577d391]\n\nStill unresolved—difference in employee count.",
+  "raw_llm_output": null,
+  "answer_replaced": false,
+  "cited_chunks": [
+    {
+      "chunk_id": "c53aef70a52e6146693eea82",
+      "document_id": "0000019617_0000019617-25-000270",
+      "company_name": "JPMORGAN CHASE & CO",
+      "ticker": "JPM",
+      "fiscal_year": 2024,
+      "section_id": "item_1",
+      "section_name": "Business",
+      "chunk_index": 25,
+      "char_start": 33557,
+      "char_end": 35292,
+      "source_url": "https://www.sec.gov/Archives/edgar/data/19617/000001961725000270/jpm-20241231.htm",
+      "text_sha256": "4a828ec0547748456717d25df265229648eb34bc2ebf68c14b472ed34bd39bc4"
+    },
+    {
+      "chunk_id": "6a5c90e292d860804577d391",
+      "document_id": "0000070858_0000070858-25-000139",
+      "company_name": "BANK OF AMERICA CORP /DE/",
+      "ticker": "BAC",
+      "fiscal_year": 2024,
+      "section_id": "item_1",
+      "section_name": "Business",
+      "chunk_index": 5,
+      "char_start": 6598,
+      "char_end": 8349,
+      "source_url": "https://www.sec.gov/Archives/edgar/data/70858/000007085825000139/bac-20241231.htm",
+      "text_sha256": "1670780a204335bcedcf1416ec92690bb4d0fbed8d7c85fe68bfb3f901de52fb"
+    }
+  ],
+  "generation_evidence": null,
+  "corpus_fingerprint": null,
+  "usage": {},
+  "test_data": false,
+  "source": ".rlm-runs/reliability-2063756-20261130-001349/q034/report.json"
+}

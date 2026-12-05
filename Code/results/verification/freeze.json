@@ -1,0 +1,21 @@
+{
+  "verifier_version": "0.2.0",
+  "prompt_version": "j2",
+  "model_name": "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+  "config": {
+    "model_name": "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+    "max_output_tokens": 600,
+    "max_input_tokens": 100000,
+    "timeout_seconds": 90.0,
+    "input_usd_per_million": 3.3,
+    "output_usd_per_million": 16.5
+  },
+  "prompt_sha256": "ceb7bb85012f9decc0f93a224e23156d08bbbd5037ea845fbd72ce291cb997c6",
+  "judge_source_sha256": "e131f3995be197a5fdad6194c9de1d47298e79f682ce7d3a294247be598e2cba",
+  "verifier_source_sha256": "d06e3dff36f9b9f036ab9317a1bf1bf61c54e725ccf60eafcd4187ae0b666dcd",
+  "input_builder_sha256": "07bb9f29207e21d351f6633b7a942ce41bd11f1dad4c244bc5dee902b0e017fd",
+  "fingerprint": "2e627ec2e2a86eb71566abe0fca1330125d78b02f0498e335108e6c4eb464519",
+  "frozen_at": "2026-12-04T09:14:13",
+  "dev_run_at": "2026-12-04T09:13:02",
+  "history": []
+}

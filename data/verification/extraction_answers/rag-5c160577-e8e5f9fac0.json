@@ -1,0 +1,81 @@
+{
+  "answer_id": "rag-5c160577-e8e5f9fac0",
+  "question_id": "q008",
+  "question": "How many people did Microsoft employ full time as of June 30, 2024, and how were they split between the U.S. and other countries?",
+  "strategy": "rag",
+  "model_name": "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+  "retrieval_settings": {
+    "method": "hybrid-rerank",
+    "embedder": "sentence-transformers:BAAI/bge-small-en-v1.5#prefix=fb3d45af17fb",
+    "index_path": "data/indexes/full-v1",
+    "hybrid": {
+      "rrf_k": 60,
+      "candidate_k": 50
+    },
+    "rerank": {
+      "enabled": true,
+      "candidate_k": 20,
+      "model_name": "BAAI/bge-reranker-base"
+    },
+    "top_k": 5,
+    "filters": null
+  },
+  "answer": "As of June 30, 2024, Microsoft employed approximately 228,000 people on a full-time basis [chunk:e7de7e9271bb086e46599108]. Of these employees, 126,000 were in the U.S. and 102,000 were internationally [chunk:e7de7e9271bb086e46599108].",
+  "raw_llm_output": "As of June 30, 2024, Microsoft employed approximately 228,000 people on a full-time basis [chunk:e7de7e9271bb086e46599108]. Of these employees, 126,000 were in the U.S. and 102,000 were internationally [chunk:e7de7e9271bb086e46599108].",
+  "answer_replaced": false,
+  "cited_chunks": [
+    {
+      "chunk_id": "e7de7e9271bb086e46599108",
+      "document_id": "0000789019_0000950170-24-087843",
+      "company_name": "MICROSOFT CORP",
+      "ticker": "MSFT",
+      "fiscal_year": 2024,
+      "section_id": "item_1",
+      "section_name": "Business",
+      "chunk_index": 15,
+      "char_start": 19585,
+      "char_end": 21016,
+      "source_url": "https://www.sec.gov/Archives/edgar/data/789019/000095017024087843/msft-20240630.htm",
+      "text_sha256": "50eb66ed816438dd40166c087a179ec4a825bbb1d5a455eb1e30439825e19768"
+    }
+  ],
+  "generation_evidence": [
+    {
+      "chunk_id": "e7de7e9271bb086e46599108",
+      "text_sha256": "50eb66ed816438dd40166c087a179ec4a825bbb1d5a455eb1e30439825e19768"
+    },
+    {
+      "chunk_id": "1d72caaddefdf47a9ac19ac2",
+      "text_sha256": "9e33691f19adbecaf04c8efbe330a2f13fa7781b9e92c5ab61cbf2d39bfc80de"
+    },
+    {
+      "chunk_id": "781c338764a4d7f28b444243",
+      "text_sha256": "96d4a6c2b81ad0bec626fe14e75743821a3bf2c70f251a5c2b5a515df08253bc"
+    },
+    {
+      "chunk_id": "dc0dc95fc59cb9974631d941",
+      "text_sha256": "0082bdc6af95690d149f74bb8899856c267b3b5f7d6de6744126391c05092626"
+    },
+    {
+      "chunk_id": "d21d5d19005de5dbd1667b44",
+      "text_sha256": "80fbe18f594a606548ecc76b25af2d9144adf993879c4853e155b0439aa40745"
+    }
+  ],
+  "corpus_fingerprint": "86667380f1e341e89781cd7f92251cd3afc95b4c6d71356543e2d6a5d31caeb6",
+  "usage": {
+    "llm_calls": 1,
+    "llm_errors": [],
+    "estimated_cost_usd": 0.010332299999999999,
+    "price_usd_per_million": {
+      "input": 3.3,
+      "output": 16.5
+    },
+    "input_tokens": 2701,
+    "output_tokens": 86,
+    "usage_complete": true,
+    "llm_latency_seconds": 1.843,
+    "verification_status": "not_checked"
+  },
+  "test_data": false,
+  "source": "capture:rag"
+}

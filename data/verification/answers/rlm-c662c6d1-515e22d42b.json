@@ -1,0 +1,48 @@
+{
+  "answer_id": "rlm-c662c6d1-515e22d42b",
+  "question_id": null,
+  "question": "How did AMD's Gaming segment revenue change from 2023 to 2024, and what reason did AMD give in each annual report?",
+  "strategy": "rlm",
+  "model_name": null,
+  "retrieval_settings": {
+    "source_format": "rlm_report"
+  },
+  "answer": "In the 2024 annual report, AMD attributed the Gaming net revenue decrease primarily to lower semi-custom product revenue. [chunk:57aa606c8bd45c12183c644d] [chunk:3a2f66db76fdf53dd9739ff0]\n\nStill unresolved—Gaming segment revenue (2023 and 2024); reason for Gaming segment revenue change for AMD FY2023; AMD FY2023.",
+  "raw_llm_output": null,
+  "answer_replaced": false,
+  "cited_chunks": [
+    {
+      "chunk_id": "57aa606c8bd45c12183c644d",
+      "document_id": "0000002488_0000002488-25-000012",
+      "company_name": "ADVANCED MICRO DEVICES, INC.",
+      "ticker": "AMD",
+      "fiscal_year": 2024,
+      "section_id": "item_7",
+      "section_name": "Management's Discussion and Analysis",
+      "chunk_index": 1,
+      "char_start": 1042,
+      "char_end": 2245,
+      "source_url": "https://www.sec.gov/Archives/edgar/data/2488/000000248825000012/amd-20241228.htm",
+      "text_sha256": "d9b888c58893a1983e6750de0e3f5472b7f15cae503330c02b00782a5939422b"
+    },
+    {
+      "chunk_id": "3a2f66db76fdf53dd9739ff0",
+      "document_id": "0000002488_0000002488-25-000012",
+      "company_name": "ADVANCED MICRO DEVICES, INC.",
+      "ticker": "AMD",
+      "fiscal_year": 2024,
+      "section_id": "item_7",
+      "section_name": "Management's Discussion and Analysis",
+      "chunk_index": 4,
+      "char_start": 4879,
+      "char_end": 6386,
+      "source_url": "https://www.sec.gov/Archives/edgar/data/2488/000000248825000012/amd-20241228.htm",
+      "text_sha256": "ad7670be2256a8526b92098d20a2fb97b2ad18bd50e9cb820e08da74707bb9ce"
+    }
+  ],
+  "generation_evidence": null,
+  "corpus_fingerprint": null,
+  "usage": {},
+  "test_data": false,
+  "source": ".rlm-runs/retrieval-ablation-7081949-20261130-033012/lexical/report.json"
+}

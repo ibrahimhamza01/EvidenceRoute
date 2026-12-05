@@ -1,0 +1,62 @@
+{
+  "answer_id": "rlm-ff192423-2823540234",
+  "question_id": null,
+  "question": "Which oil and gas producer did ExxonMobil acquire in 2024, and which did ConocoPhillips acquire?",
+  "strategy": "rlm",
+  "model_name": null,
+  "retrieval_settings": {
+    "source_format": "rlm_report"
+  },
+  "answer": "ExxonMobil acquired Pioneer Natural Resources Company on May 3, 2024. Pioneer is described as an independent oil and gas exploration and production company. The reviewed passages confirm ExxonMobil acquired Pioneer but do not identify which oil and gas producer ConocoPhillips acquired in 2024. [chunk:a8f7232e7d9670bbff5d53a7] [chunk:0feb3761070dcdbc661b3e31]\n\nConocoPhillips completed its acquisition of Marathon Oil Corporation on November 22, 2024. Marathon Oil is described as an independent oil and gas exploration and production company. [chunk:76c1adfe3d9f806d22b33f18]",
+  "raw_llm_output": null,
+  "answer_replaced": false,
+  "cited_chunks": [
+    {
+      "chunk_id": "a8f7232e7d9670bbff5d53a7",
+      "document_id": "0000034088_0000034088-25-000010",
+      "company_name": "EXXON MOBIL CORP",
+      "ticker": "XOM",
+      "fiscal_year": 2024,
+      "section_id": "item_1",
+      "section_name": "Business",
+      "chunk_index": 0,
+      "char_start": 0,
+      "char_end": 1768,
+      "source_url": "https://www.sec.gov/Archives/edgar/data/34088/000003408825000010/xom-20241231.htm",
+      "text_sha256": "fb373a2ae082b0d45e03ef1852a1ea75d3a665dbee9e933c3d4f17bd076a7ee3"
+    },
+    {
+      "chunk_id": "0feb3761070dcdbc661b3e31",
+      "document_id": "0000034088_0000034088-25-000010",
+      "company_name": "EXXON MOBIL CORP",
+      "ticker": "XOM",
+      "fiscal_year": 2024,
+      "section_id": "item_8",
+      "section_name": "Financial Statements and Supplementary Data",
+      "chunk_index": 9,
+      "char_start": 11688,
+      "char_end": 12810,
+      "source_url": "https://www.sec.gov/Archives/edgar/data/34088/000003408825000010/xom-20241231.htm",
+      "text_sha256": "245e5a4322859c860ac8c078fc87c77a4e3f82319552d0fc15ae533e30d05170"
+    },
+    {
+      "chunk_id": "76c1adfe3d9f806d22b33f18",
+      "document_id": "0001163165_0001163165-25-000012",
+      "company_name": "CONOCOPHILLIPS",
+      "ticker": "COP",
+      "fiscal_year": 2024,
+      "section_id": "item_7",
+      "section_name": "Management's Discussion and Analysis",
+      "chunk_index": 1,
+      "char_start": 1430,
+      "char_end": 3198,
+      "source_url": "https://www.sec.gov/Archives/edgar/data/1163165/000116316525000012/cop-20241231.htm",
+      "text_sha256": "f8fb399517c4739c7ac85fe4f0c51b09b5aeac61639349d581ff728449e91973"
+    }
+  ],
+  "generation_evidence": null,
+  "corpus_fingerprint": null,
+  "usage": {},
+  "test_data": false,
+  "source": ".rlm-runs/comprehensive-04f39f1-20261129-094836/q038/report.json"
+}

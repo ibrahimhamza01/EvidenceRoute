@@ -1,0 +1,5 @@
+gold,supported,partially_supported,unsupported,insufficient_evidence,not_checked
+supported,20,2,1,0,0
+partially_supported,0,6,2,0,1
+unsupported,0,0,9,7,0
+insufficient_evidence,0,0,0,6,0

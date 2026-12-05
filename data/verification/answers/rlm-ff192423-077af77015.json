@@ -1,0 +1,62 @@
+{
+  "answer_id": "rlm-ff192423-077af77015",
+  "question_id": null,
+  "question": "Which oil and gas producer did ExxonMobil acquire in 2024, and which did ConocoPhillips acquire?",
+  "strategy": "rlm",
+  "model_name": null,
+  "retrieval_settings": {
+    "source_format": "rlm_report"
+  },
+  "answer": "The reviewed evidence is insufficient to answer the question.\n\nRetained filing excerpts for review. No answer was validated.\nCompleted Acquisition of Marathon Oil Corporation [chunk:76c1adfe3d9f806d22b33f18]\n\nWith the acquisition, we have increased our global operations adding oil, natural gas and LNG activity in Equatorial Guinea to our portfolio. [chunk:bcd5b1026c435056116537c5]\n\nThe principal considerations for our determination that performing procedures relating to the valuation of crude oil and natural gas properties acquired in the Pioneer merger is a critical audit matter are (i) the significant judgment by management, including the use of management’s specialists, when developing the fair value estimate of crude oil and [chunk:d6e27a8d7b47a82564414d14]",
+  "raw_llm_output": null,
+  "answer_replaced": false,
+  "cited_chunks": [
+    {
+      "chunk_id": "76c1adfe3d9f806d22b33f18",
+      "document_id": "0001163165_0001163165-25-000012",
+      "company_name": "CONOCOPHILLIPS",
+      "ticker": "COP",
+      "fiscal_year": 2024,
+      "section_id": "item_7",
+      "section_name": "Management's Discussion and Analysis",
+      "chunk_index": 1,
+      "char_start": 1430,
+      "char_end": 3198,
+      "source_url": "https://www.sec.gov/Archives/edgar/data/1163165/000116316525000012/cop-20241231.htm",
+      "text_sha256": "f8fb399517c4739c7ac85fe4f0c51b09b5aeac61639349d581ff728449e91973"
+    },
+    {
+      "chunk_id": "bcd5b1026c435056116537c5",
+      "document_id": "0001163165_0001163165-25-000012",
+      "company_name": "CONOCOPHILLIPS",
+      "ticker": "COP",
+      "fiscal_year": 2024,
+      "section_id": "item_1",
+      "section_name": "Business",
+      "chunk_index": 14,
+      "char_start": 20660,
+      "char_end": 21700,
+      "source_url": "https://www.sec.gov/Archives/edgar/data/1163165/000116316525000012/cop-20241231.htm",
+      "text_sha256": "fde4277d7b00561e3e04d10cc14a10ee69e413faf9e5e1f4ca47df07a00db244"
+    },
+    {
+      "chunk_id": "d6e27a8d7b47a82564414d14",
+      "document_id": "0000034088_0000034088-25-000010",
+      "company_name": "EXXON MOBIL CORP",
+      "ticker": "XOM",
+      "fiscal_year": 2024,
+      "section_id": "item_8",
+      "section_name": "Financial Statements and Supplementary Data",
+      "chunk_index": 10,
+      "char_start": 12610,
+      "char_end": 13560,
+      "source_url": "https://www.sec.gov/Archives/edgar/data/34088/000003408825000010/xom-20241231.htm",
+      "text_sha256": "6ebd2d3d37da1b29aea18864a55c83aaf0bb6e3a237f36f0857e769db449a6a6"
+    }
+  ],
+  "generation_evidence": null,
+  "corpus_fingerprint": null,
+  "usage": {},
+  "test_data": false,
+  "source": ".rlm-runs/comprehensive-ce7131c-20261129-085048/q038/report.json"
+}
