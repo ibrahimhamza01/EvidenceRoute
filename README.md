@@ -11,3 +11,5 @@ Start with the [Code quick start](Code/README.md) for setup, the canonical 75-fi
 - [RLM-inspired research](Code/docs/rlm.md)
 - [Question routing](Code/docs/routing.md)
 - [Evaluation utilities](Code/docs/evaluation.md)
+
+- [Research application and evidence inspector](Code/docs/research-application.md)

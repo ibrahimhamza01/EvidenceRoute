@@ -27,6 +27,19 @@ class ResearchService:
             if settings.retrieval != "bm25":
                 raise ValueError("Mock mode requires BM25 retrieval.")
 
+        if settings.provider == "claude":
+            if os.getenv("CLAUDE_PROVIDER") != "bedrock":
+                raise ValueError("Live mode requires AWS Bedrock.")
+
+            expected = "us.anthropic.claude-sonnet-4-5-20250929-v1:0"
+
+            if os.getenv("BEDROCK_MODEL_ID") != expected:
+                raise ValueError("Configure Claude Sonnet 4.5 on Bedrock.")
+
+            if settings.retrieval != "bm25":
+                if not settings.index_dir.is_dir():
+                    raise ValueError("Semantic index directory is missing.")
+
         self.settings = settings
         self.router = load_router("logreg")
         self.config = RouterConfig()

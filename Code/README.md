@@ -142,3 +142,16 @@ ANTHROPIC_BASE_URL and ANTHROPIC_MODEL are optional.
 
 See the full-corpus Standard RAG and Agentic RAG guides
 for configuration, benchmarks and validation limitations.
+
+## Research application — Issue #34
+
+EvidenceRoute includes a FastAPI backend and Streamlit research
+interface supporting automatic routing, manual strategy selection,
+background research jobs, paid RLM confirmation, evidence inspection
+and optional claim verification.
+
+Offline fixture mode requires no AWS credentials or paid model calls.
+
+See the [Research application guide](docs/research-application.md)
+for installation, startup, API endpoints, configuration,
+testing and limitations.
