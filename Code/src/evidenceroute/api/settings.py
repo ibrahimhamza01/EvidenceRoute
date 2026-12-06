@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from evidenceroute.routing.strategies import (
     DEFAULT_CHUNKS,
@@ -13,6 +13,7 @@ from evidenceroute.routing.strategies import (
 
 
 class AppSettings(BaseModel):
+    model_config = ConfigDict(frozen=True)
     provider: Literal["mock", "claude"] = "mock"
     corpus_mode: Literal["canonical", "fixture"] = "canonical"
     chunks: Path = DEFAULT_CHUNKS
@@ -34,10 +35,20 @@ class AppSettings(BaseModel):
     def from_env(cls):
         provider = os.getenv("ER_PROVIDER", "mock")
 
+        mode = os.getenv("ER_CORPUS_MODE", "canonical")
+        fixture = (
+            Path(__file__).resolve().parents[3]
+            / "tests/fixtures/research_chunks.jsonl"
+        )
+
+        default_chunks = (
+            fixture if mode == "fixture" else DEFAULT_CHUNKS
+        )
+
         return cls(
             provider=provider,
             corpus_mode=os.getenv("ER_CORPUS_MODE", "canonical"),
-            chunks=Path(os.getenv("ER_CHUNKS", str(DEFAULT_CHUNKS))),
+            chunks=Path(os.getenv("ER_CHUNKS", str(default_chunks))),
             index_dir=Path(os.getenv("ER_INDEX_DIR", str(DEFAULT_INDEX))),
             retrieval=os.getenv(
                 "ER_RETRIEVAL",

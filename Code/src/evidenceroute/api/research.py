@@ -19,6 +19,14 @@ from evidenceroute.routing.strategies import (
 
 class ResearchService:
     def __init__(self, settings: AppSettings):
+        if settings.corpus_mode == "fixture":
+            if settings.provider != "mock":
+                raise ValueError("Fixture mode requires mock execution.")
+
+        if settings.provider == "mock":
+            if settings.retrieval != "bm25":
+                raise ValueError("Mock mode requires BM25 retrieval.")
+
         self.settings = settings
         self.router = load_router("logreg")
         self.config = RouterConfig()
@@ -52,10 +60,10 @@ class ResearchService:
         self,
         request: ResearchRequest,
         *,
-        confirmed: bool = False,
+        confirmed: bool = False, decision: dict | None = None,
     ) -> dict:
         started = perf_counter()
-        decision = self.preview(request)
+        decision = decision or self.preview(request)
         routing_seconds = perf_counter() - started
         chosen = decision["chosen_strategy"]
 
@@ -89,6 +97,15 @@ class ResearchService:
             rlm_preset=s.rlm_preset,
         )
 
+        if s.corpus_mode == "fixture" and s.provider != "mock":
+            raise ValueError("Fixture mode requires mock execution.")
+
+        if s.provider == "mock" and config.retrieval != "bm25":
+            raise ValueError("Mock mode supports BM25 retrieval only.")
+
+        if chosen == "rlm" and s.corpus_mode != "canonical":
+            raise ValueError("RLM requires the canonical corpus.")
+
         strategies = build_strategies(config)
 
         # Only the authorized strategy can execute.
@@ -108,6 +125,7 @@ class ResearchService:
         metadata["retrieved_evidence_ids"] = None
         metadata["inspected_evidence_ids"] = None
         metadata["coverage"] = None
+        metadata.update(result.execution_details)
         metadata["termination"] = result.status
         metadata["cited_evidence_ids"] = [
             chunk.chunk_id for chunk in result.response.citations

@@ -140,12 +140,20 @@ class JobManager:
             request = job.request.model_copy(deep=True)
 
         try:
-            result = self.service.run(request, confirmed=confirmed)
+            result = self.service.run(
+                request,
+                confirmed=confirmed,
+                decision=job.metadata["routing"].copy(),
+            )
 
             with self.lock:
                 job.response = result["response"]
                 job.research_status = result["research_status"]
                 job.metadata = result["metadata"]
+                if job.confirmation:
+                    job.metadata["execution_limits"] = (
+                        job.confirmation.copy()
+                    )
                 job.error = (
                     "Research execution failed."
                     if result["error"] else None
@@ -153,7 +161,7 @@ class JobManager:
                 job.status = (
                     "failed"
                     if result["research_status"] in {
-                        "error", "llm_error", "retrieval_error"
+                        "error", "llm_error", "retrieval_error", "generation_error"
                     }
                     else "completed"
                 )

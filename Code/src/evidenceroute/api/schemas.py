@@ -20,7 +20,7 @@ JobStatus = Literal[
 
 
 class ResearchRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", frozen=True)
 
     question: str = Field(min_length=1, max_length=2000)
     strategy: Strategy = "auto"

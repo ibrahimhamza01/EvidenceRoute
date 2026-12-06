@@ -16,7 +16,7 @@ import os
 import subprocess
 import sys
 import uuid
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from functools import lru_cache
 from pathlib import Path
 
@@ -126,13 +126,23 @@ def rag_strategy(s: StrategySettings) -> StrategyFn:
         retriever = _retriever(s.chunks, s.retrieval, s.index_dir)
         budget = ExecutionBudget(_limits(s))
         metrics = []
+        retrieved = []
         response = run_standard_rag(question, retriever, BudgetedLLMClient(llm, budget), top_k=s.top_k,
-                                    metrics_callback=metrics.append)
+                                    metrics_callback=metrics.append,
+                                    evidence_callback=retrieved.extend)
         status = metrics[0].status if metrics else "success"
         known = budget.usage_complete  # False when the LLM did not report token usage (e.g. mock)
         return StrategyOutput(response=response, status=status, llm_calls=budget.llm_calls,
                               input_tokens=budget.input_tokens if known else None,
-                              output_tokens=budget.output_tokens if known else None)
+                              output_tokens=budget.output_tokens if known else None,
+                              execution_details={
+                                  "retrieved_evidence_ids": [
+                                      r.chunk.chunk_id for r in retrieved
+                                  ],
+                                  "rag_metrics": (
+                                      asdict(metrics[0]) if metrics else None
+                                  ),
+                              })
 
     return run
 
@@ -159,7 +169,25 @@ def agentic_strategy(s: StrategySettings) -> StrategyFn:
         return StrategyOutput(response=ResearchResponse.model_validate(state["response"]),
                               status=state.get("status") or "success", llm_calls=budget.get("llm_calls"),
                               input_tokens=budget.get("input_tokens") if known else None,
-                              output_tokens=budget.get("output_tokens") if known else None)
+                              output_tokens=budget.get("output_tokens") if known else None,
+                              execution_details={
+                                  "retrieved_evidence_ids": [
+                                      r.chunk.chunk_id
+                                      for r in state.get("evidence", [])
+                                  ],
+                                  "research_plan": (
+                                      state["plan"].model_dump(mode="json")
+                                      if state.get("plan") else None
+                                  ),
+                                  "completed_tasks": state.get("completed_tasks"),
+                                  "missing_tasks": state.get("missing_tasks"),
+                                  "task_evidence": state.get("task_evidence"),
+                                  "task_attempts": state.get("task_attempts"),
+                                  "tool_calls": state.get("tool_calls"),
+                                  "iterations": state.get("iteration"),
+                                  "trace": state.get("trace"),
+                                  "errors": state.get("errors"),
+                              })
 
     return run
 
@@ -177,11 +205,11 @@ def rlm_strategy(s: StrategySettings) -> StrategyFn:
         code = subprocess.call([sys.executable, str(RLM_SCRIPT), "run", s.rlm_preset, run_id, question],
                                cwd=ROOT, env=os.environ.copy(), stdout=sys.stderr)
         report_path = RLM_RUNS / run_id / "report.json"
-        if code != 0:
-            raise RuntimeError(f"RLM subprocess failed with exit code {code}")
         if not report_path.exists():
             raise RuntimeError(f"rlm.py exited with code {code} and wrote no report")
         report = json.loads(report_path.read_text(encoding="utf-8"))
+        if code != 0 and not report.get("incomplete"):
+            raise RuntimeError(f"RLM subprocess failed with exit code {code}")
         return rlm_output_from_report(report, question, s.chunks)
 
     return run
@@ -202,7 +230,16 @@ def rlm_output_from_report(report: dict, question: str, chunks: Path = DEFAULT_C
                                 verification_status=report.get("verification_status") or "not_checked")
     return StrategyOutput(response=response, status=f"incomplete_{stopped}" if stopped else "success",
                           llm_calls=report.get("provider_attempts"), input_tokens=report.get("input_tokens"),
-                          output_tokens=report.get("output_tokens"), cost_usd=report.get("approximate_cost_usd"))
+                          output_tokens=report.get("output_tokens"), cost_usd=report.get("approximate_cost_usd"),
+                          execution_details={
+                              "coverage": report.get("coverage"),
+                              "inspected_evidence_ids": report.get(
+                                  "inspected_evidence_ids"
+                              ),
+                              "incomplete": report.get("incomplete"),
+                              "provider_attempts": report.get("provider_attempts"),
+                              "corpus_operations": report.get("corpus_operations"),
+                          })
 
 
 def build_strategies(settings: StrategySettings) -> dict[str, StrategyFn]:

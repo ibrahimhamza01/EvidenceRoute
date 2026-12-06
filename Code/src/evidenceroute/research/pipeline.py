@@ -29,6 +29,7 @@ def run_standard_rag(
     top_k: int = 10,
     filters: ChunkFilter | None = None,
     metrics_callback=None,
+    evidence_callback=None,
 ) -> ResearchResponse:
     """Retrieve relevant SEC evidence and generate a cited answer."""
 
@@ -70,6 +71,9 @@ def run_standard_rag(
 
     if evidence is None:
         evidence = []
+
+    if evidence_callback is not None:
+        evidence_callback(evidence)
 
     llm_results = []
 

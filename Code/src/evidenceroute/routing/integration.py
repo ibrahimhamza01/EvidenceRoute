@@ -39,6 +39,7 @@ class StrategyOutput:
     input_tokens: int | None = None
     output_tokens: int | None = None
     cost_usd: float | None = None
+    execution_details: dict = field(default_factory=dict)
 
 
 StrategyFn = Callable[[str], StrategyOutput]
@@ -96,6 +97,7 @@ class RoutedResponse:
     input_tokens: int | None = None
     output_tokens: int | None = None
     cost_usd: float | None = None
+    execution_details: dict = field(default_factory=dict)
 
     def metadata(self) -> dict:
         r = self.routing
@@ -109,6 +111,7 @@ class RoutedResponse:
             "total_seconds": round(self.total_seconds, 6),
             "llm_calls": self.llm_calls, "input_tokens": self.input_tokens,
             "output_tokens": self.output_tokens, "cost_usd": self.cost_usd,
+            "execution_details": self.execution_details,
         }
 
 
@@ -182,4 +185,5 @@ def route_and_run(
                               status="error", error=error, **common)
     return RoutedResponse(response=output.response, status=output.status, error=None,
                           llm_calls=output.llm_calls, input_tokens=output.input_tokens,
-                          output_tokens=output.output_tokens, cost_usd=output.cost_usd, **common)
+                          output_tokens=output.output_tokens, cost_usd=output.cost_usd,
+                          execution_details=output.execution_details, **common)
