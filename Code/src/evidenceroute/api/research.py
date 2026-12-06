@@ -1,5 +1,8 @@
 """Application adapter for existing research strategies."""
 
+import os
+from time import perf_counter
+
 from evidenceroute.api.schemas import ResearchRequest
 from evidenceroute.api.settings import AppSettings
 from evidenceroute.routing.integration import (
@@ -51,7 +54,9 @@ class ResearchService:
         *,
         confirmed: bool = False,
     ) -> dict:
+        started = perf_counter()
         decision = self.preview(request)
+        routing_seconds = perf_counter() - started
         chosen = decision["chosen_strategy"]
 
         if not self.available()[chosen]:
@@ -61,6 +66,16 @@ class ResearchService:
             raise PermissionError("Paid RLM requires confirmation.")
 
         s = self.settings
+
+        if s.provider == "claude":
+            if os.getenv("CLAUDE_PROVIDER") != "bedrock":
+                raise ValueError("Live mode requires AWS Bedrock.")
+
+            expected = "us.anthropic.claude-sonnet-4-5-20250929-v1:0"
+
+            if os.getenv("BEDROCK_MODEL_ID") != expected:
+                raise ValueError("Configure Claude Sonnet 4.5 on Bedrock.")
+
 
         config = StrategySettings(
             provider=s.provider,
@@ -85,7 +100,20 @@ class ResearchService:
         )
 
         metadata = result.metadata()
+        metadata.update(decision)
         metadata["routing"] = decision
+        metadata["router_seconds"] = routing_seconds
+        metadata["total_seconds"] = perf_counter() - started
+        metadata["requested_strategy"] = request.strategy
+        metadata["top_k"] = config.top_k if chosen != "rlm" else None
+        metadata["execution_limits"] = (
+            {
+                "max_llm_calls": config.max_llm_calls,
+                "max_total_tokens": config.max_total_tokens,
+                "max_seconds": config.max_seconds,
+            }
+            if chosen != "rlm" else None
+        )
         metadata["provider"] = s.provider
         metadata["corpus_mode"] = s.corpus_mode
         metadata["retrieval"] = (
