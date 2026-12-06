@@ -53,7 +53,10 @@ class Segment:
 
 
 def _mask(line: str) -> str:
-    """Hide RLM's inserted "(partially supported)" notes so they neither join nor pollute sentences."""
+    """Hide the "(partially supported)" notes of saved RLM answers so they neither join nor pollute sentences.
+
+    Current RLM answers no longer carry the note; saved answers from earlier runs still do.
+    """
     return line.replace(PARTIAL_NOTE, " " * len(PARTIAL_NOTE))
 
 

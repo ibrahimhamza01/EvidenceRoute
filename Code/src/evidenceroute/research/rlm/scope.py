@@ -234,14 +234,34 @@ def _explicit_sections(question: str, known_sections: set[str]) -> list[str]:
 
 
 def _named_tickers(question: str, companies: dict[str, str]) -> list[str]:
-    normalized_question = _normalize(question)
-    padded = f" {normalized_question} "
+    tokens = _normalize(question).split()
     found = []
     for ticker, name in companies.items():
         ticker_pattern = rf"(?<![A-Za-z0-9]){re.escape(ticker)}(?![A-Za-z0-9])"
-        if re.search(ticker_pattern, question) or any(f" {alias} " in padded for alias in _aliases(name)):
+        if re.search(ticker_pattern, question) or any(_spelled_in(tokens, alias) for alias in _aliases(name)):
             found.append(ticker)
     return sorted(set(found))
+
+
+def _spelled_in(tokens: list[str], alias: str) -> bool:
+    """True when consecutive whole tokens spell the alias, with or without its spaces.
+
+    "jpmorgan chase" matches "JPMorgan Chase", "JPMorganChase" and "J.P. Morgan Chase". A match starts and ends
+    on token boundaries, so an alias never matches inside a longer word ("meta" is not found in "metadata").
+    """
+
+    compact = alias.replace(" ", "")
+    for start in range(len(tokens)):
+        if not compact.startswith(tokens[start]):
+            continue
+        spelled = ""
+        for token in tokens[start:]:
+            spelled += token
+            if len(spelled) >= len(compact):
+                break
+        if spelled == compact:
+            return True
+    return False
 
 
 def _aliases(name: str) -> list[str]:

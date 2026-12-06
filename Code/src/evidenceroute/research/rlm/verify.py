@@ -24,6 +24,7 @@ MAX_UNITS_PER_CALL = 40
 MIN_CALLS, MAX_CALLS = 3, 8
 VERIFY_OUTPUT_TOKENS = 1600
 VERDICTS = {"supported", "partial", "unsupported"}
+# Older RLM answers carried this tag after partial units. New answers do not; readers of saved answers mask it.
 PARTIAL_NOTE = " (partially supported)"
 
 VERIFY_SYSTEM = """You check claims against SEC excerpts. Each numbered unit cites one or more excerpts by their S labels. Judge each unit only from the excerpts it cites. An excerpt may show only a window of a longer passage ("..." marks omitted text).
@@ -80,8 +81,13 @@ def _ids(text: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys(match.group(1) for match in CITATION_PATTERN.finditer(text)))
 
 
-def published_units(answer: str, skip: str = "") -> list[Unit]:
-    """Sentences of the cited prose lines and the cited table rows, except the host-verified table."""
+def published_units(answer: str, skip: str = "", covered: set[str] | frozenset[str] = frozenset()) -> list[Unit]:
+    """Sentences of the cited prose lines and the cited table rows, except the host-verified table.
+
+    A sentence without its own citation is judged against all of its line's citations, except a sentence in
+    ``covered`` (kept by the host because the same-company citation after it ends its paragraph), which is judged
+    against the next citations in its line.
+    """
 
     skipped = {line.strip() for line in skip.splitlines() if line.strip()}
     units: list[Unit] = []
@@ -96,9 +102,14 @@ def published_units(answer: str, skip: str = "") -> list[Unit]:
             if not re.fullmatch(r"\|(?:\s*:?-+:?\s*\|)+", stripped):
                 units.append(Unit(index, 0, len(line.rstrip()), line, line_ids, row=True))
             continue
-        for start, end in sentence_spans(line):
+        spans = sentence_spans(line)
+        sentence_ids = [_ids(line[start:end]) for start, end in spans]
+        for position, (start, end) in enumerate(spans):
             text = line[start:end]
-            units.append(Unit(index, start, end, text, _ids(text) or line_ids))
+            ids = sentence_ids[position]
+            if not ids and " ".join(text.split()) in covered:
+                ids = next((later for later in sentence_ids[position + 1:] if later), ())
+            units.append(Unit(index, start, end, text, ids or line_ids))
     return units
 
 
@@ -225,27 +236,24 @@ def parse_verdicts(data: dict | None, expected: list[int]) -> dict[int, tuple[st
 
 
 def apply_verdicts(answer: str, units: list[Unit]) -> str:
-    """Drop unsupported units and tag partial ones right after their sentence. Unchecked units stay."""
+    """Drop unsupported units. Partial and unchecked units stay as written.
+
+    Verdicts are reported in ``report["verification"]``, not in the answer text.
+    """
 
     lines = answer.splitlines()
     by_line: dict[int, list[Unit]] = {}
     for unit in units:
-        if unit.verdict in {"unsupported", "partial"}:
+        if unit.verdict == "unsupported":
             by_line.setdefault(unit.line, []).append(unit)
     for index, changed in by_line.items():
         line = lines[index]
         for unit in sorted(changed, key=lambda item: item.start, reverse=True):
             if unit.row:
-                if unit.verdict == "unsupported":
-                    line = ""
-                elif PARTIAL_NOTE.strip() not in line:
-                    body = line.rstrip()
-                    line = (body[:-1].rstrip() + PARTIAL_NOTE + " |") if body.endswith("|") else body + PARTIAL_NOTE
-            elif unit.verdict == "unsupported":
+                line = ""
+            else:
                 before = line[:unit.start].rstrip(" \t")
                 keep_space = " " if before and not before.endswith(("-", "*", ">")) and line[unit.end:].strip() else ""
                 line = before + keep_space + line[unit.end:].lstrip(" \t") if line[unit.end:].strip() else before
-            elif PARTIAL_NOTE.strip() not in line[unit.end:unit.end + len(PARTIAL_NOTE) + 1]:
-                line = line[:unit.end] + PARTIAL_NOTE + line[unit.end:]
         lines[index] = "" if not re.sub(r"^[ \t]*(?:[-*•]|\d{1,2}[.)]|>)?[ \t]*", "", line).strip() else line
     return "\n".join(lines)
