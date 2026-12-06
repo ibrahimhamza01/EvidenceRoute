@@ -2329,7 +2329,7 @@ def test_partial_is_marked_unsupported_is_removed_and_unlisted_units_are_kept():
     final = _TWO_BULLETS + "\n- Both companies raised prices together. [chunk:c-alp] [chunk:c-bet]"
     result, _ = _verified_run(final, _verdicts((1, "partial"), (2, "unsupported")))
     answer = result.response.answer
-    assert "- Alpha reported pricing of 10. [chunk:c-alp] (partially supported)" in answer
+    assert "- Alpha reported pricing of 10. [chunk:c-alp]" in answer and "(partially supported)" not in answer
     assert "Beta reported pricing of 12." not in answer
     assert "Both companies raised prices together. [chunk:c-alp] [chunk:c-bet]" in answer      # no verdict: kept
     record = result.report["verification"]
@@ -2342,7 +2342,9 @@ def test_a_number_missing_from_the_cited_text_caps_a_supported_unit_at_partial()
     result, _ = _verified_run("- Alpha reported pricing of 99. [chunk:c-alp]\n" + _TWO_BULLETS.splitlines()[1],
                               _verdicts((1, "supported"), (2, "supported")))
     record = result.report["verification"]
-    assert "pricing of 99. [chunk:c-alp] (partially supported)" in result.response.answer
+    assert "pricing of 99. [chunk:c-alp]" in result.response.answer
+    assert "(partially supported)" not in result.response.answer
+    assert record["details"][0]["verdict"] == "partial"           # the verdict stays in the report
     assert record["numbers_unmatched"] == 1 and record["partial"] == 1 and record["details"][0]["numbers_unmatched"] == ["99"]
     assert result.response.verification_status == "partial"
 
@@ -2760,17 +2762,17 @@ def test_many_sentences_pack_into_few_calls_and_the_riskiest_come_first_when_the
     assert len(capped[0].units) < 60
 
 
-def test_the_tag_goes_right_after_its_sentence_and_only_unsupported_removes_text():
+def test_only_unsupported_removes_text_and_partial_units_are_published_without_a_tag():
     answer = "Alpha rose [chunk:a]. Beta fell [chunk:b]. Gamma stayed flat [chunk:c]. Delta moved [chunk:d].\n- Only [chunk:e]."
     units = claim_check.published_units(answer)
     for unit, verdict in zip(units, ["partial", "unsupported", None, "supported", "unsupported"]):
         unit.verdict = verdict
     assert claim_check.apply_verdicts(answer, units).strip() == (
-        "Alpha rose [chunk:a]. (partially supported) Gamma stayed flat [chunk:c]. Delta moved [chunk:d].")
+        "Alpha rose [chunk:a]. Gamma stayed flat [chunk:c]. Delta moved [chunk:d].")
     rows = "| A | x [chunk:a] |\n| B | y [chunk:b] |"
     cells = claim_check.published_units(rows)
     cells[0].verdict, cells[1].verdict = "partial", "unsupported"
-    assert claim_check.apply_verdicts(rows, cells).splitlines()[0] == "| A | x [chunk:a] (partially supported) |"
+    assert claim_check.apply_verdicts(rows, cells) == "| A | x [chunk:a] |\n"
 
 
 def test_verification_calls_run_concurrently_on_the_shared_pool_and_check_more_than_three_units():
@@ -3194,3 +3196,219 @@ def test_sentence_cleanup_survives_a_citation_only_sentence():
     answer = ("Apple described vendor cyber risk in both years [chunk:c1]. ; [chunk:c2]. ... "
               "Microsoft listed separate supplier security reviews and incident notification duties [chunk:c3].")
     _clean_sentences(answer, scope, RunState())  # used to raise ZeroDivisionError
+
+
+# --- Issue #37: company names without spaces, stated counts, no partial tag, paragraph-end citations ------------
+
+import csv as _csv  # noqa: E402
+from types import SimpleNamespace as _NS  # noqa: E402
+
+from evidenceroute.research.rlm.scope import _aliases, _named_tickers  # noqa: E402
+from evidenceroute.research.rlm.workflow import _check_group_counts  # noqa: E402
+
+_COMPANIES_CSV = Path(__file__).resolve().parents[2] / "data" / "companies.csv"
+_REGISTRY = {row["ticker"]: row["company_name"] for row in _csv.DictReader(_COMPANIES_CSV.open(encoding="utf-8"))}
+
+
+def _registry_filings(year=2024):
+    return [_filing(ticker, year, name) for ticker, name in _REGISTRY.items()]
+
+
+@pytest.mark.parametrize("name", ["JPMorganChase", "JPMorgan Chase", "JPMORGANCHASE", "J.P. Morgan Chase"])
+def test_jpmorgan_resolves_with_or_without_spaces(name):
+    question = f"Which employed more people at the end of 2024, {name} or Bank of America, and by roughly how many?"
+    scope = resolve_scope(question, None, _registry_filings(), set())
+    assert scope.scope_source == "explicit_companies"
+    assert sorted({filing.ticker for filing in scope.filings}) == ["BAC", "JPM"]
+
+
+@pytest.mark.parametrize("ticker", sorted(_REGISTRY))
+def test_every_registry_alias_resolves_to_its_own_company_spaced_or_compact(ticker):
+    aliases = _aliases(_REGISTRY[ticker])
+    assert aliases
+    for alias in aliases:
+        for spelled in (alias, alias.replace(" ", ""), alias.title(), alias.replace(" ", "").upper()):
+            assert _named_tickers(f"What did {spelled} report in 2024?", _REGISTRY) == [ticker], spelled
+
+
+def test_compact_aliases_are_unambiguous_across_the_registry():
+    forms = {}
+    for ticker, name in _REGISTRY.items():
+        for alias in _aliases(name):
+            forms.setdefault(alias.replace(" ", ""), set()).add(ticker)
+    assert all(len(tickers) == 1 for tickers in forms.values())
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("ExxonMobil and Conoco Phillips both reported", ["COP", "XOM"]),
+    ("Wal-Mart and United Health", ["UNH", "WMT"]),
+    ("homedepot and goldmansachs", ["GS", "HD"]),
+    ("metadata governance practices", []),
+    ("artificial intelligence spending", []),
+    ("applesauce and costcutting", []),
+    ("a chevrolet dealership", []),
+    ("a home improvement depot", []),
+    ("johnson controls and general electric", []),
+    ("first national bank of the united states", []),
+    ("deerefield catalog", []),
+    ("HDTV and AMDOCS", []),
+])
+def test_name_matching_stays_on_token_boundaries(text, expected):
+    assert _named_tickers(text, _REGISTRY) == expected
+
+
+def _count_inputs():
+    scope = _NS(filings=_registry_filings())
+    allowed = {f"c-{ticker.lower()}": _NS(ticker=ticker) for ticker in _REGISTRY}
+    return scope, allowed
+
+
+_Q059 = ("{n} companies reported fewer than 30,000 employees in their fiscal 2024 annual reports: ConocoPhillips "
+         "(11,800), Advanced Micro Devices (28,000), and NVIDIA Corporation (29,600) [chunk:c-cop] [chunk:c-amd] "
+         "[chunk:c-nvda]. One company (Home Depot) disclosed only a fiscal 2023 employee count [chunk:c-hd].")
+
+
+def test_a_correct_count_is_not_changed_by_a_later_sentence_about_another_company():
+    scope, allowed = _count_inputs()
+    state = RunState()
+    answer = _Q059.format(n="Three")
+    assert _check_group_counts(answer, allowed, scope, state) == answer
+    assert state.count_fixes == []
+
+
+def test_a_wrong_count_is_corrected_to_the_companies_its_sentence_lists():
+    scope, allowed = _count_inputs()
+    state = RunState()
+    fixed = _check_group_counts(_Q059.format(n="Four"), allowed, scope, state)
+    assert fixed == _Q059.format(n="Three")
+    assert state.count_fixes == [{"before": "Four companies", "after": "Three companies", "kind": "group_corrected",
+                                  "expected": 3}]
+
+
+def test_a_count_is_left_alone_when_named_and_cited_companies_disagree():
+    scope, allowed = _count_inputs()
+    state = RunState()
+    answer = "Four companies employed more people than Apple: Amazon and Walmart [chunk:c-amzn] [chunk:c-wmt]."
+    assert _check_group_counts(answer, allowed, scope, state) == answer and state.count_fixes == []
+
+
+def test_a_fully_partial_answer_is_published_unchanged():
+    answer = "Alpha rose [chunk:a]. Beta fell [chunk:b].\n| A | x [chunk:a] |"
+    units = claim_check.published_units(answer)
+    for unit in units:
+        unit.verdict = "partial"
+    assert claim_check.apply_verdicts(answer, units) == answer
+
+
+# Paragraph-end citations: shapes from the q062 and q063 dev answers, then cases that must still be removed.
+def _paragraph_inputs():
+    scope = resolve_scope("every company", None, _registry_filings(), set())
+    chunks = {
+        "c1": _chunk(_filing("COP", 2024, _REGISTRY["COP"]), "x", "c1"),
+        "c2": _chunk(_filing("COP", 2024, _REGISTRY["COP"]), "y", "c2"),
+        "x1": _chunk(_filing("XOM", 2024, _REGISTRY["XOM"]), "z", "x1"),
+        "n1": _chunk(_filing("NVDA", 2024, _REGISTRY["NVDA"]), "w", "n1"),
+    }
+    return scope, chunks
+
+
+_MARATHON = "**ConocoPhillips** completed the acquisition of Marathon Oil Corporation in November 2024."
+
+
+@pytest.mark.parametrize("paragraph", [
+    _MARATHON + " The transaction was valued at $16.5 billion at close. "
+                "The fair value allocation was not final [chunk:c1] [chunk:c2].",
+    "**NVDA** disclosed approximately 3,700 employees in Israel as of January 28, 2024. "
+    "Many were called up for military duty [chunk:n1].",
+])
+def test_uncited_sentences_are_kept_when_a_same_company_citation_ends_the_paragraph(paragraph):
+    scope, chunks = _paragraph_inputs()
+    state = RunState()
+    assert _clean_sentences(paragraph, scope, state, chunks) == paragraph
+    assert state.sentence_cleanup["uncited_removed"] == 0
+    assert state.sentence_cleanup["kept_by_paragraph_citation"] == paragraph.count(". ")
+
+
+@pytest.mark.parametrize("paragraph,removed", [
+    (_MARATHON + " Fair values were provisional [chunk:c1] [chunk:x1].", _MARATHON),            # mixed companies
+    ("**ExxonMobil** completed the acquisition of Pioneer on May 3, 2024. "
+     "The allocation was not final [chunk:c1].", "**ExxonMobil** completed"),                   # names another company
+    ("The deal was valued at $16.5 billion. ConocoPhillips had not finalized it [chunk:c1] [chunk:c2].",
+     "The deal was valued"),                                                        # company named only after it
+    ("**ConocoPhillips** completed it. Three companies closed deals worth $16.5 billion. It is final [chunk:c1].",
+     "Three companies closed"),                                                     # a group statement
+    ("The remaining 21 companies all exceeded 30,000. Visa reported 31,600 employees [chunk:c1].",
+     "The remaining 21 companies"),                                                 # q059 summary sentence
+    (_MARATHON + " The allocation was not final [chunk:zz].", _MARATHON),                          # unknown chunk
+    (_MARATHON + " The allocation was not final [chunk:c1] [chunk:zz].", _MARATHON),               # partly unknown
+    ("The allocation was not final [chunk:c1]. ConocoPhillips paid $16.5 billion in 2024.",
+     "ConocoPhillips paid $16.5 billion"),                                                         # no later citation
+    ("The allocation was not final [chunk:c1]. The deal closed in November 2024 for $16.5 billion. "
+     "Pioneer was acquired by ExxonMobil [chunk:x1].", "The deal closed"),          # between two companies' citations
+    ("ConocoPhillips had not finalized it [chunk:c1]. The deal closed in November 2024 for $16.5 billion. "
+     "Its value was provisional [chunk:c2].", None),                                # kept: one company throughout
+])
+def test_paragraph_citations_do_not_cover_other_companies_unknown_chunks_or_trailing_text(paragraph, removed):
+    scope, chunks = _paragraph_inputs()
+    state = RunState()
+    cleaned = _clean_sentences(paragraph, scope, state, chunks)
+    if removed is None:
+        assert cleaned == paragraph
+    else:
+        assert removed not in cleaned and state.sentence_cleanup["uncited_removed"] >= 1
+        assert not any(removed in sentence for sentence in state.paragraph_covered)
+
+
+def test_without_known_chunks_the_sentence_level_rule_is_unchanged():
+    scope, _ = _paragraph_inputs()
+    paragraph = _MARATHON + " The allocation was not final [chunk:c1]."
+    assert _MARATHON not in _clean_sentences(paragraph, scope, RunState())
+
+
+def test_only_paragraph_covered_sentences_are_checked_against_the_citations_that_follow_them():
+    line = "Alpha rose 10 percent. Alpha cited demand [chunk:a]. Beta fell 5 percent. Beta cited costs [chunk:b]."
+    uncovered = claim_check.published_units(line)
+    assert [unit.chunk_ids for unit in uncovered] == [("a", "b"), ("a",), ("a", "b"), ("b",)]   # as before
+    covered = claim_check.published_units(line, covered={"Alpha rose 10 percent.", "Beta fell 5 percent."})
+    assert [unit.chunk_ids for unit in covered] == [("a",), ("a",), ("b",), ("b",)]
+    trailing = claim_check.published_units("Alpha rose [chunk:a]. Beta fell 5 percent.", covered={"Beta fell 5 percent."})
+    assert trailing[1].chunk_ids == ("a",)                       # nothing follows: the line's citations, as before
+
+
+def test_a_topic_sentence_is_still_judged_against_every_citation_in_its_paragraph():
+    scope, chunks = _paragraph_inputs()
+    chunks["a1"] = _chunk(_filing("AAPL", 2024, _REGISTRY["AAPL"]), "u", "a1")
+    paragraph = ("Four companies changed wording. Apple revised its supplier section [chunk:a1]. "
+                 "NVIDIA revised its export section [chunk:n1].")
+    state = RunState()
+    cleaned = _clean_sentences(paragraph, scope, state, chunks)
+    assert cleaned == paragraph and state.paragraph_covered == set()
+    topic = claim_check.published_units(cleaned, covered=state.paragraph_covered)[0]
+    assert topic.chunk_ids == ("a1", "n1")
+
+
+def test_the_cleaner_records_the_sentences_a_paragraph_citation_covers():
+    scope, chunks = _paragraph_inputs()
+    state = RunState()
+    paragraph = _MARATHON + " The allocation was not final [chunk:c1] [chunk:c2]."
+    _clean_sentences(paragraph, scope, state, chunks)
+    assert state.paragraph_covered == {_MARATHON}
+    first = claim_check.published_units(paragraph, covered=state.paragraph_covered)[0]
+    assert first.chunk_ids == ("c1", "c2")
+
+
+def test_a_paragraph_lead_survives_publication_and_is_claim_checked():
+    final = ("**Alpha** reported pricing of 10 in 2024. Its filing described the change [chunk:c-alp].\n"
+             "- Beta reported pricing of 12. [chunk:c-bet]")
+    result, _ = _verified_run(final, _verdicts((1, "supported"), (2, "supported"), (3, "supported")))
+    assert "**Alpha** reported pricing of 10 in 2024." in result.response.answer
+    assert result.report["sentence_cleanup"]["kept_by_paragraph_citation"] == 1
+    record = result.report["verification"]
+    assert record["units"] == 3 and record["supported"] == 3 and record["numbers_unmatched"] == 0
+
+
+def test_a_lead_before_a_mixed_company_citation_is_still_removed_in_a_full_run():
+    final = "**Alpha** reported pricing of 10 in 2024. Both described pricing [chunk:c-alp] [chunk:c-bet]."
+    result, _ = _verified_run(final, _verdicts((1, "supported")))
+    assert "reported pricing of 10" not in result.response.answer
+    assert result.report["sentence_cleanup"]["uncited_removed"] == 1

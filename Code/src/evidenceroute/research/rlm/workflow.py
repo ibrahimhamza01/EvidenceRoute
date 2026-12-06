@@ -38,7 +38,7 @@ from evidenceroute.research.rlm.prompts import ANALYSIS_SYSTEM, final_retry_prom
 from evidenceroute.research.rlm.provider import JsonClient, TextCompletion, Transport, estimate_input_tokens
 from evidenceroute.research.rlm.report import write_json, write_jsonl
 from evidenceroute.research.rlm.scope import ResolvedScope, _named_tickers, resolve_scope
-from evidenceroute.research.rlm.sentences import sentence_spans, split_sentences
+from evidenceroute.research.rlm.sentences import sentence_spans
 from evidenceroute.retrieval.hybrid import reciprocal_rank_fusion
 from evidenceroute.schemas import Chunk, Filing, ResearchResponse
 
@@ -148,7 +148,11 @@ class RunState:
     concurrency: int = 1
     last_budget_code: str | None = None
     count_fixes: list[dict] = field(default_factory=list)
-    sentence_cleanup: dict = field(default_factory=lambda: {"uncited_removed": 0, "duplicate_removed": 0, "details": []})
+    sentence_cleanup: dict = field(default_factory=lambda: {
+        "uncited_removed": 0, "duplicate_removed": 0, "kept_by_paragraph_citation": 0, "details": []})
+    # Uncited sentences kept because a same-company citation ends their paragraph (whitespace-normalized text).
+    # The claim check judges only these against that following citation; other uncited sentences use the line.
+    paragraph_covered: set[str] = field(default_factory=set)
     timing: dict = field(default_factory=lambda: {
         "retrieval_seconds": 0.0, "call_seconds_total": 0.0, "call_seconds_max": 0.0,
         "wait_for_retrieval_seconds": 0.0, "investigation_wall_seconds": 0.0, "waves": 0,
@@ -1576,7 +1580,7 @@ def _publish(question: str, state: RunState, scope: ResolvedScope,
     answer, removed = _drop_ungrounded(text, set(allowed))
     state.removed_components.extend(removed)
     answer = _without_empty_markdown(_drop_rejected_results(answer, state).splitlines())
-    answer = _without_empty_markdown(_clean_sentences(answer, scope, state).splitlines())
+    answer = _without_empty_markdown(_clean_sentences(answer, scope, state, allowed).splitlines())
     answer = _check_totals(answer, scope, state)
     answer = _check_group_counts(answer, allowed, scope, state)
     valid = [allowed[ident] for ident in extract_citation_ids(answer)]
@@ -1646,13 +1650,48 @@ _DUPLICATE_SENTENCE = 0.9
 _MIN_DUPLICATE_TOKENS = 8
 
 
-def _clean_sentences(answer: str, scope: ResolvedScope, state: RunState) -> str:
+def _paragraph_citation_covers(spans: list[tuple[int, int]], index: int, line: str, prose: str,
+                               allowed: dict[str, Chunk] | None, companies: dict[str, str]) -> bool:
+    """True when a later citation in the same paragraph line covers this uncited sentence.
+
+    The synthesis prompt asks for evidence markers at the end of each paragraph, so the covering citations are
+    those of the next cited sentence in the line. They cover the sentence only when every cited chunk is a known
+    synthesis chunk, all of them come from one company, the sentence names no other company in scope, and any
+    citations earlier in the line are of that same company (otherwise the sentence could belong to either). The
+    paragraph must name that company at or before the sentence ("**ConocoPhillips** completed ... . The deal
+    was valued at ..."), and a sentence about a group of companies is never covered by one company's citation.
+    """
+
+    if not allowed or _GROUP_NOUN.search(prose):
+        return False
+    earlier = [ident for start, end in spans[:index] for ident in extract_citation_ids(line[start:end])]
+    for start, end in spans[index + 1:]:
+        ids = extract_citation_ids(line[start:end])
+        if not ids:
+            continue
+        if any(ident not in allowed for ident in [*ids, *earlier]):
+            return False
+        tickers = {allowed[ident].ticker for ident in [*ids, *earlier]}
+        if len(tickers) != 1 or not set(_named_tickers(prose, companies)) <= tickers:
+            return False
+        named_so_far = _named_tickers(CITATION_PATTERN.sub(" ", line[:spans[index][1]]), companies)
+        return next(iter(tickers)) in named_so_far
+    return False
+
+
+_GROUP_NOUN = re.compile(r"\b(?:companies|issuers|filers|firms|registrants|corporations)\b", re.IGNORECASE)
+
+
+def _clean_sentences(answer: str, scope: ResolvedScope, state: RunState,
+                     allowed: dict[str, Chunk] | None = None) -> str:
     """Drop uncited factual sentences and repeats, one sentence at a time.
 
-    A citation covers the sentence it sits in or follows, not its whole paragraph. An uncited sentence with a
-    number or an agreement term goes. One that only names a company stays when the next sentence in its
-    paragraph is cited (a topic sentence) or when it is hedged wording. A sentence whose words are almost all
-    in an earlier kept sentence is a repeat, and the first copy stays.
+    A citation covers the sentence it sits in or follows. It also covers the uncited sentences before it in the
+    same paragraph line about the one company its chunks come from, when the paragraph names that company and
+    no other (see ``_paragraph_citation_covers``; needs ``allowed``). Otherwise an uncited
+    sentence with a number or an agreement term goes. One that only names a company stays when the next
+    sentence in its paragraph is cited (a topic sentence) or when it is hedged wording. A sentence whose words
+    are almost all in an earlier kept sentence is a repeat, and the first copy stays.
     """
 
     companies = {filing.ticker: filing.company_name for filing in scope.filings}
@@ -1678,6 +1717,10 @@ def _clean_sentences(answer: str, scope: ResolvedScope, state: RunState) -> str:
                 elif not (_HEDGED.search(prose) or _ABSENCE.search(prose)):
                     if _named_tickers(prose, companies) and not next_cited:
                         reason = "uncited_removed"
+                if reason and _paragraph_citation_covers(spans, index, line, prose, allowed, companies):
+                    reason = None
+                    cleanup["kept_by_paragraph_citation"] += 1
+                    state.paragraph_covered.add(" ".join(text.split()))
             if reason is None and len(words) >= _MIN_DUPLICATE_TOKENS and any(
                     len(words & earlier) / min(len(words), len(earlier)) >= _DUPLICATE_SENTENCE
                     and len(words & earlier) / len(words | earlier) >= 0.5 for earlier in kept_sets if earlier):
@@ -1767,35 +1810,52 @@ _COUNT_WORDS = ("zero one two three four five six seven eight nine ten eleven tw
 
 
 def _check_group_counts(answer: str, allowed: dict, scope: ResolvedScope, state: RunState) -> str:
-    """Make "Four companies did X" agree with the companies the paragraph actually cites.
+    """Make "Four companies did X" agree with the companies listed for it.
 
-    Applies to a count in the first two sentences of a paragraph, the usual shape of a category paragraph. The
-    companies are counted from the paragraph's citations, so name spellings do not matter. A count equal to
-    the whole scope is left to the total check.
+    Applies to a count in the first two sentences of a paragraph. When the count's own sentence lists the
+    companies (it cites or names them), only that sentence is counted, and the count is corrected only when the
+    companies it names and the companies it cites are the same set. Otherwise (a topic sentence such as
+    "Four companies changed wording.") the companies cited in the paragraph are counted. A count equal to the
+    whole scope is left to the total check.
     """
 
     total = len({filing.ticker for filing in scope.filings})
+    companies = {filing.ticker: getattr(filing, "company_name", "") or "" for filing in scope.filings}
     lines = []
     for line in answer.splitlines():
         prose = line.lstrip()
         if not prose or prose.startswith(("|", "#")):
             lines.append(line)
             continue
-        tickers = {allowed[ident].ticker for ident in extract_citation_ids(line) if ident in allowed}
-        head = " ".join(split_sentences(CITATION_PATTERN.sub("", line))[:2])
-        match = _GROUP_COUNT.search(head)
-        number = _spoken_number(match["number"]) if match else None
-        cited = len(tickers)
-        if match and number and cited >= 2 and number != cited and number != total and cited <= len(_COUNT_WORDS) - 1:
+        found = None
+        for start, end in sentence_spans(line)[:2]:
+            match = _GROUP_COUNT.search(CITATION_PATTERN.sub("", line[start:end]))
+            if match:
+                found = (start, end, match)
+                break
+        if found is None:
+            lines.append(line)
+            continue
+        start, end, match = found
+        sentence = line[start:end]
+        cited_here = {allowed[ident].ticker for ident in extract_citation_ids(sentence) if ident in allowed}
+        named = set(_named_tickers(CITATION_PATTERN.sub(" ", sentence), companies)) if any(companies.values()) else set()
+        if cited_here or len(named) >= 2:
+            listed = len(named) if named == cited_here else 0     # the sentence lists its members: both signals agree
+        else:
+            listed = len({allowed[ident].ticker for ident in extract_citation_ids(line) if ident in allowed})
+        number = _spoken_number(match["number"])
+        if number and listed >= 2 and number != listed and number != total and listed <= len(_COUNT_WORDS) - 1:
             word = match["number"]
-            after_number = str(cited) if word.isdigit() else _COUNT_WORDS[cited]
+            after_number = str(listed) if word.isdigit() else _COUNT_WORDS[listed]
             if word[:1].isupper():
                 after_number = after_number.capitalize()
             pattern = re.compile(rf"(?<![\w,-]){re.escape(word)}(\s+{re.escape(match['noun'])}\b)")
-            line, replaced = pattern.subn(lambda found: after_number + found[1], line, count=1)
+            fixed, replaced = pattern.subn(lambda hit: after_number + hit[1], sentence, count=1)
             if replaced:
+                line = line[:start] + fixed + line[end:]
                 state.count_fixes.append({"before": f"{word} {match['noun']}", "after": f"{after_number} {match['noun']}",
-                                          "kind": "group_corrected", "expected": cited})
+                                          "kind": "group_corrected", "expected": listed})
         lines.append(line)
     return "\n".join(lines)
 
@@ -1867,7 +1927,7 @@ def _check_claims(question, answer, valid, state: RunState, budget: Budget, clie
         if finding.calculation:
             exempt.update(float(op["value"]) for op in finding.calculation["operands"])
             exempt.add(float(finding.calculation["result"]))
-    units = claim_check.published_units(answer, state.host_table)
+    units = claim_check.published_units(answer, state.host_table, state.paragraph_covered)
     for unit in units:
         unit.unmatched = claim_check.unmatched_numbers(
             unit.text, [chunks[ident] for ident in unit.chunk_ids if ident in chunks], exempt,
