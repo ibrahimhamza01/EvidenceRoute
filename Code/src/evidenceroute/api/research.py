@@ -100,6 +100,18 @@ class ResearchService:
         )
 
         metadata = result.metadata()
+
+        if result.error:
+            metadata["error"] = "Research execution failed."
+
+        metadata["generation_context_ids"] = None
+        metadata["retrieved_evidence_ids"] = None
+        metadata["inspected_evidence_ids"] = None
+        metadata["coverage"] = None
+        metadata["termination"] = result.status
+        metadata["cited_evidence_ids"] = [
+            chunk.chunk_id for chunk in result.response.citations
+        ]
         metadata.update(decision)
         metadata["routing"] = decision
         metadata["router_seconds"] = routing_seconds
@@ -124,7 +136,12 @@ class ResearchService:
         )
 
         return {
-            "response": result.response,
+            "response": (
+                result.response.model_copy(update={
+                    "answer": "Research execution failed."
+                })
+                if result.error else result.response
+            ),
             "research_status": result.status,
             "metadata": metadata,
             "error": result.error,

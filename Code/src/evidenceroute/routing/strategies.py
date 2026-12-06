@@ -177,6 +177,8 @@ def rlm_strategy(s: StrategySettings) -> StrategyFn:
         code = subprocess.call([sys.executable, str(RLM_SCRIPT), "run", s.rlm_preset, run_id, question],
                                cwd=ROOT, env=os.environ.copy(), stdout=sys.stderr)
         report_path = RLM_RUNS / run_id / "report.json"
+        if code != 0:
+            raise RuntimeError(f"RLM subprocess failed with exit code {code}")
         if not report_path.exists():
             raise RuntimeError(f"rlm.py exited with code {code} and wrote no report")
         report = json.loads(report_path.read_text(encoding="utf-8"))

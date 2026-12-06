@@ -150,6 +150,18 @@ def create_app(settings: AppSettings | None = None):
     def cancel(query_id: str):
         return job_action(require_jobs().cancel, query_id)
 
+    @app.post(
+        "/api/v1/research/{query_id}/verify",
+        response_model=JobResponse,
+        status_code=202,
+    )
+    def verify(query_id: str):
+        return job_action(
+            require_jobs().verify,
+            query_id,
+            require_corpus(),
+        )
+
     return app
 
 

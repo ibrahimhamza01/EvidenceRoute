@@ -7,6 +7,7 @@ from threading import RLock
 from uuid import uuid4
 
 from evidenceroute.api.schemas import JobResponse, ResearchRequest
+from evidenceroute.api.verification import verify_research
 
 logger = logging.getLogger(__name__)
 
@@ -49,7 +50,11 @@ class JobManager:
 
             if len(self.jobs) >= self.max_jobs:
                 for key, job in list(self.jobs.items()):
-                    if job.status in TERMINAL:
+                    if job.status in TERMINAL and (
+                        not job.verification
+                        or job.verification.get("status")
+                        not in {"pending", "running"}
+                    ):
                         del self.jobs[key]
                         break
                 else:
@@ -167,6 +172,55 @@ class JobManager:
                 "error": job.error,
                 "metadata": job.metadata,
             }, default=str))
+
+    def verify(self, query_id, corpus):
+        with self.lock:
+            job = self.jobs[query_id]
+
+            if job.status != "completed" or job.response is None:
+                raise ValueError("Research must complete before verification.")
+
+            if job.verification is not None:
+                return job.model_copy(deep=True)
+
+            job.verification = {"status": "pending"}
+
+            self.executor.submit(
+                self._verify, query_id, corpus
+            )
+
+            return job.model_copy(deep=True)
+
+    def _verify(self, query_id, corpus):
+        with self.lock:
+            job = self.jobs[query_id]
+            job.verification = {"status": "running"}
+            response = job.response.model_copy(deep=True)
+
+        try:
+            report, status = verify_research(
+                response, corpus, self.service.settings
+            )
+
+            with self.lock:
+                job.verification = {
+                    "status": "completed",
+                    "report": report,
+                }
+                job.response.verification_status = status
+
+        except Exception as exc:
+            with self.lock:
+                job.verification = {
+                    "status": "failed",
+                    "error": f"Verification failed: {type(exc).__name__}",
+                }
+
+        logger.info(json.dumps({
+            "query_id": query_id,
+            "event": "verification",
+            "status": job.verification["status"],
+        }))
 
     def close(self):
         with self.lock:
