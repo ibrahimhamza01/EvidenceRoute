@@ -4,6 +4,7 @@ import logging
 import json
 from concurrent.futures import ThreadPoolExecutor
 from threading import RLock
+from time import perf_counter
 from uuid import uuid4
 
 from evidenceroute.api.schemas import JobResponse, ResearchRequest
@@ -40,7 +41,9 @@ class JobManager:
                 if job.request == request and job.status not in TERMINAL:
                     return job.model_copy(deep=True)
 
+            routing_started = perf_counter()
             decision = self.service.preview(request)
+            routing_seconds = perf_counter() - routing_started
             chosen = decision["chosen_strategy"]
 
             if not self.service.available()[chosen]:
@@ -89,7 +92,7 @@ class JobManager:
                     "awaiting_confirmation"
                     if needs_confirmation else "pending"
                 ),
-                metadata={"routing": decision},
+                metadata={"routing": decision, "router_seconds": routing_seconds},
                 confirmation=confirmation,
             )
 
@@ -149,7 +152,9 @@ class JobManager:
             with self.lock:
                 job.response = result["response"]
                 job.research_status = result["research_status"]
+                routing_seconds = job.metadata["router_seconds"]
                 job.metadata = result["metadata"]
+                job.metadata["router_seconds"] = routing_seconds
                 if job.confirmation:
                     job.metadata["execution_limits"] = (
                         job.confirmation.copy()
@@ -207,7 +212,7 @@ class JobManager:
 
         try:
             report, status = verify_research(
-                response, corpus, self.service.settings
+                response, corpus, self.service.settings, metadata=job.metadata
             )
 
             with self.lock:

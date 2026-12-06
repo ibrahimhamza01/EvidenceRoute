@@ -302,3 +302,31 @@ Development validation:
 - The focused regression suite is not the entire repository suite.
 - Deployment, authentication and production infrastructure
   are outside this application implementation.
+
+## Opt-in live validation procedure
+
+Run only with authorized AWS credentials and approval for provider costs.
+
+1. Configure live Bedrock mode as documented above.
+2. Run python Code/scripts/rlm.py check.
+3. Resolve missing credentials or stale indexes before execution.
+4. Start the FastAPI backend and Streamlit frontend.
+5. Check /health and /ready.
+6. Select Standard RAG and submit a NVIDIA risk question.
+7. Inspect the answer, citations, evidence and execution metrics.
+8. Select Agentic RAG and compare NVIDIA and AMD supply chain risks.
+9. Inspect research tasks, tool calls, citations and execution metrics.
+10. Request claim verification and inspect verdicts and separate usage.
+11. Select RLM and submit a corpus-wide research question.
+12. Confirm that execution waits for explicit authorization.
+13. Cancel the first request and confirm no paid execution occurs.
+14. Submit another RLM request and confirm only with cost approval.
+15. Poll until completion and inspect coverage, termination and metrics.
+16. Check that repeated confirmation does not initiate another run.
+
+Live validation was not performed during offline application testing.
+The development environment reported missing AWS credentials and a
+stale dense index. Resolve these prerequisites before live validation.
+
+RLM inspected evidence is distinct from confirmed final-generation
+context and must not be represented as equivalent.
