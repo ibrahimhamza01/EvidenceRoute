@@ -270,7 +270,7 @@ report = verify_answer(question, answer, citations, corpus=corpus, generation_ev
 | `extract_citation_ids`, `CITATION_PATTERN` | `research/citations.py` | citation markers |
 | `sentence_spans` | `research/rlm/sentences.py` | sentence splitting (abbreviations, numbers, markers) |
 | `unmatched_numbers` (uses `findings.number_in_text`) | `research/rlm/verify.py` | number signal |
-| `PARTIAL_NOTE` | `research/rlm/verify.py` | ignore RLM's "(partially supported)" tags |
+| `PARTIAL_NOTE` | `research/rlm/verify.py` | ignore the "(partially supported)" tags in saved RLM answers (current RLM answers no longer carry them) |
 | `ABSTENTION_MESSAGE`, `BUDGET_ERROR_MESSAGE`, `SERVICE_ERROR_MESSAGE`, `RETRIEVAL_ERROR_MESSAGE` | `research/standard_rag.py`, `research/pipeline.py` | skip fixed messages |
 | `SYSTEM_PROMPT` | `research/prompts.py` | find the Agentic RAG synthesis call |
 | `ChunkCorpus`, `load_chunks`, `build_hybrid_retriever`, `build_reranking_retriever`, `RerankConfig`, `HybridConfig` | `retrieval/` | corpus and the agreed retrieval |
