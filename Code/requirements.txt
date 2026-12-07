@@ -16,3 +16,9 @@ google-genai>=1,<2
 
 anthropic>=2.14,<3
 langgraph>=1.2,<2
+
+# Research application (Issue #34)
+fastapi>=0.115,<1
+uvicorn>=0.30,<1
+streamlit>=1.57,<2
+httpx>=0.27,<1
