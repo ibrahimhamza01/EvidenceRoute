@@ -119,6 +119,30 @@ def test_research(client, strategy):
         assert job["metadata"]["routing"]["predicted_scope"]
 
 
+@pytest.mark.parametrize("strategy", ["rag", "agentic"])
+def test_execution_details_not_duplicated(client, strategy):
+    response = client.post(
+        "/api/v1/research",
+        json={
+            "question": "What export control risks did NVIDIA disclose?",
+            "strategy": strategy,
+        },
+    )
+
+    assert response.status_code == 202
+
+    job = wait_for_job(
+        client, response.json()["query_id"]
+    )
+    metadata = job["metadata"]
+
+    assert job["status"] == "completed"
+    # Execution details appear once, flattened at the top level.
+    assert "execution_details" not in metadata
+    assert isinstance(metadata["retrieved_evidence_ids"], list)
+    assert metadata["retrieved_evidence_ids"]
+
+
 def test_unknown_query(client):
     assert client.get(
         "/api/v1/research/unknown"

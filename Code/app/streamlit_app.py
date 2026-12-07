@@ -59,19 +59,6 @@ with st.sidebar:
     if provider == "mock":
         st.info("Offline mock mode — no paid model calls.")
 
-    available = readiness.get("strategies", {})
-
-    options = ["auto"] + [
-        name for name in ["rag", "agentic", "rlm"]
-        if available.get(name, False)
-    ]
-
-    strategy = st.selectbox(
-        "Research strategy",
-        options,
-        format_func=lambda name: STRATEGIES[name],
-    )
-
     st.divider()
     st.subheader("Example questions")
 
@@ -182,7 +169,11 @@ def show_job(job):
                 st.rerun()
 
         elif status in {"pending", "running"}:
-            st.info(f"Research status: {status}")
+            st.status(
+                "Research queued..." if status == "pending"
+                else "Researching...",
+                state="running",
+            )
 
             if status == "pending":
                 if st.button(
@@ -271,8 +262,11 @@ def show_job(job):
                 st.error(verification.get("error"))
 
             else:
-                st.info(
-                    f"Verification: {verification['status']}"
+                st.status(
+                    "Verification queued..."
+                    if verification["status"] == "pending"
+                    else "Verifying claims...",
+                    state="running",
                 )
 
         with st.expander("Execution inspector"):
@@ -314,10 +308,26 @@ def research_history():
 
 research_history()
 
-question = st.chat_input(
-    "Ask a question about SEC filings...",
-    disabled=st.session_state.active_query is not None,
-)
+available = readiness.get("strategies", {})
+
+options = ["auto"] + [
+    name for name in ["rag", "agentic", "rlm"]
+    if available.get(name, False)
+]
+
+with st.bottom:
+    strategy = st.selectbox(
+        "Research strategy",
+        options,
+        index=0,
+        format_func=lambda name: STRATEGIES[name],
+        label_visibility="collapsed",
+    )
+
+    question = st.chat_input(
+        "Ask a question about SEC filings...",
+        disabled=st.session_state.active_query is not None,
+    )
 
 if question and question.strip():
     try:

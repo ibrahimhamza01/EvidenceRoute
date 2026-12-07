@@ -130,6 +130,8 @@ class ResearchService:
         )
 
         metadata = result.metadata()
+        # Execution details are flattened into the top level below.
+        metadata.pop("execution_details", None)
 
         if result.error:
             metadata["error"] = "Research execution failed."

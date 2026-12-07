@@ -111,12 +111,37 @@ export BEDROCK_REGION=us-east-1
 export BEDROCK_MODEL_ID=us.anthropic.claude-sonnet-4-5-20250929-v1:0
 ```
 
-Prepare and validate the index using the existing retrieval and RLM guides.
+Prepare and validate the RLM index using the existing retrieval and RLM guides.
 
 ```bash
 python Code/scripts/rlm.py check
 python Code/scripts/rlm.py build-index
 ```
+
+Standard RAG and Agentic RAG use a separate dense index.
+`rlm.py build-index` writes its index directly to `data/indexes/full-v1`,
+while the research application stores its index in an embedder-specific
+subfolder of that directory (for example
+`data/indexes/full-v1/sentence-transformers_BAAI_bge-small-en-v1.5#prefix=…`).
+Building one does not build the other.
+
+If the application index is missing or stale, the first RAG or Agentic
+request builds it inline, which can take many minutes. Pre-build it from
+the repository root before starting the backend:
+
+```bash
+python - <<'PY'
+from evidenceroute.research.retriever import build_research_retriever
+from evidenceroute.retrieval import load_chunks
+
+corpus = load_chunks("data/processed/full-v1/chunks.parquet")
+build_research_retriever(corpus, "hybrid-rerank", index_dir="data/indexes/full-v1")
+PY
+```
+
+This makes no paid model calls. It reuses an up-to-date index and rebuilds
+only when the stored manifest is missing or differs. If `ER_INDEX_DIR` is
+set, pass the same directory as `index_dir`.
 
 Index preparation may require model downloads and substantial resources.
 Live research and claim verification incur provider charges.
@@ -288,6 +313,16 @@ Development validation:
 - Environment-based fixture startup passed.
 - Canonical mock API and Streamlit browser smoke tests passed.
 
+Live Bedrock validation (Claude Sonnet 4.5, canonical corpus):
+
+- Passed: Standard RAG, Agentic RAG, RLM and claim verification.
+- Passed at the API level: cancellation, and repeated confirmation
+  not dispatching another run.
+- Not tested: automatic routing to RLM and the Streamlit
+  cancel button.
+- Claim verification coverage was partial because the $0.10
+  verification cost cap was reached.
+
 ## Limitations
 
 - Jobs and chat history are not durable across restarts.
@@ -297,8 +332,10 @@ Development validation:
 - Semantic index integrity and model availability require
   separate validation.
 - Generation-context capture is not fully implemented.
-- Live RLM metadata and paid end-to-end application execution
-  require authorized live validation.
+- Automatic routing to RLM and the Streamlit cancel button have not
+  been validated against live Bedrock.
+- Under the default $0.10 cost cap, live claim verification may cover
+  only part of an answer's claims.
 - The focused regression suite is not the entire repository suite.
 - Deployment, authentication and production infrastructure
   are outside this application implementation.
@@ -324,9 +361,9 @@ Run only with authorized AWS credentials and approval for provider costs.
 15. Poll until completion and inspect coverage, termination and metrics.
 16. Check that repeated confirmation does not initiate another run.
 
-Live validation was not performed during offline application testing.
-The development environment reported missing AWS credentials and a
-stale dense index. Resolve these prerequisites before live validation.
+This procedure was run on Bedrock; see Testing for which steps passed
+and which were not covered. Cancellation and repeated confirmation
+were validated through the API, not the Streamlit cancel button.
 
 RLM inspected evidence is distinct from confirmed final-generation
 context and must not be represented as equivalent.
