@@ -1,0 +1,60 @@
+question_id,dataset,mode,question,model,prompt_version,freeze_fingerprint,true_scope,predicted_scope,status,error,first_attempt_status,attempt_statuses,calls,retries,input_tokens,output_tokens,usage_complete,latency_seconds,original_latency_seconds,estimated_cost_usd,cost_basis,cache_status,fewshot_example,raw_output
+q003,benchmark_heldout,zero_shot,What are AMD's four reportable segments as described in its 2023 annual report?,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,simple,simple,ok,,ok,ok,1,0,458,14,true,0.9505421,,0.0017424,usage,miss,false,"```json
+{""scope"": ""simple""}
+```"
+q004,benchmark_heldout,zero_shot,"For which products does AMD rely on TSMC to produce all of its wafers, according to its FY2023 risk factors?",us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,simple,simple,ok,,ok,ok,1,0,468,14,true,0.87165616,,0.0017754,usage,miss,false,"```json
+{""scope"": ""simple""}
+```"
+q008,benchmark_heldout,zero_shot,"How many people did Microsoft employ full time as of June 30, 2024, and how were they split between the U.S. and other countries?",us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,simple,simple,ok,,ok,ok,1,0,472,14,true,0.88136075,,0.0017886,usage,miss,false,"```json
+{""scope"": ""simple""}
+```"
+q009,benchmark_heldout,zero_shot,"How many associates did Home Depot employ at the end of the fiscal year covered by its 10-K for the year ended January 28, 2024, and how many were salaried?",us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,simple,simple,ok,,ok,ok,1,0,481,14,true,0.87219656,,0.0018183,usage,miss,false,"```json
+{""scope"": ""simple""}
+```"
+q012,benchmark_heldout,zero_shot,How many people made up Intel's workforce at the end of 2024?,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,simple,simple,ok,,ok,ok,1,0,455,9,true,0.80115924,,0.00165,usage,miss,false,"{""scope"": ""simple""}"
+q013,benchmark_heldout,zero_shot,Into which segments has Amazon organized its operations?,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,simple,simple,ok,,ok,ok,1,0,448,9,true,0.83678902,,0.0016269,usage,miss,false,"{""scope"": ""simple""}"
+q014,benchmark_heldout,zero_shot,What are ExxonMobil's reportable segments in its 2024 annual report?,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,simple,simple,ok,,ok,ok,1,0,460,14,true,0.86688004,,0.001749,usage,miss,false,"```json
+{""scope"": ""simple""}
+```"
+q015,benchmark_heldout,zero_shot,How is JPMorganChase organized into reportable business segments according to its 2024 10-K?,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,simple,simple,ok,,ok,ok,1,0,463,14,true,0.85413986,,0.0017589,usage,miss,false,"```json
+{""scope"": ""simple""}
+```"
+q025,benchmark_heldout,zero_shot,What total revenue did Costco report for fiscal 2026?,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,simple,simple,ok,,ok,ok,1,0,453,14,true,0.86410481,,0.0017259,usage,miss,false,"```json
+{""scope"": ""simple""}
+```"
+q026,benchmark_heldout,zero_shot,"Which AMD products did the October 2023 BIS export rules block from shipping to China according to the FY2023 10-K, and how did AMD describe the affected products in its FY2024 10-K?",us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,multi_source,multi_source,ok,,ok,ok,1,0,489,16,true,0.8801806,,0.0018777,usage,miss,false,"```json
+{""scope"": ""multi_source""}
+```"
+q027,benchmark_heldout,zero_shot,How did the products NVIDIA listed as restricted for export to China change between its FY2023 and FY2024 10-Ks?,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,multi_source,multi_source,ok,,ok,ok,1,0,472,16,true,0.92149834,,0.0018216,usage,miss,false,"```json
+{""scope"": ""multi_source""}
+```"
+q030,benchmark_heldout,zero_shot,"What reportable or operating segments do NVIDIA and AMD each use, according to their FY2024 10-Ks?",us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,multi_source,multi_source,ok,,ok,ok,1,0,467,16,true,0.92514505,,0.0018051,usage,miss,false,"```json
+{""scope"": ""multi_source""}
+```"
+q031,benchmark_heldout,zero_shot,"Who is responsible for managing cybersecurity risk at NVIDIA and at AMD, according to their FY2024 10-Ks?",us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,multi_source,multi_source,ok,,ok,ok,1,0,469,16,true,0.86019067,,0.0018117,usage,miss,false,"```json
+{""scope"": ""multi_source""}
+```"
+q039,benchmark_heldout,zero_shot,What segments do Microsoft and Amazon each report?,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,multi_source,multi_source,ok,,ok,ok,1,0,448,16,true,0.87975758,,0.0017424,usage,miss,false,"```json
+{""scope"": ""multi_source""}
+```"
+q040,benchmark_heldout,zero_shot,What segments do Alphabet and Meta each report in 2024?,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,multi_source,multi_source,ok,,ok,ok,1,0,453,16,true,0.89735451,,0.0017589,usage,miss,false,"```json
+{""scope"": ""multi_source""}
+```"
+q041,benchmark_heldout,zero_shot,How do Caterpillar and Deere describe the main segments they operate through?,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,multi_source,multi_source,ok,,ok,ok,1,0,458,16,true,0.88037763,,0.0017754,usage,miss,false,"```json
+{""scope"": ""multi_source""}
+```"
+q049,benchmark_heldout,zero_shot,Which filers name TSMC as a foundry that manufactures their own products?,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,corpus_wide,corpus_wide,ok,,ok,ok,1,0,457,16,true,0.88807971,,0.0017721,usage,miss,false,"```json
+{""scope"": ""corpus_wide""}
+```"
+q050,benchmark_heldout,zero_shot,"Does anyone in these filings describe a manufacturing relationship with UMC, and what is it?",us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,corpus_wide,corpus_wide,ok,,ok,ok,1,0,459,16,true,0.93092214,,0.0017787,usage,miss,false,"```json
+{""scope"": ""corpus_wide""}
+```"
+q051,benchmark_heldout,zero_shot,Who buys wafers from GLOBALFOUNDRIES?,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,corpus_wide,simple,ok,,ok,ok,1,0,451,14,true,1.09734132,,0.0017193,usage,miss,false,"```json
+{""scope"": ""simple""}
+```"
+q064,benchmark_heldout,zero_shot,Which companies in the collection reported their fiscal 2025 revenue?,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,corpus_wide,corpus_wide,ok,,ok,ok,1,0,453,16,true,0.8741253,,0.0017589,usage,miss,false,"```json
+{""scope"": ""corpus_wide""}
+```"
+q065,benchmark_heldout,zero_shot,"Across these filings, which company reports the most electric vehicles delivered in 2024?",us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,corpus_wide,corpus_wide,ok,,ok,ok,1,0,458,16,true,0.86519499,,0.0017754,usage,miss,false,"```json
+{""scope"": ""corpus_wide""}
+```"
