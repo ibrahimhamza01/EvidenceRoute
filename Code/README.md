@@ -119,7 +119,7 @@ The LogReg router picks the strategy (simple to Standard RAG, multi-source to Ag
 
 ## Prompted LLM router evaluation (Issue #36)
 
-Claude Sonnet 4.5 on Bedrock classifies question scope with a zero-shot and a few-shot prompt. It is evaluated on the 21 benchmark held-out and 112 routing-test questions (266 predictions) and compared with the frozen LogReg, Naive Bayes and DistilBERT routers. Results are **pending a live run**. See [routing](docs/routing.md#prompted-llm-router-issue-36).
+Claude Sonnet 4.5 on Bedrock classifies question scope with a zero-shot and a few-shot prompt. It is evaluated on the 21 benchmark held-out and 112 routing-test questions (266 predictions) and compared with the frozen LogReg, Naive Bayes and DistilBERT routers. The live run is done (run `20261207T012850-e4b436d7`, 266 predictions): prediction records, metrics, confusion matrices and comparison tables are in `Code/results/routing_llm/`, and the results, error analysis and limitations are in [routing](docs/routing.md#prompted-llm-router-issue-36).
 
 ```bash
 S=Code/scripts/evaluate_llm_router.py; export PYTHONPATH=Code/src

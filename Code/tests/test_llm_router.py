@@ -625,7 +625,7 @@ def test_docs_show_the_exact_prompts_and_examples():
     assert prompt_template("few_shot", examples)[len(lr.PROMPT_HEADER) + 2:] in doc
     assert lr.FEW_SHOT_PROCEDURE in doc
     section = doc.split("## Prompted LLM router (Issue #36)")[1]
-    assert "pending live run" in section
+    assert "20261207T012850" in section  # the live run that produced the reported results
 
 
 def test_existing_routing_interfaces_are_unchanged():

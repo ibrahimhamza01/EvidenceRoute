@@ -227,7 +227,7 @@ One test also runs `ask.py` end to end with mock LLMs over the canonical corpus 
 
 Claude Sonnet 4.5 (AWS Bedrock) classifies a question's scope from a fixed prompt, with no supervised training. There are two prompts: **zero-shot** (rules only) and **few-shot** (rules plus 6 fixed dev examples). It predicts scope only. It never retrieves evidence, runs a strategy or writes an answer. It is not wired into `ask.py`, and the default LogReg router, mappings and fallbacks are unchanged. `LLMRouter.predict(question)` returns a `RouterResult` and implements the `integration.Router` protocol, so it can be plugged in later.
 
-> **Status: pending live run.** The code, prompts, freeze mechanism, offline tests and an end-to-end mock run are done. No live Claude prediction exists yet, so every Claude result below says *pending live run*. Mock-provider output is test data and is never reported as a result.
+> **Status: evaluated.** One live run (`20261207T012850-e4b436d7`, provider `claude`, freeze fingerprint `446b323fa526ac38…`) produced all 266 planned test predictions, with a spend of $0.5944 against the $5 per-run cap. Every number below comes from `Code/results/routing_llm/`. Mock-provider output is test data and is never reported as a result.
 
 ### Scope definitions and rules used in the prompts
 
@@ -356,7 +356,15 @@ On dev, q045 is the only same-filing two-section candidate (q047 lists no filing
 - the source of `llm_router.py` and of the dataset loader;
 - the SHA-256 of `data/benchmark/questions.csv` and `data/routing/questions.csv`.
 
-The cost cap and prices are recorded but not fingerprinted, because they cannot change a prediction. `run` on the test sets and `rescore --from cache` refuse to start unless the current fingerprint equals `freeze.json`, and they name the fields that differ. Re-freezing after test predictions exist requires `--reason`, which is kept in `history`. `freeze.json` is **pending**: it is created by the `freeze` command and must be committed before the first test call. Prompts are not tuned after test results are seen.
+The cost cap and prices are recorded but not fingerprinted, because they cannot change a prediction. `run` on the test sets and `rescore --from cache` refuse to start unless the current fingerprint equals `freeze.json`, and they name the fields that differ. Re-freezing after test predictions exist requires `--reason`, which is kept in `history`. **What happened, in order.**
+
+1. The optional dev check finished at 2026-12-07T01:27:24 (`run_at` in `metrics_dev.json`). Its fingerprint equals the frozen one, so the prompts were not changed after it.
+2. The router, evaluation code, docs and dev results were committed in `b167de3` (01:27:48).
+3. `freeze.json` and `prompts.json` were written at 2026-12-07T01:28:47.
+4. The test run `20261207T012850-e4b436d7` started after that (its records were written at 01:32:57). Every test prediction record carries that fingerprint.
+5. The freeze files were committed **afterwards**, in `2a1fffe`, and the results in `454e98c`.
+
+So the freeze existed on disk before the test run, but it was not in Git history before the run. The evidence that the frozen configuration is the one evaluated is the fingerprint: the code and data files are unchanged between `b167de3` and the results commit, and the fingerprint recomputed from them equals `freeze.json`. No prompt was tuned after test results were seen.
 
 ### Evaluation datasets and splits
 
@@ -390,7 +398,7 @@ All values come from the committed `routing_full/`, `routing_transformer/` and `
 
 ### Results: benchmark held-out (21 questions)
 
-Baseline rows below come from committed results. Claude rows are **pending live run**.
+Baseline rows come from committed results. Claude rows come from `comparison_benchmark.csv` and `metrics.json`. Claude accuracy counts failures as incorrect; there were none on this set.
 
 | Classifier | Training data | Seed | Correct | Accuracy | Macro-F1 | Inference ms/question |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -408,17 +416,17 @@ Baseline rows below come from committed results. Claude rows are **pending live 
 | DistilBERT (distilbert-base-uncased) | 331 = 287 routing train + 44 dev (#23 follow-up) | 43 | 19/21 | 0.905 | 0.911 | 2.101 |
 | DistilBERT (distilbert-base-uncased) | 331 = 287 routing train + 44 dev (#23 follow-up) | 44 | 17/21 | 0.810 | 0.809 | 2.385 |
 | DistilBERT (distilbert-base-uncased) | 331 = 287 routing train + 44 dev (#23 follow-up) | mean of 42/43/44 | n/a | 0.841 ± 0.055 | 0.842 ± 0.060 | 2.1997 |
-| Claude Sonnet 4.5 zero-shot | none (prompt only) | n/a | pending live run | pending live run | pending live run | pending live run |
-| Claude Sonnet 4.5 few-shot | 6 fixed dev examples in the prompt | n/a | pending live run | pending live run | pending live run | pending live run |
+| **Claude Sonnet 4.5 zero-shot** | none (prompt only) | n/a | 20/21 | 0.952 | 0.945 | 890.4 (live Bedrock call, mean) |
+| **Claude Sonnet 4.5 few-shot** | 6 fixed dev examples in the prompt | n/a | 21/21 | 1.000 | 1.000 | 882.0 (live Bedrock call, mean) |
 
 ### Results: routing test (112 questions)
 
 | Classifier | Training data | Seed | Correct | Accuracy | Macro-F1 | Inference ms/question |
 | --- | --- | --- | --- | --- | --- | --- |
-| TF-IDF + Logistic Regression | 44 benchmark dev questions (#18) | 42 | computed by the run with `load_router()` (no committed result) | see `comparison_routing.csv` | see `comparison_routing.csv` | measured on the run machine |
+| TF-IDF + Logistic Regression | 44 benchmark dev questions (#18) | 42 | 48/112 | 0.429 | 0.418 | 0.0272 (recomputed with `load_router()` on the run machine) |
 | TF-IDF + Logistic Regression | 287 routing train questions (#23 main) | 42 | 81/112 | 0.723 | 0.707 | 0.008 |
 | TF-IDF + Logistic Regression | 331 = 287 routing train + 44 dev (#23 follow-up) | 42 | 79/112 | 0.705 | 0.684 | 0.008 |
-| TF-IDF + Naive Bayes | 44 benchmark dev questions (#18) | n/a | computed by the run with `load_router()` (no committed result) | see `comparison_routing.csv` | see `comparison_routing.csv` | measured on the run machine |
+| TF-IDF + Naive Bayes | 44 benchmark dev questions (#18) | n/a | 42/112 | 0.375 | 0.343 | 0.0294 (recomputed with `load_router()` on the run machine) |
 | TF-IDF + Naive Bayes | 287 routing train questions (#23 main) | n/a | 72/112 | 0.643 | 0.631 | 0.008 |
 | TF-IDF + Naive Bayes | 331 = 287 routing train + 44 dev (#23 follow-up) | n/a | 73/112 | 0.652 | 0.636 | 0.009 |
 | DistilBERT (distilbert-base-uncased) | 287 routing train questions (#23 main) | 42 | 91/112 | 0.812 | 0.812 | 1.191 |
@@ -429,35 +437,165 @@ Baseline rows below come from committed results. Claude rows are **pending live 
 | DistilBERT (distilbert-base-uncased) | 331 = 287 routing train + 44 dev (#23 follow-up) | 43 | 95/112 | 0.848 | 0.840 | 1.188 |
 | DistilBERT (distilbert-base-uncased) | 331 = 287 routing train + 44 dev (#23 follow-up) | 44 | 77/112 | 0.688 | 0.623 | 1.194 |
 | DistilBERT (distilbert-base-uncased) | 331 = 287 routing train + 44 dev (#23 follow-up) | mean of 42/43/44 | n/a | 0.765 ± 0.081 | 0.742 ± 0.110 | 1.1907 |
-| Claude Sonnet 4.5 zero-shot | none (prompt only) | n/a | pending live run | pending live run | pending live run | pending live run |
-| Claude Sonnet 4.5 few-shot | 6 fixed dev examples in the prompt | n/a | pending live run | pending live run | pending live run | pending live run |
+| **Claude Sonnet 4.5 zero-shot** | none (prompt only) | n/a | 105/112 | 0.938 | 0.939 | 884.3 (live Bedrock call, mean) |
+| **Claude Sonnet 4.5 few-shot** | 6 fixed dev examples in the prompt | n/a | 106/112 | 0.946 | 0.956 | 978.0 (live Bedrock call, mean) |
 
 Baseline inference times are the committed #18/#23 measurements (DistilBERT on Apple MPS, according to the committed metrics; TF-IDF on the machine that trained it). They were not measured under the same conditions as Bedrock API calls, so latency comparisons are indicative only. Local classifiers have no per-request API charge, but their compute is not free.
 
+Few-shot on the routing test has 2 `invalid_output` failures (coverage 0.982). Its valid-only accuracy is 0.964 over 110 answered questions. Every other Claude pass answered all of its questions.
+
+**Development check** (44 benchmark dev questions; not a test result). The six few-shot examples are scored on themselves in the few-shot pass, so they are left out of both modes here, using the `excluding_fewshot_examples` variant:
+
+| Mode | n | Correct | Accuracy | Macro-F1 | Errors |
+| --- | --- | --- | --- | --- | --- |
+| zero-shot | 38 | 37 | 0.974 | 0.976 | q020 (simple → multi_source) |
+| few-shot | 38 | 36 | 0.947 | 0.952 | q020 (simple → multi_source), q032 (multi_source → simple) |
+
+Over all 44 dev questions, zero-shot also missed q045, the dev question that needs two sections of Cisco's 10-K, predicting it `simple`. This was visible before the freeze, and the prompts were not changed in response. The same weakness appears on the routing test (below).
+
 ### Per-class metrics and confusion matrices
 
-**Pending live run.** The run writes them to `metrics.json` (`datasets.<set>.<mode>.primary.per_class` and `.confusion`) and to `confusion_{benchmark,routing}_{zero_shot,few_shot}.csv`. Rows are true labels; columns are `simple`, `multi_source`, `corpus_wide`, `no_prediction`.
+From `metrics.json` (`datasets.<set>.<mode>.primary`) and `confusion_*.csv`. Failures count as misses of their true class (`no_prediction` column).
+
+Benchmark held-out:
+
+| Mode | Scope | Precision | Recall | F1 | Support |
+| --- | --- | --- | --- | --- | --- |
+| zero-shot | simple | 0.900 | 1.000 | 0.947 | 9 |
+| zero-shot | multi_source | 1.000 | 1.000 | 1.000 | 7 |
+| zero-shot | corpus_wide | 1.000 | 0.800 | 0.889 | 5 |
+| few-shot | simple | 1.000 | 1.000 | 1.000 | 9 |
+| few-shot | multi_source | 1.000 | 1.000 | 1.000 | 7 |
+| few-shot | corpus_wide | 1.000 | 1.000 | 1.000 | 5 |
+
+Routing test:
+
+| Mode | Scope | Precision | Recall | F1 | Support |
+| --- | --- | --- | --- | --- | --- |
+| zero-shot | simple | 0.833 | 1.000 | 0.909 | 35 |
+| zero-shot | multi_source | 1.000 | 0.833 | 0.909 | 42 |
+| zero-shot | corpus_wide | 1.000 | 1.000 | 1.000 | 35 |
+| few-shot | simple | 0.921 | 1.000 | 0.959 | 35 |
+| few-shot | multi_source | 1.000 | 0.857 | 0.923 | 42 |
+| few-shot | corpus_wide | 0.972 | 1.000 | 0.986 | 35 |
+
+Confusion matrices (rows are true labels):
+
+Benchmark held-out, zero-shot:
+
+| True \ predicted | simple | multi_source | corpus_wide | no_prediction |
+| --- | --- | --- | --- | --- |
+| simple | 9 | 0 | 0 | 0 |
+| multi_source | 0 | 7 | 0 | 0 |
+| corpus_wide | 1 | 0 | 4 | 0 |
+
+Benchmark held-out, few-shot:
+
+| True \ predicted | simple | multi_source | corpus_wide | no_prediction |
+| --- | --- | --- | --- | --- |
+| simple | 9 | 0 | 0 | 0 |
+| multi_source | 0 | 7 | 0 | 0 |
+| corpus_wide | 0 | 0 | 5 | 0 |
+
+Routing test, zero-shot:
+
+| True \ predicted | simple | multi_source | corpus_wide | no_prediction |
+| --- | --- | --- | --- | --- |
+| simple | 35 | 0 | 0 | 0 |
+| multi_source | 7 | 35 | 0 | 0 |
+| corpus_wide | 0 | 0 | 35 | 0 |
+
+Routing test, few-shot:
+
+| True \ predicted | simple | multi_source | corpus_wide | no_prediction |
+| --- | --- | --- | --- | --- |
+| simple | 35 | 0 | 0 | 0 |
+| multi_source | 3 | 36 | 1 | 2 |
+| corpus_wide | 0 | 0 | 35 | 0 |
+
+**Failures and coverage.** Rates are first-attempt over attempted questions, and final over planned questions:
+
+| Set | Mode | ok | invalid_output | provider_failure | budget_exhausted | Coverage | First-attempt invalid | Final invalid | Recovered by retry |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| benchmark held-out | zero-shot | 21 | 0 | 0 | 0 | 1.000 | 0/21 (0.0%) | 0/21 (0.0%) | 0 |
+| benchmark held-out | few-shot | 21 | 0 | 0 | 0 | 1.000 | 0/21 (0.0%) | 0/21 (0.0%) | 0 |
+| routing test | zero-shot | 112 | 0 | 0 | 0 | 1.000 | 0/112 (0.0%) | 0/112 (0.0%) | 0 |
+| routing test | few-shot | 110 | 2 | 0 | 0 | 0.982 | 4/112 (3.6%) | 2/112 (1.8%) | 2 |
+
+There were no provider failures and the cap was never reached.
+
+**Few-shot on the routing test, invalid attempts.** All 8 invalid attempts came from four rt_m11 questions:
+- r0197 and r0198 were invalid on the first attempt and valid on the retry.
+- r0199 and r0201 were invalid on all 3 attempts, each recorded as `output_token_limit`: generation stopped at the 64-token limit.
+
+The `raw_output` of these attempts is empty. `ClaudeClient` raises an error when generation stops at the token limit and discards the text, so the records do not show what the model wrote. The cause is therefore **not determined**.
+
+**Code fences.** The prompt says not to use code fences, yet zero-shot replies were wrapped in a ```` ```json ```` fence in 19/21 held-out and 108/112 routing-test cases. Few-shot replies were fenced in 5/21 and 19/112. Fences are accepted by the documented parser tolerance, so this did not cause failures; it only shows the instruction was not followed.
 
 ### Latency and cost
 
-**Pending live run** for measured latency and cost. Before any run, `estimate` on the frozen prompts gives about 221,600 input tokens for all 266 prompts (conservative bytes/3 estimate). That is about **$0.78** if every reply is about 10 tokens, and **$3.04** in the worst case (every question takes 3 attempts with 64 output tokens each), within the $5 per-run cap. These are estimates, not measurements. `metrics.json` will report live and cache-hit usage separately: calls, input/output tokens, cost, cost per classification, and mean/median/p95 latency.
+All 266 classifications were live calls: there were no cache hits, so no cached latency appears below. Latency is wall time per classification, including retries. Cost uses $3.30 per million input tokens and $16.50 per million output tokens. Failed attempts reported no usage and are charged at their worst case, which is why few-shot on the routing test has `usage_complete = false`.
+
+| Set | Mode | Calls | Input tokens | Output tokens | Cost (USD) | Cost per classification | Latency mean / median / p95 (s) |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| benchmark held-out | zero-shot | 21 | 9,692 | 306 | 0.0370 | 0.00176 | 0.890 / 0.880 / 0.951 |
+| benchmark held-out | few-shot | 21 | 14,753 | 238 | 0.0526 | 0.00251 | 0.882 / 0.854 / 1.017 |
+| routing test | zero-shot | 112 | 51,159 | 1,688 | 0.1967 | 0.00176 | 0.884 / 0.869 / 1.019 |
+| routing test | few-shot | 118 | 76,762 | 1,229 | 0.3081 | 0.00275 | 0.978 / 0.855 / 1.070 |
+| **total** | | 272 | 152,366 | 3,461 | 0.5944 | 0.00223 | |
+
+The whole test run took 246 s of wall time. The pre-run estimate was about $0.78 (worst case $3.04); the measured total is $0.5944. The few-shot routing mean latency is higher than its median because r0199 and r0201 each took three attempts (about 5.2 s and 5.4 s).
+
+Against the local classifiers, one Claude classification takes about 0.9 s and $0.0018 to $0.0028 in API charges. The committed inference times are about 0.01 to 0.03 ms per question for TF-IDF and 1.2 to 2.4 ms for DistilBERT, with no API charge. Those were measured on other hardware (DistilBERT on Apple MPS) and the Claude figures include network time, so this is not a controlled comparison.
 
 ### Error analysis
 
-**Pending live run.** The run produces the material for it: `per_question_{benchmark,routing}.csv` (every question with Claude zero-shot, Claude few-shot and each baseline's prediction), and `metrics.json` `cross_model` (for each baseline: questions Claude fixes, questions where Claude is worse, both right, both wrong) and `zero_vs_few`.
+Sources: `per_question_{benchmark,routing}.csv`, `predictions_*.csv`, and `metrics.json` (`cross_model`, `zero_vs_few`). Baseline per-question predictions are rebuilt from committed complete error lists, each checked against its committed confusion matrix, or recomputed with `load_router()` for the 44-dev LogReg/NB. Template IDs come from `data/routing/questions.csv`. With 21 held-out questions and 112 routing questions that cluster in 16 templates of 7, none of the observations below supports a broad generalization.
 
-Baseline per-question predictions come only from committed complete error lists (`misrouted`). Their length must equal the committed error count, their true labels must match the dataset, and the rebuilt confusion matrix must equal the committed one. The other source is `load_router()` for the 44-dev LogReg/NB. Anything else is `unavailable`. The analysis will cover the categories required by #36, using representative questions from both test sets:
+**Where Claude errs.** Every Claude error on both test sets is in one of three places:
+- held-out q051 (zero-shot only);
+- routing-test questions whose true scope is `multi_source`;
+- the two few-shot failures.
 
-- simple questions with comparison wording;
-- multi-source questions without comparison keywords;
-- two sections of one filing;
-- corpus-wide questions without "companies" or "collection";
-- prior-year comparisons inside one filing;
-- ambiguous labels, including the no-year convention above;
-- cases where Claude fixes or worsens baseline errors;
-- zero-shot vs few-shot differences.
+Claude predicted every true `simple` and every true `corpus_wide` routing question correctly in both modes, except one few-shot `corpus_wide` prediction for a multi-source question. The routing errors come from **2 of the 16 test templates**:
+- **rt_m16**, "How do X's risk factors on … relate to what its MD&A says in <year>?". These are two sections of one filing. Zero-shot missed 5/7 (r0232, r0233, r0234, r0235, r0237), all predicted `simple`. Few-shot missed 3/7 (r0232, r0235, r0237), all `simple`.
+- **rt_m11**, "Track X's … over the three years in the corpus". These are one company across three filings. Zero-shot missed 2/7 (r0197, r0201), both predicted `simple`. Few-shot missed 3/7: r0202 predicted `corpus_wide`, plus the two `invalid_output` failures r0199 and r0201.
 
-It will relate the findings to the Integrated Gradients shortcut observations above (corpus-wide cue words, "and", year tokens, "each"), and will discuss whether any accuracy gain justifies the API latency and cost. With 21 held-out questions, no broad generalization will be claimed. Scope accuracy is not end-to-end research quality, which is evaluated in #25.
+So the 7 zero-shot routing errors and 6 few-shot routing errors are not independent: each template contributes 7 near-identical questions.
+
+**The #36 categories.**
+
+- *Two sections of one filing.* This is Claude's clearest weakness: rt_m16 above, and the zero-shot miss of dev q045 before the freeze. The few-shot prompt includes q045 as an example; it reduced rt_m16 misses from 5 to 3 but did not remove them. The held-out set has no same-filing two-section question.
+- *Multi-source without comparison keywords.* rt_m11 ("Track …") and rt_m16 ("relate to") have no "compare", "and" or "vs" between companies, and they hold all of Claude's routing errors. Other keyword-free multi-source templates were fully correct in both modes: rt_m17 "Rank Intel, Visa and Goldman Sachs by …", and rt_m12 "Do Chevron and Visa face similar …". These name several companies.
+- *Simple questions with comparison wording, and prior-year comparisons inside one filing.* Claude made no error here. Held-out q008 ("… split between the U.S. and other countries") was correct in both modes; the 44-dev LogReg predicted `multi_source`. Routing template rt_s06 ("… how did its cash and cash equivalents change from the prior year?") was 7/7 in both modes; the 44-dev LogReg got 5/7.
+- *Corpus-wide without "companies" or "collection".* On the routing test, Claude was 35/35 in both modes, including rt_c06 ("Is there a filer …"), rt_c15 ("Are there any banks …") and rt_c18 ("Show me any company in the dataset …"). The 44-dev LogReg got 0/7 on each of those three. On held-out, zero-shot called q051 ("Who buys wafers from GLOBALFOUNDRIES?") `simple`, and few-shot called it `corpus_wide`. That is the only held-out difference between the modes.
+  - The dev example q062 ("Who discloses the number of its employees located in Israel?") has the same shape: a "Who …" question with no cue word. The few-shot improvement on q051 may therefore be an effect of that one example rather than a general gain.
+  - q050 ("Does anyone in these filings …") was correct in both modes.
+- *Ambiguous labels and the no-year convention.* `metrics.json` has **no breakdown** for the routing-dataset "one company, no fiscal year → multi_source" convention, and none was constructed for this analysis. The closest template, rt_m11, names a time span ("over the three years in the corpus") rather than none. The r0202 `corpus_wide` prediction is the only one that might reflect the phrase "in the corpus". The other six rt_m11 questions share that phrase and were not predicted corpus-wide, so the data do not establish this.
+- *Where Claude fixes or worsens baseline errors.*
+  - Held-out: few-shot fixes 3 errors of the 44-dev LogReg (q008, q041, q050) and is worse on none. Zero-shot fixes the same 3 but misses q051, which every baseline except the 44-dev Naive Bayes got right.
+  - Routing test: every Claude question that a baseline got right and Claude got wrong is one of the rt_m11/rt_m16 questions above. All three routing-train DistilBERT seeds predicted `multi_source` for all five zero-shot rt_m16 misses, although rt_m16 is not a training template.
+  - Against the strongest single committed configuration on the routing test (DistilBERT 331, seed 43, 95/112), zero-shot fixes 17 and is worse on 7; few-shot fixes 17 and is worse on 6.
+- *Zero-shot vs few-shot on the routing test.* The two modes disagree on 6 of 112 questions:
+  - few-shot **fixed** r0197, r0233 and r0234 (zero-shot `simple`);
+  - few-shot **newly got wrong** r0199 (`invalid_output`; zero-shot was correct) and r0202 (`corpus_wide`; zero-shot was correct);
+  - r0201 **stayed wrong** (zero-shot `simple`, few-shot `invalid_output`), as did r0232, r0235 and r0237 (`simple` in both).
+
+  The net change is one question (105 → 106 correct), so no claim is made that few-shot is better. On held-out the modes differ only on q051 (above).
+
+**Dev-trained baselines on the routing test.**
+- The 44-dev LogReg and Naive Bayes fall from 18/21 and 16/21 on held-out to 48/112 and 42/112 on the routing test.
+- Their errors span 15 of the 16 test templates and every true class. For the LogReg: 20 corpus-wide → simple, 19 simple → multi-source, 18 multi-source → simple.
+- Two differences between the datasets are consistent with this drop: the routing test's template styles (terse forms such as "Walmart, FY2024: supply chain risks?" and "Amazon vs Johnson & Johnson: regulatory risks, FY2024.") are unlike the dev questions, and the routing labels follow a different no-year convention.
+  - The no-year convention can only affect multi-source labels, so it cannot account for the errors on simple and corpus-wide questions.
+  - The data do not separate the two effects, and no cause is claimed.
+
+**Relation to the #23 shortcut findings.** Integrated Gradients showed the trained routers relying on surface cues: corpus-wide cue words, "and", year tokens and "each". Claude's errors do not follow the corpus-wide cue-word pattern: it was correct on every cue-free corpus-wide routing template. Its errors are concentrated where one company and a single year or time span are named but the question needs more than one filing or section. A plausible reading is that a single-company/single-year wording is taken as one filing. But no attribution was computed for Claude, so this is a description of where the errors fall, not evidence of a mechanism.
+
+**Is the gain worth the latency and cost?**
+- **Accuracy.** On held-out, Claude got 20/21 and 21/21 versus 18/21 for the best committed configuration (44-dev LogReg): two or three questions on n = 21, which is not a meaningful difference. On the routing test, Claude got 105/112 and 106/112, against 72 to 95 for the configurations trained on routing data and 42 to 48 for the dev-trained ones. Part of that set is template-clustered, so the margin overstates independent evidence.
+- **Cost.** Each classification adds about 0.9 s and $0.002 to $0.003. The README's RLM presets cost about $0.60 (`standard`), $1.65 (`corpus`) and $2.15 (`large`) per question and take minutes, so the routing call is under 0.5% of even the cheapest RLM run. In that context the overhead is small.
+- **Value.** Whether better scope labels improve end-to-end answers, or reduce cost by avoiding unnecessary RLM runs, is not shown here. Higher scope accuracy is not end-to-end research quality, which is the question for #25.
 
 ### Running it
 
@@ -484,8 +622,11 @@ Outputs in `Code/results/routing_llm/`:
 ### Known limitations
 
 - Both test sets were used in earlier experiments, and the prompt author had read their results, error analyses and Integrated Gradients findings. Neither evaluation is an untouched independent test.
+- No prompt, example or setting was tuned after test results were seen. The dev check ran before the freeze, and its fingerprint equals the frozen one.
+- The freeze was written before the test run but committed to Git only afterwards (see *Frozen evaluation configuration*).
 - The few-shot selection rule was revised once, on dev only, after a first plain-hash pick was seen.
-- The 112 routing-test questions are template-generated. They are less varied than real questions and follow the routing-dataset no-year convention, which the prompts do not use.
+- The 112 routing-test questions are template-generated: 16 templates of 7 questions each. They are less varied than real questions, errors cluster by template (all Claude routing errors come from rt_m11 and rt_m16), and the labels follow the routing-dataset no-year convention, which the prompts do not use.
+- The two `invalid_output` failures have no recorded text, because `ClaudeClient` discards output that stops at the token limit; their cause is unknown.
 - n = 21 on the benchmark held-out set; differences of one or two questions are not meaningful.
 - Temperature 0 does not guarantee identical outputs across runs, so a rerun may differ. Committed predictions and the cache are the record.
 - Latency depends on Bedrock load and network, and baseline timings were measured on other hardware.
