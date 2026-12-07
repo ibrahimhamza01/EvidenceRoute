@@ -95,7 +95,7 @@ Real-filing regressions require original HTML; corpus integration tests require 
 - [Hybrid retrieval — Issue #4](docs/retrieval.md): BM25, embeddings, Qdrant, RRF, filtering, reproducible indexes and tests.
 - [Standard RAG — Issue #5](docs/standard-rag.md): prompts, Gemini, citations, abstention, tests and limitations.
 - [RLM-inspired research — Issue #16](docs/rlm.md): how to run it, architecture, pipeline stages, budgets, outputs, measured results and limitations.
-- [Question routing — Issues #6, #18, #23 and #24](docs/routing.md): TF-IDF classifiers, DistilBERT router, routing dataset, training, metrics, Integrated Gradients, results and router-to-strategy integration.
+- [Question routing — Issues #6, #18, #23, #24 and #36](docs/routing.md): TF-IDF classifiers, DistilBERT router, routing dataset, training, metrics, Integrated Gradients, results, router-to-strategy integration, and the prompted Claude zero-shot/few-shot router with its frozen comparative evaluation (`Code/scripts/evaluate_llm_router.py`, results in `Code/results/routing_llm/`).
 - [Evaluation — Issues #10 and #18](docs/evaluation.md): full-corpus benchmark, labeling guidelines, annotation requirements, evidence mapping, metrics, validation and limitations.
 - [Claim verification — Issue #30](docs/verification.md): labeling guidelines, claim extraction, citation provenance, the verification interface and status mapping, the claim dataset tooling, the LLM claim judge, and its evaluation (`Code/scripts/evaluate_verification.py`, results in `Code/results/verification/`). The doc opens with a summary of held-out results and known weaknesses.
 
@@ -116,6 +116,23 @@ PYTHONPATH=Code/src python Code/scripts/ask.py --strategy agentic --json --quest
 ```
 
 The LogReg router picks the strategy (simple to Standard RAG, multi-source to Agentic RAG, corpus-wide to RLM) and the routing decision, fallbacks, latency and token usage are printed with the answer. See [routing](docs/routing.md#router-to-strategy-integration-issue-24).
+
+## Prompted LLM router evaluation (Issue #36)
+
+Claude Sonnet 4.5 on Bedrock classifies question scope with a zero-shot and a few-shot prompt. It is evaluated on the 21 benchmark held-out and 112 routing-test questions (266 predictions) and compared with the frozen LogReg, Naive Bayes and DistilBERT routers. Results are **pending a live run**. See [routing](docs/routing.md#prompted-llm-router-issue-36).
+
+```bash
+S=Code/scripts/evaluate_llm_router.py; export PYTHONPATH=Code/src
+python $S freeze --provider mock --out-dir /tmp/llm-router-mock && python $S run --provider mock --out-dir /tmp/llm-router-mock   # offline check, test data
+python $S run --provider claude --dataset dev --cost-cap-usd 1   # optional live format check on the 44 dev questions (paid)
+python $S freeze                                                 # writes Code/results/routing_llm/freeze.json + prompts.json; commit them
+python $S estimate                                               # cost estimate and remaining per-run budget; no model call
+python $S run --provider claude --cost-cap-usd 5                 # live test run (paid, AWS credentials for Bedrock)
+python $S rescore                                                # recompute all metrics from the committed prediction CSVs; no model call
+python $S rescore --from cache                                   # check the committed predictions against the response cache; no model call
+```
+
+The test run refuses to start unless `freeze.json` matches the current prompts, examples, settings, router code and data files. `--cost-cap-usd` applies to one run. Responses are cached in `~/er-llm-router-runs/` (outside Git).
 
 ## Full-corpus research workflows
 

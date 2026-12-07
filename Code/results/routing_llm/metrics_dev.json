@@ -1,0 +1,717 @@
+{
+  "issue": 36,
+  "provider": "claude",
+  "test_data": false,
+  "freeze_fingerprint": "446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54",
+  "pricing": {
+    "input_usd_per_million": 3.3,
+    "output_usd_per_million": 16.5,
+    "source": "project Bedrock prices for Claude Sonnet 4.5 (verification/capture.py, scripts/rlm.py)",
+    "worst_case_rule": "input bytes/3 + 32 tokens (rlm.provider.estimate_input_tokens) plus max_output_tokens"
+  },
+  "failure_handling": "Failed questions (invalid_output, provider_failure, budget_exhausted) get the pseudo-label no_prediction: incorrect for accuracy and kept in its denominator; a miss of the true class for per-class recall; no effect on per-class precision; macro-F1 is the mean F1 of the three real classes (sklearn labels=the three scopes, zero_division=0). valid_only metrics use answered questions only and are reported next to coverage.",
+  "datasets": {
+    "dev": {
+      "source": "data/benchmark/questions.csv eval_split=dev",
+      "zero_shot": {
+        "primary": {
+          "n": 44,
+          "correct": 42,
+          "incorrect": 2,
+          "accuracy": 0.9545454545454546,
+          "macro_f1": 0.9583333333333334,
+          "per_class": {
+            "simple": {
+              "precision": 0.9375,
+              "recall": 0.9375,
+              "f1": 0.9375,
+              "support": 16
+            },
+            "multi_source": {
+              "precision": 0.9375,
+              "recall": 0.9375,
+              "f1": 0.9375,
+              "support": 16
+            },
+            "corpus_wide": {
+              "precision": 1.0,
+              "recall": 1.0,
+              "f1": 1.0,
+              "support": 12
+            }
+          },
+          "confusion": {
+            "simple": {
+              "simple": 15,
+              "multi_source": 1,
+              "corpus_wide": 0,
+              "no_prediction": 0
+            },
+            "multi_source": {
+              "simple": 1,
+              "multi_source": 15,
+              "corpus_wide": 0,
+              "no_prediction": 0
+            },
+            "corpus_wide": {
+              "simple": 0,
+              "multi_source": 0,
+              "corpus_wide": 12,
+              "no_prediction": 0
+            }
+          },
+          "invalid_output": 0,
+          "provider_failure": 0,
+          "budget_exhausted": 0
+        },
+        "status_counts": {
+          "ok": 44,
+          "invalid_output": 0,
+          "provider_failure": 0,
+          "budget_exhausted": 0
+        },
+        "coverage": 1.0,
+        "valid_only": {
+          "n": 44,
+          "correct": 42,
+          "incorrect": 2,
+          "accuracy": 0.9545454545454546,
+          "macro_f1": 0.9583333333333334,
+          "per_class": {
+            "simple": {
+              "precision": 0.9375,
+              "recall": 0.9375,
+              "f1": 0.9375,
+              "support": 16
+            },
+            "multi_source": {
+              "precision": 0.9375,
+              "recall": 0.9375,
+              "f1": 0.9375,
+              "support": 16
+            },
+            "corpus_wide": {
+              "precision": 1.0,
+              "recall": 1.0,
+              "f1": 1.0,
+              "support": 12
+            }
+          },
+          "confusion": {
+            "simple": {
+              "simple": 15,
+              "multi_source": 1,
+              "corpus_wide": 0,
+              "no_prediction": 0
+            },
+            "multi_source": {
+              "simple": 1,
+              "multi_source": 15,
+              "corpus_wide": 0,
+              "no_prediction": 0
+            },
+            "corpus_wide": {
+              "simple": 0,
+              "multi_source": 0,
+              "corpus_wide": 12,
+              "no_prediction": 0
+            }
+          }
+        },
+        "failure_rates": {
+          "questions": 44,
+          "attempted": 44,
+          "first_attempt": {
+            "invalid_output": 0,
+            "provider_failure": 0,
+            "invalid_output_rate": 0.0,
+            "provider_failure_rate": 0.0
+          },
+          "final": {
+            "ok": 44,
+            "invalid_output": 0,
+            "provider_failure": 0,
+            "budget_exhausted": 0,
+            "invalid_output_rate": 0.0,
+            "provider_failure_rate": 0.0
+          },
+          "recovered_by_retry": 0,
+          "attempts_by_status": {
+            "ok": 44
+          }
+        },
+        "usage": {
+          "live": {
+            "classifications": 44,
+            "calls": 44,
+            "input_tokens": 20350,
+            "output_tokens": 667,
+            "usage_complete": true,
+            "estimated_cost_usd": 0.0781605,
+            "cost_per_classification_usd": 0.001776375,
+            "latency_mean_seconds": 0.9232870561363636,
+            "latency_median_seconds": 0.883094245,
+            "latency_p95_seconds": 1.08162465
+          },
+          "cache_hit_original_call": {
+            "classifications": 0,
+            "calls": 0,
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "usage_complete": true,
+            "estimated_cost_usd": 0,
+            "cost_per_classification_usd": null,
+            "latency_mean_seconds": null,
+            "latency_median_seconds": null,
+            "latency_p95_seconds": null
+          },
+          "no_call": 0,
+          "latency_note": "live latency is wall time over all attempts (retries included) of one classification; cache hits report the latency recorded when the response was first made, separately"
+        },
+        "excluding_fewshot_examples": {
+          "primary": {
+            "n": 38,
+            "correct": 37,
+            "incorrect": 1,
+            "accuracy": 0.9736842105263158,
+            "macro_f1": 0.9761600681140911,
+            "per_class": {
+              "simple": {
+                "precision": 1.0,
+                "recall": 0.9285714285714286,
+                "f1": 0.9629629629629629,
+                "support": 14
+              },
+              "multi_source": {
+                "precision": 0.9333333333333333,
+                "recall": 1.0,
+                "f1": 0.9655172413793104,
+                "support": 14
+              },
+              "corpus_wide": {
+                "precision": 1.0,
+                "recall": 1.0,
+                "f1": 1.0,
+                "support": 10
+              }
+            },
+            "confusion": {
+              "simple": {
+                "simple": 13,
+                "multi_source": 1,
+                "corpus_wide": 0,
+                "no_prediction": 0
+              },
+              "multi_source": {
+                "simple": 0,
+                "multi_source": 14,
+                "corpus_wide": 0,
+                "no_prediction": 0
+              },
+              "corpus_wide": {
+                "simple": 0,
+                "multi_source": 0,
+                "corpus_wide": 10,
+                "no_prediction": 0
+              }
+            },
+            "invalid_output": 0,
+            "provider_failure": 0,
+            "budget_exhausted": 0
+          },
+          "status_counts": {
+            "ok": 38,
+            "invalid_output": 0,
+            "provider_failure": 0,
+            "budget_exhausted": 0
+          },
+          "coverage": 1.0,
+          "valid_only": {
+            "n": 38,
+            "correct": 37,
+            "incorrect": 1,
+            "accuracy": 0.9736842105263158,
+            "macro_f1": 0.9761600681140911,
+            "per_class": {
+              "simple": {
+                "precision": 1.0,
+                "recall": 0.9285714285714286,
+                "f1": 0.9629629629629629,
+                "support": 14
+              },
+              "multi_source": {
+                "precision": 0.9333333333333333,
+                "recall": 1.0,
+                "f1": 0.9655172413793104,
+                "support": 14
+              },
+              "corpus_wide": {
+                "precision": 1.0,
+                "recall": 1.0,
+                "f1": 1.0,
+                "support": 10
+              }
+            },
+            "confusion": {
+              "simple": {
+                "simple": 13,
+                "multi_source": 1,
+                "corpus_wide": 0,
+                "no_prediction": 0
+              },
+              "multi_source": {
+                "simple": 0,
+                "multi_source": 14,
+                "corpus_wide": 0,
+                "no_prediction": 0
+              },
+              "corpus_wide": {
+                "simple": 0,
+                "multi_source": 0,
+                "corpus_wide": 10,
+                "no_prediction": 0
+              }
+            }
+          },
+          "failure_rates": {
+            "questions": 38,
+            "attempted": 38,
+            "first_attempt": {
+              "invalid_output": 0,
+              "provider_failure": 0,
+              "invalid_output_rate": 0.0,
+              "provider_failure_rate": 0.0
+            },
+            "final": {
+              "ok": 38,
+              "invalid_output": 0,
+              "provider_failure": 0,
+              "budget_exhausted": 0,
+              "invalid_output_rate": 0.0,
+              "provider_failure_rate": 0.0
+            },
+            "recovered_by_retry": 0,
+            "attempts_by_status": {
+              "ok": 38
+            }
+          },
+          "usage": {
+            "live": {
+              "classifications": 38,
+              "calls": 38,
+              "input_tokens": 17572,
+              "output_tokens": 577,
+              "usage_complete": true,
+              "estimated_cost_usd": 0.0675081,
+              "cost_per_classification_usd": 0.001776528947368421,
+              "latency_mean_seconds": 0.9090952207894737,
+              "latency_median_seconds": 0.884771065,
+              "latency_p95_seconds": 1.08162465
+            },
+            "cache_hit_original_call": {
+              "classifications": 0,
+              "calls": 0,
+              "input_tokens": 0,
+              "output_tokens": 0,
+              "usage_complete": true,
+              "estimated_cost_usd": 0,
+              "cost_per_classification_usd": null,
+              "latency_mean_seconds": null,
+              "latency_median_seconds": null,
+              "latency_p95_seconds": null
+            },
+            "no_call": 0,
+            "latency_note": "live latency is wall time over all attempts (retries included) of one classification; cache hits report the latency recorded when the response was first made, separately"
+          }
+        }
+      },
+      "few_shot": {
+        "primary": {
+          "n": 44,
+          "correct": 42,
+          "incorrect": 2,
+          "accuracy": 0.9545454545454546,
+          "macro_f1": 0.9583333333333334,
+          "per_class": {
+            "simple": {
+              "precision": 0.9375,
+              "recall": 0.9375,
+              "f1": 0.9375,
+              "support": 16
+            },
+            "multi_source": {
+              "precision": 0.9375,
+              "recall": 0.9375,
+              "f1": 0.9375,
+              "support": 16
+            },
+            "corpus_wide": {
+              "precision": 1.0,
+              "recall": 1.0,
+              "f1": 1.0,
+              "support": 12
+            }
+          },
+          "confusion": {
+            "simple": {
+              "simple": 15,
+              "multi_source": 1,
+              "corpus_wide": 0,
+              "no_prediction": 0
+            },
+            "multi_source": {
+              "simple": 1,
+              "multi_source": 15,
+              "corpus_wide": 0,
+              "no_prediction": 0
+            },
+            "corpus_wide": {
+              "simple": 0,
+              "multi_source": 0,
+              "corpus_wide": 12,
+              "no_prediction": 0
+            }
+          },
+          "invalid_output": 0,
+          "provider_failure": 0,
+          "budget_exhausted": 0
+        },
+        "status_counts": {
+          "ok": 44,
+          "invalid_output": 0,
+          "provider_failure": 0,
+          "budget_exhausted": 0
+        },
+        "coverage": 1.0,
+        "valid_only": {
+          "n": 44,
+          "correct": 42,
+          "incorrect": 2,
+          "accuracy": 0.9545454545454546,
+          "macro_f1": 0.9583333333333334,
+          "per_class": {
+            "simple": {
+              "precision": 0.9375,
+              "recall": 0.9375,
+              "f1": 0.9375,
+              "support": 16
+            },
+            "multi_source": {
+              "precision": 0.9375,
+              "recall": 0.9375,
+              "f1": 0.9375,
+              "support": 16
+            },
+            "corpus_wide": {
+              "precision": 1.0,
+              "recall": 1.0,
+              "f1": 1.0,
+              "support": 12
+            }
+          },
+          "confusion": {
+            "simple": {
+              "simple": 15,
+              "multi_source": 1,
+              "corpus_wide": 0,
+              "no_prediction": 0
+            },
+            "multi_source": {
+              "simple": 1,
+              "multi_source": 15,
+              "corpus_wide": 0,
+              "no_prediction": 0
+            },
+            "corpus_wide": {
+              "simple": 0,
+              "multi_source": 0,
+              "corpus_wide": 12,
+              "no_prediction": 0
+            }
+          }
+        },
+        "failure_rates": {
+          "questions": 44,
+          "attempted": 44,
+          "first_attempt": {
+            "invalid_output": 0,
+            "provider_failure": 0,
+            "invalid_output_rate": 0.0,
+            "provider_failure_rate": 0.0
+          },
+          "final": {
+            "ok": 44,
+            "invalid_output": 0,
+            "provider_failure": 0,
+            "budget_exhausted": 0,
+            "invalid_output_rate": 0.0,
+            "provider_failure_rate": 0.0
+          },
+          "recovered_by_retry": 0,
+          "attempts_by_status": {
+            "ok": 44
+          }
+        },
+        "usage": {
+          "live": {
+            "classifications": 44,
+            "calls": 44,
+            "input_tokens": 30954,
+            "output_tokens": 532,
+            "usage_complete": true,
+            "estimated_cost_usd": 0.1109262,
+            "cost_per_classification_usd": 0.00252105,
+            "latency_mean_seconds": 0.8776132929545455,
+            "latency_median_seconds": 0.851844885,
+            "latency_p95_seconds": 1.02730111
+          },
+          "cache_hit_original_call": {
+            "classifications": 0,
+            "calls": 0,
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "usage_complete": true,
+            "estimated_cost_usd": 0,
+            "cost_per_classification_usd": null,
+            "latency_mean_seconds": null,
+            "latency_median_seconds": null,
+            "latency_p95_seconds": null
+          },
+          "no_call": 0,
+          "latency_note": "live latency is wall time over all attempts (retries included) of one classification; cache hits report the latency recorded when the response was first made, separately"
+        },
+        "excluding_fewshot_examples": {
+          "primary": {
+            "n": 38,
+            "correct": 36,
+            "incorrect": 2,
+            "accuracy": 0.9473684210526315,
+            "macro_f1": 0.9523809523809524,
+            "per_class": {
+              "simple": {
+                "precision": 0.9285714285714286,
+                "recall": 0.9285714285714286,
+                "f1": 0.9285714285714286,
+                "support": 14
+              },
+              "multi_source": {
+                "precision": 0.9285714285714286,
+                "recall": 0.9285714285714286,
+                "f1": 0.9285714285714286,
+                "support": 14
+              },
+              "corpus_wide": {
+                "precision": 1.0,
+                "recall": 1.0,
+                "f1": 1.0,
+                "support": 10
+              }
+            },
+            "confusion": {
+              "simple": {
+                "simple": 13,
+                "multi_source": 1,
+                "corpus_wide": 0,
+                "no_prediction": 0
+              },
+              "multi_source": {
+                "simple": 1,
+                "multi_source": 13,
+                "corpus_wide": 0,
+                "no_prediction": 0
+              },
+              "corpus_wide": {
+                "simple": 0,
+                "multi_source": 0,
+                "corpus_wide": 10,
+                "no_prediction": 0
+              }
+            },
+            "invalid_output": 0,
+            "provider_failure": 0,
+            "budget_exhausted": 0
+          },
+          "status_counts": {
+            "ok": 38,
+            "invalid_output": 0,
+            "provider_failure": 0,
+            "budget_exhausted": 0
+          },
+          "coverage": 1.0,
+          "valid_only": {
+            "n": 38,
+            "correct": 36,
+            "incorrect": 2,
+            "accuracy": 0.9473684210526315,
+            "macro_f1": 0.9523809523809524,
+            "per_class": {
+              "simple": {
+                "precision": 0.9285714285714286,
+                "recall": 0.9285714285714286,
+                "f1": 0.9285714285714286,
+                "support": 14
+              },
+              "multi_source": {
+                "precision": 0.9285714285714286,
+                "recall": 0.9285714285714286,
+                "f1": 0.9285714285714286,
+                "support": 14
+              },
+              "corpus_wide": {
+                "precision": 1.0,
+                "recall": 1.0,
+                "f1": 1.0,
+                "support": 10
+              }
+            },
+            "confusion": {
+              "simple": {
+                "simple": 13,
+                "multi_source": 1,
+                "corpus_wide": 0,
+                "no_prediction": 0
+              },
+              "multi_source": {
+                "simple": 1,
+                "multi_source": 13,
+                "corpus_wide": 0,
+                "no_prediction": 0
+              },
+              "corpus_wide": {
+                "simple": 0,
+                "multi_source": 0,
+                "corpus_wide": 10,
+                "no_prediction": 0
+              }
+            }
+          },
+          "failure_rates": {
+            "questions": 38,
+            "attempted": 38,
+            "first_attempt": {
+              "invalid_output": 0,
+              "provider_failure": 0,
+              "invalid_output_rate": 0.0,
+              "provider_failure_rate": 0.0
+            },
+            "final": {
+              "ok": 38,
+              "invalid_output": 0,
+              "provider_failure": 0,
+              "budget_exhausted": 0,
+              "invalid_output_rate": 0.0,
+              "provider_failure_rate": 0.0
+            },
+            "recovered_by_retry": 0,
+            "attempts_by_status": {
+              "ok": 38
+            }
+          },
+          "usage": {
+            "live": {
+              "classifications": 38,
+              "calls": 38,
+              "input_tokens": 26730,
+              "output_tokens": 445,
+              "usage_complete": true,
+              "estimated_cost_usd": 0.0955515,
+              "cost_per_classification_usd": 0.0025145131578947367,
+              "latency_mean_seconds": 0.8681414528947368,
+              "latency_median_seconds": 0.84568977,
+              "latency_p95_seconds": 1.02730111
+            },
+            "cache_hit_original_call": {
+              "classifications": 0,
+              "calls": 0,
+              "input_tokens": 0,
+              "output_tokens": 0,
+              "usage_complete": true,
+              "estimated_cost_usd": 0,
+              "cost_per_classification_usd": null,
+              "latency_mean_seconds": null,
+              "latency_median_seconds": null,
+              "latency_p95_seconds": null
+            },
+            "no_call": 0,
+            "latency_note": "live latency is wall time over all attempts (retries included) of one classification; cache hits report the latency recorded when the response was first made, separately"
+          }
+        }
+      }
+    }
+  },
+  "zero_vs_few": {
+    "dev": {
+      "n": 44,
+      "agree": 42,
+      "disagree": 2,
+      "zero_only_correct": 1,
+      "few_only_correct": 1,
+      "disagreements": [
+        {
+          "question_id": "q032",
+          "true_scope": "multi_source",
+          "zero_shot": "multi_source",
+          "few_shot": "simple"
+        },
+        {
+          "question_id": "q045",
+          "true_scope": "multi_source",
+          "zero_shot": "simple",
+          "few_shot": "multi_source"
+        }
+      ]
+    }
+  },
+  "cross_model": {},
+  "complete": true,
+  "planned_predictions": 88,
+  "run_id": "20261207T012604-e15089cd",
+  "run_at": "2026-12-07T01:27:24",
+  "wall_seconds": 79.28013050700065,
+  "cost_cap_usd": 1.0,
+  "run_spent_usd": 0.1890866999999999,
+  "budget_exhausted": false,
+  "settings": {
+    "zero_shot": {
+      "mode": "zero_shot",
+      "prompt_version": "zs-v1",
+      "model_name": "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+      "max_output_tokens": 64,
+      "timeout_seconds": 30.0,
+      "max_retries": 2,
+      "retry_on": [
+        "provider_failure",
+        "invalid_output"
+      ],
+      "temperature": 0.0,
+      "temperature_note": "sent by ClaudeClient; not a determinism guarantee",
+      "client_max_retries": 0,
+      "provider": "bedrock"
+    },
+    "few_shot": {
+      "mode": "few_shot",
+      "prompt_version": "fs-v1",
+      "model_name": "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+      "max_output_tokens": 64,
+      "timeout_seconds": 30.0,
+      "max_retries": 2,
+      "retry_on": [
+        "provider_failure",
+        "invalid_output"
+      ],
+      "temperature": 0.0,
+      "temperature_note": "sent by ClaudeClient; not a determinism guarantee",
+      "client_max_retries": 0,
+      "provider": "bedrock"
+    }
+  },
+  "few_shot_example_ids": [
+    "q010",
+    "q022",
+    "q046",
+    "q045",
+    "q055",
+    "q062"
+  ],
+  "comparison_files": []
+}
