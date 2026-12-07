@@ -119,12 +119,15 @@ jobs:
         run: |
           docker load --input "${{ runner.temp }}/backend.tar"
           docker run --rm --entrypoint sh evidenceroute-backend:ci -c '
-            set -e
-            test -f Code/scripts/rlm.py && test -f data/benchmark/questions.csv
-            test -f Code/tests/fixtures/research_chunks.jsonl
-            test -z "$(find /app -name "*.parquet" -o -name "*.pem" -o -name ".env" -o -name "*.safetensors")"
-            test -z "$(ls -A data/processed/full-v1 data/indexes/full-v1 data/models)"
-            test "$(id -u)" != 0
+            fail() { echo "image check failed: $1"; exit 1; }
+            for f in Code/scripts/rlm.py Code/examples data/benchmark/questions.csv Code/tests/fixtures/research_chunks.jsonl; do
+              test -e "$f" || fail "missing $f"
+            done
+            bad=$(find /app \( -name "*.parquet" -o -name "*.pem" -o -name ".env" -o -name "*.safetensors" \) -print)
+            test -z "$bad" || fail "unexpected corpus, model or secret files: $bad"
+            extra=$(find data/processed/full-v1 data/indexes/full-v1 data/models .rlm-runs -mindepth 1 -print)
+            test -z "$extra" || fail "mount points are not empty: $extra"
+            test "$(id -u)" != 0 || fail "image runs as root"
             echo "backend image contents OK"'
 
       # Images do not persist between jobs: hand the exact validated images to the next jobs.
