@@ -1,0 +1,78 @@
+{
+  "prompt_versions": {
+    "zero_shot": "zs-v1",
+    "few_shot": "fs-v1"
+  },
+  "model_name": "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+  "settings": {
+    "zero_shot": {
+      "mode": "zero_shot",
+      "prompt_version": "zs-v1",
+      "model_name": "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+      "max_output_tokens": 64,
+      "timeout_seconds": 30.0,
+      "max_retries": 2,
+      "retry_on": [
+        "provider_failure",
+        "invalid_output"
+      ],
+      "temperature": 0.0,
+      "temperature_note": "sent by ClaudeClient; not a determinism guarantee",
+      "client_max_retries": 0,
+      "provider": "bedrock"
+    },
+    "few_shot": {
+      "mode": "few_shot",
+      "prompt_version": "fs-v1",
+      "model_name": "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+      "max_output_tokens": 64,
+      "timeout_seconds": 30.0,
+      "max_retries": 2,
+      "retry_on": [
+        "provider_failure",
+        "invalid_output"
+      ],
+      "temperature": 0.0,
+      "temperature_note": "sent by ClaudeClient; not a determinism guarantee",
+      "client_max_retries": 0,
+      "provider": "bedrock"
+    }
+  },
+  "prompt_header_sha256": "06b81d31b2b526fdcc7b491907a9186a2059c9f9ca1a1311fd6f448beb56bc30",
+  "template_sha256": {
+    "zero_shot": "f5483343ace0ac6bfbb7241cbba42b76f2c4375209f1325b18f9a349114b3dd6",
+    "few_shot": "aabc9580e1bf9c3a180522d7b7ae3c9cc24a745e9818ad1bae15f24af23c66aa"
+  },
+  "few_shot_block_sha256": "2b9bc3692a40a69ada8fe60de56b048e55a5f2fbd491dced6b9166bf744be417",
+  "few_shot_example_ids": [
+    "q010",
+    "q022",
+    "q046",
+    "q045",
+    "q055",
+    "q062"
+  ],
+  "few_shot_salt": "evidenceroute-llm-router-fewshot-v1",
+  "router_source_sha256": "f7dde17028a621871a6e78b12494b00d98e83208413454d8c45bd30b5e9d900b",
+  "loader_source_sha256": "e37de53bbd0af36f2ea87475a2f77c36c7b69395e997a49b02c97617f4d07261",
+  "benchmark_questions_sha256": "bb4b3197da372981e6b6e9956da098fa5ade3d120e4ce21a2024b6e89cb9f394",
+  "routing_questions_sha256": "5ed61a29a9213fc6bb420042db8cf764d309da62dfa3e513fb7c0474d05f20f2",
+  "fingerprint": "446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54",
+  "provider": "claude",
+  "frozen_at": "2026-12-07T01:28:47",
+  "prompts_json": "prompts.json",
+  "dev_check": {
+    "run_at": "2026-12-07T01:27:24",
+    "same_fingerprint": true
+  },
+  "not_fingerprinted": {
+    "cost_cap_usd": "per run, cannot change a prediction",
+    "pricing": {
+      "input_usd_per_million": 3.3,
+      "output_usd_per_million": 16.5,
+      "source": "project Bedrock prices for Claude Sonnet 4.5 (verification/capture.py, scripts/rlm.py)",
+      "worst_case_rule": "input bytes/3 + 32 tokens (rlm.provider.estimate_input_tokens) plus max_output_tokens"
+    }
+  },
+  "history": []
+}
