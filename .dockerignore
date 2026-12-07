@@ -1,0 +1,24 @@
+# Allowlist build context (Issue #35). Everything is excluded unless re-included below,
+# so secrets, the SEC corpus, indexes, models, caches and run outputs never reach an image.
+*
+!Code/requirements.txt
+!Code/src/
+!Code/scripts/
+!Code/examples/
+!Code/app/
+!Code/tests/fixtures/
+!data/benchmark/questions.csv
+!data/benchmark/gold_evidence.csv
+!data/companies.csv
+!data/filings_manifest.csv
+!docker/
+
+# Never include these, even inside allowed folders.
+**/__pycache__/
+**/*.py[cod]
+**/.pytest_cache/
+**/.env
+**/.env.*
+**/*.pem
+**/.aws/
+**/.venv/
