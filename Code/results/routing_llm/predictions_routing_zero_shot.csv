@@ -1,0 +1,329 @@
+question_id,dataset,mode,question,model,prompt_version,freeze_fingerprint,true_scope,predicted_scope,status,error,first_attempt_status,attempt_statuses,calls,retries,input_tokens,output_tokens,usage_complete,latency_seconds,original_latency_seconds,estimated_cost_usd,cost_basis,cache_status,fewshot_example,raw_output
+r0029,routing_test,zero_shot,Summarize the MD&A of Goldman Sachs's fiscal 2023 filing.,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,simple,simple,ok,,ok,ok,1,0,459,14,true,0.85764977,,0.0017457,usage,miss,false,"```json
+{""scope"": ""simple""}
+```"
+r0030,routing_test,zero_shot,Summarize the MD&A of Meta's fiscal 2024 filing.,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,simple,simple,ok,,ok,ok,1,0,456,14,true,0.81454287,,0.0017358,usage,miss,false,"```json
+{""scope"": ""simple""}
+```"
+r0031,routing_test,zero_shot,Summarize the business overview of AMD's FY2023 filing.,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,simple,simple,ok,,ok,ok,1,0,455,14,true,0.88119289,,0.0017325,usage,miss,false,"```json
+{""scope"": ""simple""}
+```"
+r0032,routing_test,zero_shot,Summarize the MD&A of Home Depot's 2023 filing.,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,simple,simple,ok,,ok,ok,1,0,457,14,true,0.86864196,,0.0017391,usage,miss,false,"```json
+{""scope"": ""simple""}
+```"
+r0033,routing_test,zero_shot,Summarize the risk factors section of JPMorgan Chase's FY2023 filing.,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,simple,simple,ok,,ok,ok,1,0,460,14,true,0.91302259,,0.001749,usage,miss,false,"```json
+{""scope"": ""simple""}
+```"
+r0034,routing_test,zero_shot,Summarize the risk factors section of AMD's fiscal year 2023 filing.,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,simple,simple,ok,,ok,ok,1,0,457,14,true,0.85007633,,0.0017391,usage,miss,false,"```json
+{""scope"": ""simple""}
+```"
+r0035,routing_test,zero_shot,Summarize the risk factors section of Procter & Gamble's 2023 filing.,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,simple,simple,ok,,ok,ok,1,0,461,9,true,0.87070483,,0.0016698,usage,miss,false,"{""scope"": ""simple""}"
+r0036,routing_test,zero_shot,"According to Meta's fiscal year 2023 annual report, how did its cash and cash equivalents change from the prior year?",us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,simple,simple,ok,,ok,ok,1,0,466,14,true,0.8222093,,0.0017688,usage,miss,false,"```json
+{""scope"": ""simple""}
+```"
+r0037,routing_test,zero_shot,"According to Apple's 2024 annual report, how did its total revenue change from the prior year?",us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,simple,simple,ok,,ok,ok,1,0,461,14,true,0.86499896,,0.0017523,usage,miss,false,"```json
+{""scope"": ""simple""}
+```"
+r0038,routing_test,zero_shot,"According to Microsoft's fiscal year 2022 annual report, how did its inventory change from the prior year?",us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,simple,simple,ok,,ok,ok,1,0,462,14,true,1.06694854,,0.0017556,usage,miss,false,"```json
+{""scope"": ""simple""}
+```"
+r0039,routing_test,zero_shot,"According to ConocoPhillips's 2024 annual report, how did its long-term debt change from the prior year?",us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,simple,simple,ok,,ok,ok,1,0,468,14,true,0.87865558,,0.0017754,usage,miss,false,"```json
+{""scope"": ""simple""}
+```"
+r0040,routing_test,zero_shot,"According to NVIDIA's 2023 annual report, how did its dividend payments change from the prior year?",us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,simple,simple,ok,,ok,ok,1,0,462,14,true,0.91746079,,0.0017556,usage,miss,false,"```json
+{""scope"": ""simple""}
+```"
+r0041,routing_test,zero_shot,"According to Walmart's fiscal year 2022 annual report, how did its net income change from the prior year?",us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,simple,simple,ok,,ok,ok,1,0,464,14,true,0.88592736,,0.0017622,usage,miss,false,"```json
+{""scope"": ""simple""}
+```"
+r0042,routing_test,zero_shot,"According to AMD's FY2023 annual report, how did its dividend payments change from the prior year?",us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,simple,simple,ok,,ok,ok,1,0,462,14,true,0.84751304,,0.0017556,usage,miss,false,"```json
+{""scope"": ""simple""}
+```"
+r0064,routing_test,zero_shot,"Walmart, FY2024: supply chain risks?",us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,simple,simple,ok,,ok,ok,1,0,451,14,true,0.84979753,,0.0017193,usage,miss,false,"```json
+{""scope"": ""simple""}
+```"
+r0065,routing_test,zero_shot,"Walmart, fiscal year 2022: regulatory risks?",us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,simple,simple,ok,,ok,ok,1,0,451,14,true,0.82840695,,0.0017193,usage,miss,false,"```json
+{""scope"": ""simple""}
+```"
+r0066,routing_test,zero_shot,"Meta, 2023: climate-related risks?",us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,simple,simple,ok,,ok,ok,1,0,450,14,true,0.96268486,,0.001716,usage,miss,false,"```json
+{""scope"": ""simple""}
+```"
+r0067,routing_test,zero_shot,"Pfizer, FY2024: reportable segments?",us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,simple,simple,ok,,ok,ok,1,0,452,14,true,0.93183071,,0.0017226,usage,miss,false,"```json
+{""scope"": ""simple""}
+```"
+r0068,routing_test,zero_shot,"Pfizer, FY2022: regulatory risks?",us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,simple,simple,ok,,ok,ok,1,0,451,14,true,0.83751183,,0.0017193,usage,miss,false,"```json
+{""scope"": ""simple""}
+```"
+r0069,routing_test,zero_shot,"Meta, 2023: reportable segments?",us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,simple,simple,ok,,ok,ok,1,0,449,14,true,0.86258757,,0.0017127,usage,miss,false,"```json
+{""scope"": ""simple""}
+```"
+r0070,routing_test,zero_shot,"ConocoPhillips, FY2024: inflation risks?",us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,simple,simple,ok,,ok,ok,1,0,454,14,true,1.03592311,,0.0017292,usage,miss,false,"```json
+{""scope"": ""simple""}
+```"
+r0085,routing_test,zero_shot,Give the figure UnitedHealth reported for number of employees in fiscal 2024.,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,simple,simple,ok,,ok,ok,1,0,457,14,true,0.82096674,,0.0017391,usage,miss,false,"```json
+{""scope"": ""simple""}
+```"
+r0086,routing_test,zero_shot,Give the figure Meta reported for share repurchases in fiscal year 2022.,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,simple,simple,ok,,ok,ok,1,0,456,14,true,0.88236514,,0.0017358,usage,miss,false,"```json
+{""scope"": ""simple""}
+```"
+r0087,routing_test,zero_shot,Give the figure Cisco reported for research and development spending in fiscal 2022.,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,simple,simple,ok,,ok,ok,1,0,456,14,true,0.73143289,,0.0017358,usage,miss,false,"```json
+{""scope"": ""simple""}
+```"
+r0088,routing_test,zero_shot,Give the figure Alphabet reported for dividend payments in fiscal 2023.,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,simple,simple,ok,,ok,ok,1,0,454,14,true,0.83895655,,0.0017292,usage,miss,false,"```json
+{""scope"": ""simple""}
+```"
+r0089,routing_test,zero_shot,Give the figure Microsoft reported for inventory in fiscal year 2023.,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,simple,simple,ok,,ok,ok,1,0,453,14,true,0.80752072,,0.0017259,usage,miss,false,"```json
+{""scope"": ""simple""}
+```"
+r0090,routing_test,zero_shot,Give the figure Goldman Sachs reported for cash and cash equivalents in fiscal year 2023.,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,simple,simple,ok,,ok,ok,1,0,460,14,true,0.8566347,,0.001749,usage,miss,false,"```json
+{""scope"": ""simple""}
+```"
+r0091,routing_test,zero_shot,Give the figure Pfizer reported for cash and cash equivalents in 2024.,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,simple,simple,ok,,ok,ok,1,0,457,14,true,0.85726219,,0.0017391,usage,miss,false,"```json
+{""scope"": ""simple""}
+```"
+r0092,routing_test,zero_shot,Is export control risks discussed in Cisco's Item 1C cybersecurity section for fiscal 2024?,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,simple,simple,ok,,ok,ok,1,0,462,14,true,0.74433044,,0.0017556,usage,miss,false,"```json
+{""scope"": ""simple""}
+```"
+r0093,routing_test,zero_shot,Is litigation risks discussed in Pfizer's MD&A for 2023?,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,simple,simple,ok,,ok,ok,1,0,456,14,true,0.80952376,,0.0017358,usage,miss,false,"```json
+{""scope"": ""simple""}
+```"
+r0094,routing_test,zero_shot,Is capital allocation priorities discussed in Home Depot's risk factors section for fiscal year 2023?,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,simple,simple,ok,,ok,ok,1,0,459,14,true,0.90077868,,0.0017457,usage,miss,false,"```json
+{""scope"": ""simple""}
+```"
+r0095,routing_test,zero_shot,Is sustainability goals discussed in Deere's financial statements for 2022?,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,simple,simple,ok,,ok,ok,1,0,455,14,true,0.89117751,,0.0017325,usage,miss,false,"```json
+{""scope"": ""simple""}
+```"
+r0096,routing_test,zero_shot,Is human capital programs discussed in Bank of America's Item 1C cybersecurity section for fiscal year 2024?,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,simple,simple,ok,,ok,ok,1,0,464,14,true,0.93169558,,0.0017622,usage,miss,false,"```json
+{""scope"": ""simple""}
+```"
+r0097,routing_test,zero_shot,Is climate-related risks discussed in UnitedHealth's risk factors section for 2024?,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,simple,simple,ok,,ok,ok,1,0,459,14,true,0.90062191,,0.0017457,usage,miss,false,"```json
+{""scope"": ""simple""}
+```"
+r0098,routing_test,zero_shot,Is competitive risks discussed in AMD's business overview for FY2024?,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,simple,simple,ok,,ok,ok,1,0,454,14,true,0.85408387,,0.0017292,usage,miss,false,"```json
+{""scope"": ""simple""}
+```"
+r0148,routing_test,zero_shot,"What do Walmart, Intel and AMD say about artificial intelligence strategy in their 2023 filings?",us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,multi_source,multi_source,ok,,ok,ok,1,0,461,16,true,0.97927948,,0.0017853,usage,miss,false,"```json
+{""scope"": ""multi_source""}
+```"
+r0149,routing_test,zero_shot,"What do Walmart, Home Depot and Deere say about inflation risks in their fiscal year 2022 filings?",us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,multi_source,multi_source,ok,,ok,ok,1,0,466,16,true,0.85300753,,0.0018018,usage,miss,false,"```json
+{""scope"": ""multi_source""}
+```"
+r0150,routing_test,zero_shot,"What do Costco, Meta and Goldman Sachs say about sustainability goals in their fiscal year 2024 filings?",us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,multi_source,multi_source,ok,,ok,ok,1,0,466,16,true,0.8876988,,0.0018018,usage,miss,false,"```json
+{""scope"": ""multi_source""}
+```"
+r0151,routing_test,zero_shot,"What do UnitedHealth, Meta and Johnson & Johnson say about regulatory risks in their fiscal year 2022 filings?",us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,multi_source,multi_source,ok,,ok,ok,1,0,466,16,true,0.86283919,,0.0018018,usage,miss,false,"```json
+{""scope"": ""multi_source""}
+```"
+r0152,routing_test,zero_shot,"What do ConocoPhillips, JPMorgan Chase and Meta say about sustainability goals in their fiscal 2023 filings?",us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,multi_source,multi_source,ok,,ok,ok,1,0,469,16,true,0.875335,,0.0018117,usage,miss,false,"```json
+{""scope"": ""multi_source""}
+```"
+r0153,routing_test,zero_shot,"What do Microsoft, Chevron and ExxonMobil say about major customers in their FY2024 filings?",us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,multi_source,multi_source,ok,,ok,ok,1,0,467,16,true,0.96565852,,0.0018051,usage,miss,false,"```json
+{""scope"": ""multi_source""}
+```"
+r0154,routing_test,zero_shot,"What do AMD, Alphabet and Microsoft say about sustainability goals in their fiscal 2023 filings?",us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,multi_source,multi_source,ok,,ok,ok,1,0,461,16,true,0.86839399,,0.0017853,usage,miss,false,"```json
+{""scope"": ""multi_source""}
+```"
+r0183,routing_test,zero_shot,"Amazon vs Johnson & Johnson: regulatory risks, FY2024.",us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,multi_source,multi_source,ok,,ok,ok,1,0,453,16,true,0.86399207,,0.0017589,usage,miss,false,"```json
+{""scope"": ""multi_source""}
+```"
+r0184,routing_test,zero_shot,"ExxonMobil vs Cisco: artificial intelligence strategy, 2024.",us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,multi_source,multi_source,ok,,ok,ok,1,0,457,16,true,0.80268493,,0.0017721,usage,miss,false,"```json
+{""scope"": ""multi_source""}
+```"
+r0185,routing_test,zero_shot,"Meta vs JPMorgan Chase: foreign currency risk, fiscal year 2023.",us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,multi_source,multi_source,ok,,ok,ok,1,0,457,16,true,0.86025476,,0.0017721,usage,miss,false,"```json
+{""scope"": ""multi_source""}
+```"
+r0186,routing_test,zero_shot,"Cisco vs Johnson & Johnson: interest rate risk, FY2023.",us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,multi_source,multi_source,ok,,ok,ok,1,0,455,16,true,0.87635171,,0.0017655,usage,miss,false,"```json
+{""scope"": ""multi_source""}
+```"
+r0187,routing_test,zero_shot,"Caterpillar vs Walmart: regulatory risks, fiscal year 2023.",us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,multi_source,multi_source,ok,,ok,ok,1,0,457,16,true,0.8496101,,0.0017721,usage,miss,false,"```json
+{""scope"": ""multi_source""}
+```"
+r0188,routing_test,zero_shot,"Bank of America vs Amazon: interest rate risk, 2024.",us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,multi_source,multi_source,ok,,ok,ok,1,0,453,16,true,0.90639325,,0.0017589,usage,miss,false,"```json
+{""scope"": ""multi_source""}
+```"
+r0189,routing_test,zero_shot,"Walmart vs Pfizer: human capital programs, fiscal year 2023.",us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,multi_source,multi_source,ok,,ok,ok,1,0,456,16,true,1.01857779,,0.0017688,usage,miss,false,"```json
+{""scope"": ""multi_source""}
+```"
+r0197,routing_test,zero_shot,Track Caterpillar's reportable segments over the three years in the corpus.,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,multi_source,simple,ok,,ok,ok,1,0,457,14,true,0.97943741,,0.0017391,usage,miss,false,"```json
+{""scope"": ""simple""}
+```"
+r0198,routing_test,zero_shot,Track Walmart's sustainability goals over the three years in the corpus.,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,multi_source,multi_source,ok,,ok,ok,1,0,453,16,true,0.87875433,,0.0017589,usage,miss,false,"```json
+{""scope"": ""multi_source""}
+```"
+r0199,routing_test,zero_shot,Track Alphabet's human capital programs over the three years in the corpus.,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,multi_source,multi_source,ok,,ok,ok,1,0,454,16,true,0.84296184,,0.0017622,usage,miss,false,"```json
+{""scope"": ""multi_source""}
+```"
+r0200,routing_test,zero_shot,Track Bank of America's human capital programs over the three years in the corpus.,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,multi_source,multi_source,ok,,ok,ok,1,0,455,16,true,0.86014953,,0.0017655,usage,miss,false,"```json
+{""scope"": ""multi_source""}
+```"
+r0201,routing_test,zero_shot,Track Intel's reportable segments over the three years in the corpus.,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,multi_source,simple,ok,,ok,ok,1,0,453,14,true,0.77398912,,0.0017259,usage,miss,false,"```json
+{""scope"": ""simple""}
+```"
+r0202,routing_test,zero_shot,Track UnitedHealth's competitive risks over the three years in the corpus.,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,multi_source,multi_source,ok,,ok,ok,1,0,455,16,true,0.89917236,,0.0017655,usage,miss,false,"```json
+{""scope"": ""multi_source""}
+```"
+r0203,routing_test,zero_shot,Track Intel's competitive risks over the three years in the corpus.,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,multi_source,multi_source,ok,,ok,ok,1,0,452,16,true,0.88193843,,0.0017556,usage,miss,false,"```json
+{""scope"": ""multi_source""}
+```"
+r0204,routing_test,zero_shot,Do Chevron and Visa face similar export control risks?,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,multi_source,multi_source,ok,,ok,ok,1,0,452,16,true,0.91134414,,0.0017556,usage,miss,false,"```json
+{""scope"": ""multi_source""}
+```"
+r0205,routing_test,zero_shot,Do ExxonMobil and Chevron face similar foreign currency risk?,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,multi_source,multi_source,ok,,ok,ok,1,0,456,16,true,0.92829646,,0.0017688,usage,miss,false,"```json
+{""scope"": ""multi_source""}
+```"
+r0206,routing_test,zero_shot,Do Goldman Sachs and Cisco face similar competitive risks?,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,multi_source,multi_source,ok,,ok,ok,1,0,452,16,true,0.85895749,,0.0017556,usage,miss,false,"```json
+{""scope"": ""multi_source""}
+```"
+r0207,routing_test,zero_shot,Do Amazon and Intel face similar competitive risks?,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,multi_source,multi_source,ok,,ok,ok,1,0,448,16,true,1.00127445,,0.0017424,usage,miss,false,"```json
+{""scope"": ""multi_source""}
+```"
+r0208,routing_test,zero_shot,Do Chevron and UnitedHealth face similar litigation risks?,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,multi_source,multi_source,ok,,ok,ok,1,0,453,16,true,1.01244717,,0.0017589,usage,miss,false,"```json
+{""scope"": ""multi_source""}
+```"
+r0209,routing_test,zero_shot,Do NVIDIA and Intel face similar regulatory risks?,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,multi_source,multi_source,ok,,ok,ok,1,0,449,16,true,0.86462063,,0.0017457,usage,miss,false,"```json
+{""scope"": ""multi_source""}
+```"
+r0210,routing_test,zero_shot,Do Deere and Walmart face similar export control risks?,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,multi_source,multi_source,ok,,ok,ok,1,0,452,11,true,0.84711578,,0.0016731,usage,miss,false,"{""scope"": ""multi_source""}"
+r0232,routing_test,zero_shot,How do Goldman Sachs's risk factors on export control risks relate to what its MD&A says in 2024?,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,multi_source,simple,ok,,ok,ok,1,0,465,14,true,0.82808625,,0.0017655,usage,miss,false,"```json
+{""scope"": ""simple""}
+```"
+r0233,routing_test,zero_shot,How do Procter & Gamble's risk factors on litigation risks relate to what its MD&A says in FY2024?,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,multi_source,simple,ok,,ok,ok,1,0,468,14,true,0.82387809,,0.0017754,usage,miss,false,"```json
+{""scope"": ""simple""}
+```"
+r0234,routing_test,zero_shot,How do Walmart's risk factors on climate-related risks relate to what its MD&A says in fiscal year 2024?,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,multi_source,simple,ok,,ok,ok,1,0,466,14,true,0.89580167,,0.0017688,usage,miss,false,"```json
+{""scope"": ""simple""}
+```"
+r0235,routing_test,zero_shot,How do Procter & Gamble's risk factors on litigation risks relate to what its MD&A says in 2023?,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,multi_source,simple,ok,,ok,ok,1,0,467,14,true,0.87478093,,0.0017721,usage,miss,false,"```json
+{""scope"": ""simple""}
+```"
+r0236,routing_test,zero_shot,How do ExxonMobil's risk factors on climate-related risks relate to what its MD&A says in fiscal 2024?,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,multi_source,multi_source,ok,,ok,ok,1,0,469,16,true,0.74856066,,0.0018117,usage,miss,false,"```json
+{""scope"": ""multi_source""}
+```"
+r0237,routing_test,zero_shot,How do NVIDIA's risk factors on competitive risks relate to what its MD&A says in 2023?,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,multi_source,simple,ok,,ok,ok,1,0,462,14,true,0.84188851,,0.0017556,usage,miss,false,"```json
+{""scope"": ""simple""}
+```"
+r0238,routing_test,zero_shot,How do Goldman Sachs's risk factors on cybersecurity risks relate to what its MD&A says in FY2024?,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,multi_source,multi_source,ok,,ok,ok,1,0,467,16,true,0.83689613,,0.0018051,usage,miss,false,"```json
+{""scope"": ""multi_source""}
+```"
+r0239,routing_test,zero_shot,"Rank Intel, Visa and Goldman Sachs by net income in 2023.",us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,multi_source,multi_source,ok,,ok,ok,1,0,458,16,true,0.83738908,,0.0017754,usage,miss,false,"```json
+{""scope"": ""multi_source""}
+```"
+r0240,routing_test,zero_shot,"Rank ConocoPhillips, Apple and NVIDIA by inventory in FY2022.",us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,multi_source,multi_source,ok,,ok,ok,1,0,460,16,true,0.95234224,,0.001782,usage,miss,false,"```json
+{""scope"": ""multi_source""}
+```"
+r0241,routing_test,zero_shot,"Rank JPMorgan Chase, Bank of America and Cisco by research and development spending in 2024.",us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,multi_source,multi_source,ok,,ok,ok,1,0,463,16,true,0.88606524,,0.0017919,usage,miss,false,"```json
+{""scope"": ""multi_source""}
+```"
+r0242,routing_test,zero_shot,"Rank Bank of America, Pfizer and JPMorgan Chase by goodwill in FY2022.",us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,multi_source,multi_source,ok,,ok,ok,1,0,464,16,true,0.90189069,,0.0017952,usage,miss,false,"```json
+{""scope"": ""multi_source""}
+```"
+r0243,routing_test,zero_shot,"Rank Johnson & Johnson, Meta and Home Depot by dividend payments in fiscal year 2022.",us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,multi_source,multi_source,ok,,ok,ok,1,0,460,16,true,0.86134877,,0.001782,usage,miss,false,"```json
+{""scope"": ""multi_source""}
+```"
+r0244,routing_test,zero_shot,"Rank UnitedHealth, Procter & Gamble and Pfizer by share repurchases in FY2023.",us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,multi_source,multi_source,ok,,ok,ok,1,0,468,16,true,0.9896769,,0.0018084,usage,miss,false,"```json
+{""scope"": ""multi_source""}
+```"
+r0245,routing_test,zero_shot,"Rank Apple, Cisco and Walmart by share repurchases in FY2024.",us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,multi_source,multi_source,ok,,ok,ok,1,0,459,16,true,0.85988553,,0.0017787,usage,miss,false,"```json
+{""scope"": ""multi_source""}
+```"
+r0288,routing_test,zero_shot,"Among the oil and gas producers, which ones discuss capital allocation priorities?",us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,corpus_wide,corpus_wide,ok,,ok,ok,1,0,453,16,true,0.87168585,,0.0017589,usage,miss,false,"```json
+{""scope"": ""corpus_wide""}
+```"
+r0289,routing_test,zero_shot,"Among the healthcare companies, which ones discuss competitive risks?",us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,corpus_wide,corpus_wide,ok,,ok,ok,1,0,450,16,true,0.91212161,,0.001749,usage,miss,false,"```json
+{""scope"": ""corpus_wide""}
+```"
+r0290,routing_test,zero_shot,"Among the healthcare companies, which ones discuss reportable segments?",us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,corpus_wide,corpus_wide,ok,,ok,ok,1,0,451,16,true,0.97713502,,0.0017523,usage,miss,false,"```json
+{""scope"": ""corpus_wide""}
+```"
+r0291,routing_test,zero_shot,"Among the oil and gas producers, which ones discuss human capital programs?",us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,corpus_wide,corpus_wide,ok,,ok,ok,1,0,453,16,true,0.89135596,,0.0017589,usage,miss,false,"```json
+{""scope"": ""corpus_wide""}
+```"
+r0292,routing_test,zero_shot,"Among the oil and gas producers, which ones discuss major customers?",us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,corpus_wide,corpus_wide,ok,,ok,ok,1,0,452,16,true,0.82441679,,0.0017556,usage,miss,false,"```json
+{""scope"": ""corpus_wide""}
+```"
+r0293,routing_test,zero_shot,"Among the technology firms, which ones discuss human capital programs?",us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,corpus_wide,corpus_wide,ok,,ok,ok,1,0,451,11,true,0.79225303,,0.0016698,usage,miss,false,"{""scope"": ""corpus_wide""}"
+r0294,routing_test,zero_shot,"Among the drugmakers, which ones discuss sustainability goals?",us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,corpus_wide,corpus_wide,ok,,ok,ok,1,0,450,16,true,0.89995434,,0.001749,usage,miss,false,"```json
+{""scope"": ""corpus_wide""}
+```"
+r0309,routing_test,zero_shot,Is there a filer whose FY2024 report highlights foreign currency risk?,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,corpus_wide,corpus_wide,ok,,ok,ok,1,0,456,16,true,0.95900243,,0.0017688,usage,miss,false,"```json
+{""scope"": ""corpus_wide""}
+```"
+r0310,routing_test,zero_shot,Is there a filer whose 2024 report highlights supply chain risks?,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,corpus_wide,corpus_wide,ok,,ok,ok,1,0,455,16,true,1.47620788,,0.0017655,usage,miss,false,"```json
+{""scope"": ""corpus_wide""}
+```"
+r0311,routing_test,zero_shot,Is there a filer whose fiscal year 2024 report highlights litigation risks?,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,corpus_wide,corpus_wide,ok,,ok,ok,1,0,456,16,true,0.8323548,,0.0017688,usage,miss,false,"```json
+{""scope"": ""corpus_wide""}
+```"
+r0312,routing_test,zero_shot,Is there a filer whose FY2023 report highlights inflation risks?,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,corpus_wide,corpus_wide,ok,,ok,ok,1,0,455,16,true,0.83858812,,0.0017655,usage,miss,false,"```json
+{""scope"": ""corpus_wide""}
+```"
+r0313,routing_test,zero_shot,Is there a filer whose fiscal 2023 report highlights inflation risks?,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,corpus_wide,corpus_wide,ok,,ok,ok,1,0,455,16,true,0.87133113,,0.0017655,usage,miss,false,"```json
+{""scope"": ""corpus_wide""}
+```"
+r0314,routing_test,zero_shot,Is there a filer whose 2023 report highlights export control risks?,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,corpus_wide,corpus_wide,ok,,ok,ok,1,0,455,16,true,1.0034591,,0.0017655,usage,miss,false,"```json
+{""scope"": ""corpus_wide""}
+```"
+r0315,routing_test,zero_shot,Is there a filer whose 2024 report highlights reportable segments?,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,corpus_wide,corpus_wide,ok,,ok,ok,1,0,455,16,true,0.85620098,,0.0017655,usage,miss,false,"```json
+{""scope"": ""corpus_wide""}
+```"
+r0344,routing_test,zero_shot,Which of the chipmakers reported the highest dividend payments in fiscal 2023?,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,corpus_wide,corpus_wide,ok,,ok,ok,1,0,455,16,true,0.77236626,,0.0017655,usage,miss,false,"```json
+{""scope"": ""corpus_wide""}
+```"
+r0345,routing_test,zero_shot,Which of the technology firms reported the highest inventory in fiscal 2023?,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,corpus_wide,corpus_wide,ok,,ok,ok,1,0,454,16,true,0.82291244,,0.0017622,usage,miss,false,"```json
+{""scope"": ""corpus_wide""}
+```"
+r0346,routing_test,zero_shot,Which of the chipmakers reported the highest total revenue in FY2024?,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,corpus_wide,corpus_wide,ok,,ok,ok,1,0,455,16,true,0.84524655,,0.0017655,usage,miss,false,"```json
+{""scope"": ""corpus_wide""}
+```"
+r0347,routing_test,zero_shot,Which of the chipmakers reported the highest capital expenditures in FY2022?,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,corpus_wide,corpus_wide,ok,,ok,ok,1,0,457,16,true,0.88488208,,0.0017721,usage,miss,false,"```json
+{""scope"": ""corpus_wide""}
+```"
+r0348,routing_test,zero_shot,Which of the industrial manufacturers reported the highest share repurchases in 2022?,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,corpus_wide,corpus_wide,ok,,ok,ok,1,0,456,16,true,0.87695514,,0.0017688,usage,miss,false,"```json
+{""scope"": ""corpus_wide""}
+```"
+r0349,routing_test,zero_shot,Which of the banks reported the highest operating income in FY2024?,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,corpus_wide,corpus_wide,ok,,ok,ok,1,0,454,16,true,0.83678156,,0.0017622,usage,miss,false,"```json
+{""scope"": ""corpus_wide""}
+```"
+r0350,routing_test,zero_shot,Which of the oil and gas producers reported the highest goodwill in fiscal year 2024?,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,corpus_wide,corpus_wide,ok,,ok,ok,1,0,459,16,true,0.86850959,,0.0017787,usage,miss,false,"```json
+{""scope"": ""corpus_wide""}
+```"
+r0372,routing_test,zero_shot,Are there any banks that flag foreign currency risk as a risk?,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,corpus_wide,corpus_wide,ok,,ok,ok,1,0,452,16,true,0.82549303,,0.0017556,usage,miss,false,"```json
+{""scope"": ""corpus_wide""}
+```"
+r0373,routing_test,zero_shot,Are there any chipmakers that flag cybersecurity risks as a risk?,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,corpus_wide,corpus_wide,ok,,ok,ok,1,0,454,16,true,0.87195469,,0.0017622,usage,miss,false,"```json
+{""scope"": ""corpus_wide""}
+```"
+r0374,routing_test,zero_shot,Are there any energy companies that flag supply chain risks as a risk?,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,corpus_wide,corpus_wide,ok,,ok,ok,1,0,453,16,true,0.85240054,,0.0017589,usage,miss,false,"```json
+{""scope"": ""corpus_wide""}
+```"
+r0375,routing_test,zero_shot,Are there any financial firms that flag supply chain risks as a risk?,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,corpus_wide,corpus_wide,ok,,ok,ok,1,0,453,16,true,0.86990089,,0.0017589,usage,miss,false,"```json
+{""scope"": ""corpus_wide""}
+```"
+r0376,routing_test,zero_shot,Are there any retailers that flag export control risks as a risk?,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,corpus_wide,corpus_wide,ok,,ok,ok,1,0,452,16,true,0.9483039,,0.0017556,usage,miss,false,"```json
+{""scope"": ""corpus_wide""}
+```"
+r0377,routing_test,zero_shot,Are there any financial firms that flag interest rate risk as a risk?,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,corpus_wide,corpus_wide,ok,,ok,ok,1,0,453,16,true,0.91567127,,0.0017589,usage,miss,false,"```json
+{""scope"": ""corpus_wide""}
+```"
+r0378,routing_test,zero_shot,Are there any industrial manufacturers that flag interest rate risk as a risk?,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,corpus_wide,corpus_wide,ok,,ok,ok,1,0,453,16,true,0.83652647,,0.0017589,usage,miss,false,"```json
+{""scope"": ""corpus_wide""}
+```"
+r0393,routing_test,zero_shot,Show me any company in the dataset that discusses human capital programs.,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,corpus_wide,corpus_wide,ok,,ok,ok,1,0,452,16,true,0.84894164,,0.0017556,usage,miss,false,"```json
+{""scope"": ""corpus_wide""}
+```"
+r0394,routing_test,zero_shot,Show me any company in the dataset that discusses climate-related risks.,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,corpus_wide,corpus_wide,ok,,ok,ok,1,0,453,16,true,1.03429149,,0.0017589,usage,miss,false,"```json
+{""scope"": ""corpus_wide""}
+```"
+r0395,routing_test,zero_shot,Show me any company in the dataset that discusses competitive risks.,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,corpus_wide,corpus_wide,ok,,ok,ok,1,0,451,16,true,1.03231917,,0.0017523,usage,miss,false,"```json
+{""scope"": ""corpus_wide""}
+```"
+r0396,routing_test,zero_shot,Show me any company in the dataset that discusses inflation risks.,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,corpus_wide,corpus_wide,ok,,ok,ok,1,0,451,16,true,0.87149727,,0.0017523,usage,miss,false,"```json
+{""scope"": ""corpus_wide""}
+```"
+r0397,routing_test,zero_shot,Show me any company in the dataset that discusses sustainability goals.,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,corpus_wide,corpus_wide,ok,,ok,ok,1,0,451,16,true,0.74479002,,0.0017523,usage,miss,false,"```json
+{""scope"": ""corpus_wide""}
+```"
+r0398,routing_test,zero_shot,Show me any company in the dataset that discusses export control risks.,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,corpus_wide,corpus_wide,ok,,ok,ok,1,0,452,16,true,0.97880572,,0.0017556,usage,miss,false,"```json
+{""scope"": ""corpus_wide""}
+```"
+r0399,routing_test,zero_shot,Show me any company in the dataset that discusses regulatory risks.,us.anthropic.claude-sonnet-4-5-20250929-v1:0,zs-v1,446b323fa526ac38992a6e86635485bd564af417c4ae9c020d46d67715824d54,corpus_wide,corpus_wide,ok,,ok,ok,1,0,451,11,true,0.87352299,,0.0016698,usage,miss,false,"{""scope"": ""corpus_wide""}"
