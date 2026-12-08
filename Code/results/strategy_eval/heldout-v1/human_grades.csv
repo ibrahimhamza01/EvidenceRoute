@@ -1,0 +1,25 @@
+run_id,system,question_id,correctness,grader,notes
+heldout-v1,rlm,q065,incorrect,jeongwon,"no value given; abstains company by company, no clear top-line answer"
+heldout-v1,agentic,q012,correct,jeongwon,
+heldout-v1,rag,q051,correct,jeongwon,
+heldout-v1,rag,q030,partially_correct,jeongwon,NVIDIA correct; AMD segments missing (claimed no evidence)
+heldout-v1,rlm,q064,correct,jeongwon,
+heldout-v1,rag,q003,correct,jeongwon,
+heldout-v1,rlm,q025,correct,jeongwon,
+heldout-v1,rlm,q039,correct,jeongwon,
+heldout-v1,rag,q014,correct,jeongwon,
+heldout-v1,agentic,q050,partially_correct,jeongwon,"AMD correct; Intel FY2024 UMC collaboration missing, says no relationship"
+heldout-v1,agentic,q015,correct,jeongwon,
+heldout-v1,agentic,q003,correct,jeongwon,
+heldout-v1,rlm,q013,correct,jeongwon,
+heldout-v1,agentic,q026,correct,jeongwon,
+heldout-v1,rag,q004,correct,jeongwon,
+heldout-v1,agentic,q049,partially_correct,jeongwon,
+heldout-v1,rag,q031,incorrect,jeongwon,
+heldout-v1,rlm,q030,correct,jeongwon,
+heldout-v1,rag,q049,partially_correct,jeongwon,
+heldout-v1,agentic,q039,correct,jeongwon,
+heldout-v1,agentic,q031,correct,jeongwon,
+heldout-v1,rlm,q014,correct,jeongwon,
+heldout-v1,rlm,q027,partially_correct,jeongwon,
+heldout-v1,rag,q041,correct,jeongwon,

@@ -1,0 +1,242 @@
+[
+ {
+  "item": 1,
+  "folder": "main-v2",
+  "run_id": "main-v1",
+  "system": "rag",
+  "question_id": "q057",
+  "judge": "incorrect"
+ },
+ {
+  "item": 2,
+  "folder": "heldout-v1",
+  "run_id": "heldout-v1",
+  "system": "rlm",
+  "question_id": "q065",
+  "judge": "correct"
+ },
+ {
+  "item": 3,
+  "folder": "heldout-v1",
+  "run_id": "heldout-v1",
+  "system": "agentic",
+  "question_id": "q012",
+  "judge": "correct"
+ },
+ {
+  "item": 4,
+  "folder": "main-v2",
+  "run_id": "main-v2",
+  "system": "rlm",
+  "question_id": "q063",
+  "judge": "correct"
+ },
+ {
+  "item": 5,
+  "folder": "heldout-v1",
+  "run_id": "heldout-v1",
+  "system": "rag",
+  "question_id": "q051",
+  "judge": "correct"
+ },
+ {
+  "item": 6,
+  "folder": "heldout-v1",
+  "run_id": "heldout-v1",
+  "system": "rag",
+  "question_id": "q030",
+  "judge": "partially_correct"
+ },
+ {
+  "item": 7,
+  "folder": "heldout-v1",
+  "run_id": "heldout-v1",
+  "system": "rlm",
+  "question_id": "q064",
+  "judge": "correct"
+ },
+ {
+  "item": 8,
+  "folder": "heldout-v1",
+  "run_id": "heldout-v1",
+  "system": "rag",
+  "question_id": "q003",
+  "judge": "correct"
+ },
+ {
+  "item": 9,
+  "folder": "heldout-v1",
+  "run_id": "heldout-v1",
+  "system": "rlm",
+  "question_id": "q025",
+  "judge": "correct"
+ },
+ {
+  "item": 10,
+  "folder": "heldout-v1",
+  "run_id": "heldout-v1",
+  "system": "rlm",
+  "question_id": "q039",
+  "judge": "correct"
+ },
+ {
+  "item": 11,
+  "folder": "heldout-v1",
+  "run_id": "heldout-v1",
+  "system": "rag",
+  "question_id": "q014",
+  "judge": "correct"
+ },
+ {
+  "item": 12,
+  "folder": "main-v2",
+  "run_id": "main-v1",
+  "system": "rag",
+  "question_id": "q046",
+  "judge": "incorrect"
+ },
+ {
+  "item": 13,
+  "folder": "heldout-v1",
+  "run_id": "heldout-v1",
+  "system": "agentic",
+  "question_id": "q050",
+  "judge": "partially_correct"
+ },
+ {
+  "item": 14,
+  "folder": "heldout-v1",
+  "run_id": "heldout-v1",
+  "system": "agentic",
+  "question_id": "q015",
+  "judge": "correct"
+ },
+ {
+  "item": 15,
+  "folder": "heldout-v1",
+  "run_id": "heldout-v1",
+  "system": "agentic",
+  "question_id": "q003",
+  "judge": "correct"
+ },
+ {
+  "item": 16,
+  "folder": "heldout-v1",
+  "run_id": "heldout-v1",
+  "system": "rlm",
+  "question_id": "q013",
+  "judge": "correct"
+ },
+ {
+  "item": 17,
+  "folder": "heldout-v1",
+  "run_id": "heldout-v1",
+  "system": "agentic",
+  "question_id": "q026",
+  "judge": "partially_correct"
+ },
+ {
+  "item": 18,
+  "folder": "main-v2",
+  "run_id": "main-v1",
+  "system": "agentic",
+  "question_id": "q011",
+  "judge": "correct"
+ },
+ {
+  "item": 19,
+  "folder": "heldout-v1",
+  "run_id": "heldout-v1",
+  "system": "rag",
+  "question_id": "q004",
+  "judge": "correct"
+ },
+ {
+  "item": 20,
+  "folder": "heldout-v1",
+  "run_id": "heldout-v1",
+  "system": "agentic",
+  "question_id": "q049",
+  "judge": "partially_correct"
+ },
+ {
+  "item": 21,
+  "folder": "main-v2",
+  "run_id": "main-v2",
+  "system": "rlm",
+  "question_id": "q060",
+  "judge": "incorrect"
+ },
+ {
+  "item": 22,
+  "folder": "heldout-v1",
+  "run_id": "heldout-v1",
+  "system": "rag",
+  "question_id": "q031",
+  "judge": "incorrect"
+ },
+ {
+  "item": 23,
+  "folder": "heldout-v1",
+  "run_id": "heldout-v1",
+  "system": "rlm",
+  "question_id": "q030",
+  "judge": "correct"
+ },
+ {
+  "item": 24,
+  "folder": "heldout-v1",
+  "run_id": "heldout-v1",
+  "system": "rag",
+  "question_id": "q049",
+  "judge": "partially_correct"
+ },
+ {
+  "item": 25,
+  "folder": "main-v2",
+  "run_id": "main-v1",
+  "system": "agentic",
+  "question_id": "q053",
+  "judge": "correct"
+ },
+ {
+  "item": 26,
+  "folder": "heldout-v1",
+  "run_id": "heldout-v1",
+  "system": "agentic",
+  "question_id": "q039",
+  "judge": "correct"
+ },
+ {
+  "item": 27,
+  "folder": "heldout-v1",
+  "run_id": "heldout-v1",
+  "system": "agentic",
+  "question_id": "q031",
+  "judge": "correct"
+ },
+ {
+  "item": 28,
+  "folder": "heldout-v1",
+  "run_id": "heldout-v1",
+  "system": "rlm",
+  "question_id": "q014",
+  "judge": "correct"
+ },
+ {
+  "item": 29,
+  "folder": "heldout-v1",
+  "run_id": "heldout-v1",
+  "system": "rlm",
+  "question_id": "q027",
+  "judge": "partially_correct"
+ },
+ {
+  "item": 30,
+  "folder": "heldout-v1",
+  "run_id": "heldout-v1",
+  "system": "rag",
+  "question_id": "q041",
+  "judge": "correct"
+ }
+]

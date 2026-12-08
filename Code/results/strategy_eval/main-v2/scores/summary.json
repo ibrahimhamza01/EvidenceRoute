@@ -755,5 +755,16 @@
   "answer_sets_review_status": {
     "draft": 15
   },
-  "validity_violations": []
+  "validity_violations": [],
+  "human_agreement": {
+    "n": 6,
+    "exact_agreement": 0.8333333333333334,
+    "cohen_kappa": 0.7142857142857144,
+    "confusion_human_by_judge": {
+      "correct->correct": 3,
+      "incorrect->incorrect": 2,
+      "partially_correct->incorrect": 1
+    },
+    "missing_judgments": []
+  }
 }

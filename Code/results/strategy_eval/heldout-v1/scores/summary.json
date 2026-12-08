@@ -1108,5 +1108,18 @@
   "answer_sets_review_status": {
     "draft": 15
   },
-  "validity_violations": []
+  "validity_violations": [],
+  "human_agreement": {
+    "n": 24,
+    "exact_agreement": 0.9166666666666666,
+    "cohen_kappa": 0.8117647058823528,
+    "confusion_human_by_judge": {
+      "correct->correct": 16,
+      "correct->partially_correct": 1,
+      "incorrect->correct": 1,
+      "incorrect->incorrect": 1,
+      "partially_correct->partially_correct": 5
+    },
+    "missing_judgments": []
+  }
 }

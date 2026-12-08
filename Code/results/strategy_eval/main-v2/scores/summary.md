@@ -43,3 +43,7 @@
 | routed_oracle | multi_source | 16 | 0.938 | 0.833 | 0.733 | n/a | 9.72 |
 | routed_oracle | corpus_wide | 12 | 0.875 | 0.826 | 0.667 | 0.979 | 239.12 |
 
+## Judge and human agreement
+
+- Items: 6; exact agreement 0.833; Cohen's kappa 0.714
+

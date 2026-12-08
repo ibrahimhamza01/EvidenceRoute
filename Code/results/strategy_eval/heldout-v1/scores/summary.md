@@ -60,3 +60,7 @@
 | latency_seconds | 62.396 | 83.981 | -21.585 |
 | total_tokens | 38178.381 | 50279.714 | -12101.333 |
 
+## Judge and human agreement
+
+- Items: 24; exact agreement 0.917; Cohen's kappa 0.812
+
