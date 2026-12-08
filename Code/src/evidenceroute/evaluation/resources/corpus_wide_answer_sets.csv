@@ -1,0 +1,16 @@
+question_id,qualifying_tickers,distractor_tickers,review_status,derivation_note
+q049,AMD;INTC;NVDA,,reviewed,"From expected_answer: AMD, NVIDIA and Intel (FY2024)."
+q050,AMD;INTC,,reviewed,"From expected_answer: two filers, AMD and Intel."
+q051,AMD,INTC,reviewed,"From expected_answer: only AMD; Intel mentions GlobalFoundries only as a competitor."
+q052,NVDA,,reviewed,From expected_answer: only NVIDIA.
+q053,NVDA,,reviewed,From expected_answer: only NVIDIA's FY2024 10-K.
+q054,NVDA,INTC,reviewed,"From expected_answer and notes: only NVIDIA; Intel's Mobileye revenue is not counted."
+q055,AMD;CAT;COP;COST;CVX;DE;HD;MSFT;WMT;XOM,PFE,reviewed,"From expected_answer: ten companies; Pfizer cites NIST standards but not the framework."
+q056,AMD;AMZN;BAC;CAT;COP;CVX;GOOGL;GS;INTC;JNJ;JPM;META;PFE;UNH;XOM,AAPL,reviewed,"From expected_answer: fifteen filers; Apple's Item 1C says Not applicable."
+q057,AMZN;COST;HD;JPM;UNH;WMT,XOM,reviewed,From expected_answer: six companies above 300000.
+q058,WMT,AMZN,reviewed,"From expected_answer: Walmart; Amazon is second, so naming it as the largest is wrong."
+q059,AMD;COP;NVDA,V,reviewed,"From expected_answer: three filers; Visa is just above the threshold."
+q060,CAT;INTC;JNJ;PG,AAPL,reviewed,"From expected_answer: four filers; Apple is above the range."
+q061,BAC;JPM,GS,reviewed,"From expected_answer: JPMorganChase and Bank of America; Goldman Sachs had 46500."
+q062,NVDA,INTC,reviewed,"From expected_answer and notes: only NVIDIA; Intel gives no Israel headcount."
+q063,COP;CVX;XOM,,reviewed,"Two-part question: ExxonMobil and ConocoPhillips completed acquisitions; Chevron's Hess deal was pending. All three are required entities."

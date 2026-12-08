@@ -1,0 +1,65 @@
+{
+  "rag": {
+    "answers": 44,
+    "claims": 183,
+    "counts": {
+      "supported": 119,
+      "partially_supported": 12,
+      "unsupported": 25,
+      "insufficient_evidence": 19,
+      "not_checked": 8
+    },
+    "citation_status": {
+      "cited": 108,
+      "uncited": 75
+    },
+    "cost_usd": 2.1845240999999995,
+    "checked_claims": 175,
+    "unsupported_rate_pooled": 0.14285714285714285,
+    "supported_rate_pooled": 0.68,
+    "unsupported_rate_mean_per_answer": 0.14520118124769288,
+    "coverage": 0.9562841530054644
+  },
+  "agentic": {
+    "answers": 44,
+    "claims": 279,
+    "counts": {
+      "supported": 219,
+      "partially_supported": 12,
+      "unsupported": 15,
+      "insufficient_evidence": 24,
+      "not_checked": 9
+    },
+    "citation_status": {
+      "cited": 197,
+      "uncited": 82
+    },
+    "cost_usd": 3.7982438999999992,
+    "checked_claims": 270,
+    "unsupported_rate_pooled": 0.05555555555555555,
+    "supported_rate_pooled": 0.8111111111111111,
+    "unsupported_rate_mean_per_answer": 0.060741341991341985,
+    "coverage": 0.967741935483871
+  },
+  "rlm": {
+    "answers": 44,
+    "claims": 811,
+    "counts": {
+      "supported": 475,
+      "partially_supported": 56,
+      "unsupported": 33,
+      "insufficient_evidence": 153,
+      "not_checked": 94
+    },
+    "citation_status": {
+      "cited": 514,
+      "uncited": 297
+    },
+    "cost_usd": 12.6521604,
+    "checked_claims": 717,
+    "unsupported_rate_pooled": 0.04602510460251046,
+    "supported_rate_pooled": 0.6624825662482566,
+    "unsupported_rate_mean_per_answer": 0.04872358889351572,
+    "coverage": 0.8840937114673243
+  }
+}
