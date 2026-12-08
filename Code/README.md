@@ -176,3 +176,13 @@ testing and limitations.
 ## Guardrails (Issue #42)
 
 Off-topic, prompt-injection, investment-advice and out-of-corpus questions are refused before any retrieval or model call, and successful answers without citations are withheld. `PYTHONPATH=Code/src python Code/scripts/evaluate_guardrails.py` reproduces the evaluation: 0 false refusals on the 59 answerable benchmark and 399 routing questions, and 40 of 41 held-out adversarial questions blocked. See [guardrails](docs/routing.md#guardrails-issue-42).
+
+## Docker deployment and CI/CD (Issue #35)
+
+```bash
+cp .env.example .env
+docker compose up --build                                  # backend :8000 and frontend :8501 on 127.0.0.1
+docker compose stop backend && docker compose run --rm backend sh docker/prepare-indexes.sh && docker compose start backend   # one-time indexes, no paid calls
+```
+
+Backend and frontend images keep the repository layout RLM needs; the corpus, indexes, models, RLM runs and model cache are mounted, never built in. `.github/workflows/ci-cd.yml` runs offline tests, Docker builds and fixture-mode container smoke tests on every pull request and push to `main`, and publishes the validated images to GHCR from `main` only. See the [deployment guide](docs/deployment.md) and [architecture diagrams](docs/architecture.md).

@@ -15,6 +15,12 @@ api = APIClient()
 
 TERMINAL = {"completed", "failed", "cancelled"}
 
+# Guardrail refusals (Issue #42; same names as routing.guardrails.GUARDRAIL_RULES). There is
+# no answer to verify, and the API returns 409 for them.
+REFUSAL_STATUSES = {
+    "prompt_injection", "investment_advice", "out_of_corpus", "off_topic", "uncited_answer",
+}
+
 STRATEGIES = {
     "auto": "Automatic routing",
     "rag": "Standard RAG",
@@ -225,7 +231,12 @@ def show_job(job):
 
             st.subheader("Claim verification")
 
-            if verification is None:
+            if job["research_status"] in REFUSAL_STATUSES:
+                st.caption(
+                    "Verification is not available for refused questions."
+                )
+
+            elif verification is None:
                 if provider == "claude":
                     st.caption(
                         "Verification makes additional paid "

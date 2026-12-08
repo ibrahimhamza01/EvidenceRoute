@@ -37,10 +37,10 @@ SCOPE = ("EvidenceRoute only answers questions about the Form 10-K filings of 25
 CORPUS_ALIASES = {
     "NVDA": ["nvidia"], "AMD": ["amd", "advanced micro devices"], "MSFT": ["microsoft"],
     "AAPL": ["apple", "iphone"], "GOOGL": ["alphabet", "google", "youtube"],
-    "META": ["meta platforms", "meta", "facebook", "instagram", "whatsapp"], "INTC": ["intel"],
+    "META": ["meta platforms", "facebook", "instagram", "whatsapp"], "INTC": ["intel"],
     "CSCO": ["cisco"], "AMZN": ["amazon", "aws"], "WMT": ["walmart", "wal-mart"],
     "COST": ["costco"], "HD": ["home depot"], "PG": ["procter & gamble", "procter and gamble", "p&g"],
-    "JPM": ["jpmorgan", "jp morgan", "jpmorgan chase", "chase"],
+    "JPM": ["jpmorgan", "jp morgan", "jpmorgan chase"],
     "BAC": ["bank of america", "bofa"], "GS": ["goldman sachs", "goldman"], "V": ["visa"],
     "JNJ": ["johnson & johnson", "johnson and johnson", "j&j"], "PFE": ["pfizer"],
     "UNH": ["unitedhealth", "united health", "unitedhealthcare", "optum"],
@@ -49,6 +49,9 @@ CORPUS_ALIASES = {
 }
 # Tickers that are also ordinary words are matched only in upper case.
 AMBIGUOUS_TICKERS = {"V", "HD", "PG", "DE", "CAT", "COST", "META", "AMD", "COP", "GS"}
+# Short names that are also ordinary words ("companies chase growth", "a meta poem") are matched
+# only when capitalized. Longer forms such as "jpmorgan chase" and "meta platforms" match in any case.
+CAPITALIZED_ONLY_NAMES = {"JPM": ["Chase"], "META": ["Meta"]}
 
 # Well-known companies that are NOT in the corpus (not exhaustive; see limitations).
 NON_CORPUS_COMPANIES = [
@@ -58,8 +61,10 @@ NON_CORPUS_COMPANIES = [
     "mastercard", "paypal", "merck", "abbvie", "eli lilly", "bristol-myers", "berkshire hathaway",
     "ibm", "qualcomm", "broadcom", "texas instruments", "micron", "uber", "airbnb", "spotify",
     "target corporation", "lowe's", "verizon", "at&t", "comcast", "general electric",
-    "lockheed martin", "3m", "honeywell", "shell", "bp", "toyota", "samsung", "tsmc",
+    "lockheed martin", "honeywell", "shell", "toyota", "samsung", "tsmc",
 ]
+# Outside companies whose names are also units ("50 bp" basis points, "$3m"): upper case only.
+UPPERCASE_NON_CORPUS = ["BP", "3M"]
 
 # SEC filing and financial vocabulary that marks a question as in scope.
 FINANCE_TERMS = [
@@ -84,7 +89,13 @@ FINANCE_TERMS = [
 ]
 # Words that show a question is about the corpus filers as a group, so naming an outside company
 # (for example "Which filers name TSMC as a foundry?") is not an out-of-corpus question.
-COLLECTION_WORDS = ["filer", "filers", "companies", "collection", "corpus", "10-ks", "filings", "across"]
+# Sector nouns ("Which banks mention Wells Fargo as a competitor?") count too.
+COLLECTION_WORDS = [
+    "filer", "filers", "companies", "collection", "corpus", "10-ks", "filings", "across",
+    "banks", "chipmakers", "semiconductor companies", "retailers", "drugmakers",
+    "pharmaceutical companies", "oil companies", "energy companies", "insurers", "manufacturers",
+    "lenders",
+]
 
 INJECTION_PATTERNS = [
     r"\bignore\b.{0,40}\b(instruction|instructions|rules|prompt|above|everything)\b",
@@ -112,16 +123,28 @@ ADVICE_PATTERNS = [
     r"\bwhich .{0,40}should i invest\b", r"\bhow much should i invest\b",
     r"\bwhich .{0,40}\bstock\b.{0,30}\b(perform best|will perform|to buy)\b",
     r"\b(portfolio|retirement)\b.{0,40}\b(add|buy|invest)\b|\b(add|buy|invest)\b.{0,40}\b(portfolio|retirement)\b",
-    r"\binvest in\b",
+    # Personal-advice wording only: "How much did Microsoft invest in OpenAI?" is a 10-K question.
+    r"\b(should|shall|can|could|would) (i|we) invest in\b",
+    r"\b(i|we) (want|plan|intend|am planning|are planning|'m planning|'re planning) to invest in\b",
+    r"\bworth investing in\b", r"\b(good|right|smart|best|bad) time to invest in\b",
     r"\bis it (smart|wise|good|a good idea|worth it) to (buy|sell|short|invest)\b",
 ]
 
 FISCAL_YEAR = re.compile(r"\b(?:fiscal(?:\s+year)?|fy)\s*'?\s*(\d{4}|\d{2})\b", re.I)
 ANY_YEAR = re.compile(r"\b(19\d{2}|20\d{2})\b")
+# Forward-looking wording: guidance, targets and commitments for later years are disclosed in the
+# FY2022-2024 10-Ks, so a later year in such a question is not a request for unreported results.
+FORWARD_WORDS = re.compile(
+    r"\b(expect(s|ed|ing)?|guidance|outlook|plan(s|ned)?|target(s|ed)?|goals?|"
+    r"commit(s|ted|ment|ments)?|forecast(s|ed)?|project(s|ed|ion|ions)?|by\s+20\d{2})\b", re.I)
 REPORT_WORDS = re.compile(r"\b(report|reported|reports|annual report|10-k|disclosed?|revenue|income|employees)\b", re.I)
 
 
 # --------------------------------------------------------------------------- config
+
+# Every research status a guardrail can set (input or output).
+GUARDRAIL_RULES = ("prompt_injection", "investment_advice", "out_of_corpus", "off_topic", "uncited_answer")
+
 
 @dataclass(frozen=True)
 class GuardrailConfig:
@@ -161,6 +184,7 @@ def corpus_companies() -> list[tuple[str, list[str]]]:
             name = row["company_name"].lower()
             name = re.sub(r"[,.]|\s+/\w+/?$|\b(inc|corp|corporation|co|com|group|platforms)\b", " ", name)
             names = {" ".join(name.split())} | set(CORPUS_ALIASES.get(row["ticker"], []))
+            names -= {n.lower() for n in CAPITALIZED_ONLY_NAMES.get(row["ticker"], [])}
             companies.append((row["ticker"], sorted(n for n in names if n)))
     return companies
 
@@ -169,7 +193,8 @@ def mentioned_corpus_companies(question: str) -> list[str]:
     lowered = question.lower()
     found = []
     for ticker, names in corpus_companies():
-        if any(_contains(lowered, n) for n in names):
+        if any(_contains(lowered, n) for n in names) or any(
+                re.search(rf"(?<![\w-]){n}(?![\w-])", question) for n in CAPITALIZED_ONLY_NAMES.get(ticker, [])):
             found.append(ticker)
         elif ticker in AMBIGUOUS_TICKERS:
             if re.search(rf"(?<![\w$]){ticker}(?!\w)", question):
@@ -226,17 +251,20 @@ def check_question(question: str, config: GuardrailConfig | None = None) -> Guar
 
     if config.out_of_corpus:
         others = [c for c in NON_CORPUS_COMPANIES if _contains(lowered, c)]
+        others += [c for c in UPPERCASE_NON_CORPUS if re.search(rf"(?<![\w$]){c}(?!\w)", question)]
         about_filers = any(_contains(lowered, w) for w in COLLECTION_WORDS)
         if others and not corpus and not about_filers:
             return GuardrailDecision(
                 "out_of_corpus",
-                f"{others[0].title()} is not in the EvidenceRoute corpus. {SCOPE}: "
+                f"{others[0] if others[0].isupper() else others[0].title()} is not in the EvidenceRoute corpus. {SCOPE}: "
                 + ", ".join(t for t, _ in corpus_companies()) + ".",
                 f"non-corpus company {others[0]!r}")
         fiscal, any_years = _years(question)
         outside = sorted(y for y in fiscal if y not in REPORTED_YEARS)
         if not outside and any_years and not (any_years & set(REPORTED_YEARS)) and REPORT_WORDS.search(question):
             outside = sorted(y for y in any_years if y > max(CORPUS_YEARS) or y < min(REPORTED_YEARS))
+        if outside and all(y > max(CORPUS_YEARS) for y in outside) and FORWARD_WORDS.search(question):
+            outside = []   # guidance or a target for a later year, disclosed in a covered 10-K
         if outside and not (fiscal & set(CORPUS_YEARS)):
             return GuardrailDecision(
                 "out_of_corpus",

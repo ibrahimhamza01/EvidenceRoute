@@ -1,0 +1,7 @@
+run_id,system,question_id,correctness,grader,notes
+main-v1,rag,q057,incorrect,jeongwon,
+main-v2,rlm,q063,correct,jeongwon,
+main-v1,rag,q046,incorrect,jeongwon,no comparison; Pfizer FY2022 figure only; J&J missing
+main-v1,agentic,q011,correct,jeongwon,
+main-v2,rlm,q060,partially_correct,jeongwon,
+main-v1,agentic,q053,correct,jeongwon,
