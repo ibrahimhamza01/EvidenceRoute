@@ -5,8 +5,10 @@ from time import perf_counter
 
 from evidenceroute.api.schemas import ResearchRequest
 from evidenceroute.api.settings import AppSettings
+from evidenceroute.routing.guardrails import check_question
 from evidenceroute.routing.integration import (
     DEFAULT_MAPPING,
+    STRATEGIES,
     RouterConfig,
     route_and_run,
 )
@@ -45,6 +47,19 @@ class ResearchService:
         self.config = RouterConfig()
 
     def preview(self, request: ResearchRequest) -> dict:
+        # Guardrails first (Issue #42). A refused decision carries "guardrail" and reports the
+        # strategy the user asked for ("auto" or the forced one); the job manager and run() never
+        # ask for RLM confirmation, check availability or build a strategy for it.
+        guard = check_question(request.question, self.config.guardrails)
+        if guard is not None:
+            return {
+                "mode": "auto" if request.strategy == "auto" else "forced",
+                "chosen_strategy": request.strategy,
+                "predicted_scope": None,
+                "confidence": None,
+                "guardrail": guard.rule,
+            }
+
         if request.strategy != "auto":
             return {
                 "mode": "forced",
@@ -79,11 +94,12 @@ class ResearchService:
         decision = decision or self.preview(request)
         routing_seconds = perf_counter() - started
         chosen = decision["chosen_strategy"]
+        refused = decision.get("guardrail") is not None
 
-        if not self.available()[chosen]:
+        if not refused and not self.available()[chosen]:
             raise ValueError("Selected strategy is unavailable.")
 
-        if chosen == "rlm" and not confirmed:
+        if chosen == "rlm" and not confirmed and not refused:
             raise PermissionError("Paid RLM requires confirmation.")
 
         s = self.settings
@@ -116,17 +132,16 @@ class ResearchService:
         if s.provider == "mock" and config.retrieval != "bm25":
             raise ValueError("Mock mode supports BM25 retrieval only.")
 
-        if chosen == "rlm" and s.corpus_mode != "canonical":
+        if chosen == "rlm" and s.corpus_mode != "canonical" and not refused:
             raise ValueError("RLM requires the canonical corpus.")
 
-        strategies = build_strategies(config)
-
-        # Only the authorized strategy can execute.
+        # Only the authorized strategy can execute. A refused question gets no strategy at all:
+        # route_and_run returns the guardrail refusal before looking one up.
         result = route_and_run(
             request.question,
-            {chosen: strategies[chosen]},
+            {} if refused else {chosen: build_strategies(config)[chosen]},
             config=self.config,
-            force=chosen,
+            force=chosen if chosen in STRATEGIES else "rag",
         )
 
         metadata = result.metadata()

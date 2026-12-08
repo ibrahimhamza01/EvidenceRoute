@@ -9,6 +9,7 @@ from uuid import uuid4
 
 from evidenceroute.api.schemas import JobResponse, ResearchRequest
 from evidenceroute.api.verification import verify_research
+from evidenceroute.routing.guardrails import GUARDRAIL_RULES
 
 logger = logging.getLogger(__name__)
 
@@ -45,8 +46,11 @@ class JobManager:
             decision = self.service.preview(request)
             routing_seconds = perf_counter() - routing_started
             chosen = decision["chosen_strategy"]
+            # A guardrail refusal runs no strategy, so it needs neither availability nor
+            # paid-RLM confirmation, whatever strategy was requested.
+            refused = decision.get("guardrail") is not None
 
-            if not self.service.available()[chosen]:
+            if not refused and not self.service.available()[chosen]:
                 raise ValueError(
                     f"{chosen} is unavailable in the current mode."
                 )
@@ -64,7 +68,7 @@ class JobManager:
                     raise RuntimeError("Research queue is full.")
 
             query_id = uuid4().hex
-            needs_confirmation = chosen == "rlm"
+            needs_confirmation = chosen == "rlm" and not refused
 
             confirmation = None
 
@@ -192,6 +196,9 @@ class JobManager:
 
             if job.status != "completed" or job.response is None:
                 raise ValueError("Research must complete before verification.")
+
+            if job.research_status in GUARDRAIL_RULES:
+                raise ValueError("Refused questions cannot be verified.")
 
             if job.verification is not None:
                 return job.model_copy(deep=True)
