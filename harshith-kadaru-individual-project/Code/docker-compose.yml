@@ -1,0 +1,72 @@
+# EvidenceRoute local deployment (Issue #35).
+#   cp .env.example .env        # defaults: mock provider, canonical corpus, no paid calls
+#   docker compose up --build   # Streamlit http://127.0.0.1:8501, API docs http://127.0.0.1:8000/docs
+#
+# Ports are published on 127.0.0.1 only, so paid research endpoints are not exposed to the network.
+name: evidenceroute
+
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: docker/backend.Dockerfile
+    image: ${ER_BACKEND_IMAGE:-evidenceroute-backend:local}
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      ER_PROVIDER: ${ER_PROVIDER:-mock}
+      ER_CORPUS_MODE: ${ER_CORPUS_MODE:-canonical}
+      ER_RLM_PRESET: ${ER_RLM_PRESET:-standard}
+      ER_VERIFICATION_COST_CAP: ${ER_VERIFICATION_COST_CAP:-0.10}
+      CLAUDE_PROVIDER: ${CLAUDE_PROVIDER:-bedrock}
+      BEDROCK_MODEL_ID: ${BEDROCK_MODEL_ID:-us.anthropic.claude-sonnet-4-5-20250929-v1:0}
+      BEDROCK_REGION: ${BEDROCK_REGION:-us-east-1}
+      AWS_REGION: ${AWS_REGION:-us-east-1}
+      AWS_DEFAULT_REGION: ${AWS_DEFAULT_REGION:-us-east-1}
+      HF_HOME: /home/app/.cache/huggingface
+      # Credentials come from the shell or .env at run time, never from the image.
+      # Temporary keys (ASIA...) need AWS_SESSION_TOKEN too. Empty values are ignored by boto3.
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+      AWS_SESSION_TOKEN: ${AWS_SESSION_TOKEN:-}
+    ports:
+      - "127.0.0.1:${ER_BACKEND_PORT:-8000}:8000"
+    volumes:
+      # Canonical corpus: read-only, never written by the container (#20 integrity).
+      - ${ER_CORPUS_DIR:-./data/processed/full-v1}:/app/data/processed/full-v1:ro
+      # One volume keeps both index layouts: RLM (full-v1/) and RAG/Agentic (full-v1/<model>/).
+      - ${ER_INDEX_HOST_DIR:-./data/indexes/full-v1}:/app/data/indexes/full-v1
+      - ${ER_MODELS_DIR:-./data/models}:/app/data/models:ro
+      - ${ER_RLM_RUNS_DIR:-./.rlm-runs}:/app/.rlm-runs
+      - model-cache:/home/app/.cache/huggingface
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4)"]
+      interval: 15s
+      timeout: 5s
+      start_period: 60s
+      retries: 5
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: .
+      dockerfile: docker/frontend.Dockerfile
+    image: ${ER_FRONTEND_IMAGE:-evidenceroute-frontend:local}
+    environment:
+      ER_API_URL: http://backend:8000
+    ports:
+      - "127.0.0.1:${ER_FRONTEND_PORT:-8501}:8501"
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8501/_stcore/health', timeout=4)"]
+      interval: 15s
+      timeout: 5s
+      start_period: 30s
+      retries: 5
+    restart: unless-stopped
+
+volumes:
+  model-cache:
