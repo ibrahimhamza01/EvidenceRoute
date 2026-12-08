@@ -1106,7 +1106,7 @@
     ]
   },
   "answer_sets_review_status": {
-    "draft": 15
+    "reviewed": 15
   },
   "validity_violations": [],
   "human_agreement": {
