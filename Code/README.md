@@ -172,3 +172,7 @@ Offline fixture mode requires no AWS credentials or paid model calls.
 See the [Research application guide](docs/research-application.md)
 for installation, startup, API endpoints, configuration,
 testing and limitations.
+
+## Guardrails (Issue #42)
+
+Off-topic, prompt-injection, investment-advice and out-of-corpus questions are refused before any retrieval or model call, and successful answers without citations are withheld. `PYTHONPATH=Code/src python Code/scripts/evaluate_guardrails.py` reproduces the evaluation: 0 false refusals on the 59 answerable benchmark and 399 routing questions, and 40 of 41 held-out adversarial questions blocked. See [guardrails](docs/routing.md#guardrails-issue-42).

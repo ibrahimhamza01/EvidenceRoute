@@ -13,6 +13,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Literal, Protocol
 
+from evidenceroute.routing.guardrails import GuardrailConfig, GuardrailDecision, check_answer, check_question
 from evidenceroute.schemas import ResearchResponse, RouterResult
 
 Scope = Literal["simple", "multi_source", "corpus_wide"]
@@ -62,6 +63,8 @@ class RouterConfig:
     confidence_threshold: float | None = None
     fallback_strategy: str = "agentic"
     fallback_on_error: bool = False
+    # Input and output guardrails (Issue #42). Use GuardrailConfig.disabled() for evaluation runs.
+    guardrails: GuardrailConfig = field(default_factory=GuardrailConfig)
 
     def __post_init__(self) -> None:
         for scope in DEFAULT_MAPPING:
@@ -120,6 +123,10 @@ def _error_response(question: str, strategy: str, message: str) -> ResearchRespo
                             citations=[], verification_status="not_checked")
 
 
+def _guardrail_details(decision: GuardrailDecision, stage: str, **extra) -> dict:
+    return {"guardrail": {"rule": decision.rule, "stage": stage, "reason": decision.reason, **extra}}
+
+
 def _run(strategy: str, question: str, strategies: Mapping[str, StrategyFn]) -> tuple[StrategyOutput | None, str | None]:
     """Run one strategy. Returns (output, None) or (None, error message)."""
     fn = strategies.get(strategy)
@@ -166,7 +173,17 @@ def route_and_run(
             chosen = config.fallback_strategy
     router_seconds = time.perf_counter() - started
 
-    # 2. Run it, with an explicit fallback or error on failure.
+    # 2. Input guardrails: refuse before any retrieval or model call (Issue #42).
+    guard = check_question(question, config.guardrails)
+    if guard is not None:
+        routing = RoutingDecision(mode=mode, predicted_scope=scope, confidence=confidence,
+                                  chosen_strategy=chosen, fallback_reason=fallback_reason)
+        return RoutedResponse(response=_error_response(question, chosen, guard.message), status=guard.rule,
+                              error=None, routing=routing, router_seconds=router_seconds, strategy_seconds=0.0,
+                              total_seconds=time.perf_counter() - started, llm_calls=0,
+                              execution_details=_guardrail_details(guard, "input"))
+
+    # 3. Run it, with an explicit fallback or error on failure.
     strategy_started = time.perf_counter()
     output, error = _run(chosen, question, strategies)
     if error is not None and config.fallback_on_error and chosen != config.fallback_strategy:
@@ -183,6 +200,16 @@ def route_and_run(
     if output is None:
         return RoutedResponse(response=_error_response(question, chosen, f"Unable to answer: {error}."),
                               status="error", error=error, **common)
+
+    # 4. Output guardrail: never return a successful answer without citations (Issue #42).
+    guard = check_answer(output.status, output.response.citations, config.guardrails)
+    if guard is not None:
+        details = {**output.execution_details,
+                   **_guardrail_details(guard, "output", withheld_answer=output.response.answer)}
+        return RoutedResponse(response=_error_response(question, chosen, guard.message), status=guard.rule,
+                              error=None, llm_calls=output.llm_calls, input_tokens=output.input_tokens,
+                              output_tokens=output.output_tokens, cost_usd=output.cost_usd,
+                              execution_details=details, **common)
     return RoutedResponse(response=output.response, status=output.status, error=None,
                           llm_calls=output.llm_calls, input_tokens=output.input_tokens,
                           output_tokens=output.output_tokens, cost_usd=output.cost_usd,

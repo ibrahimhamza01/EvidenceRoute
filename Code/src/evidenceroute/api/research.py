@@ -5,6 +5,7 @@ from time import perf_counter
 
 from evidenceroute.api.schemas import ResearchRequest
 from evidenceroute.api.settings import AppSettings
+from evidenceroute.routing.guardrails import check_question
 from evidenceroute.routing.integration import (
     DEFAULT_MAPPING,
     RouterConfig,
@@ -45,6 +46,18 @@ class ResearchService:
         self.config = RouterConfig()
 
     def preview(self, request: ResearchRequest) -> dict:
+        # Guardrails first (Issue #42): a refused question never asks for paid RLM confirmation
+        # and never needs an unavailable strategy. route_and_run refuses it without running "rag".
+        guard = check_question(request.question, self.config.guardrails)
+        if guard is not None:
+            return {
+                "mode": "auto" if request.strategy == "auto" else "forced",
+                "chosen_strategy": "rag",
+                "predicted_scope": None,
+                "confidence": None,
+                "guardrail": guard.rule,
+            }
+
         if request.strategy != "auto":
             return {
                 "mode": "forced",

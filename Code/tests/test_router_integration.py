@@ -15,6 +15,8 @@ CHUNK = Chunk(
     char_start=0, char_end=22, source_url="https://www.sec.gov/Archives/edgar/data/1045810/x.htm",
 )
 RESPONSE_STRATEGY = {"rag": "rag", "agentic": "agentic_rag", "rlm": "rlm"}
+# An on-topic question, so the input guardrails (Issue #42) let it through.
+Q = "What risks did NVIDIA disclose in fiscal 2024?"
 
 
 class FixedRouter:
@@ -55,7 +57,7 @@ def strategies(calls):
 
 @pytest.mark.parametrize("scope", ["simple", "multi_source", "corpus_wide"])
 def test_each_scope_reaches_its_default_strategy(scope, strategies, calls):
-    result = route_and_run("q?", strategies, router=FixedRouter(scope, 0.8))
+    result = route_and_run(Q, strategies, router=FixedRouter(scope, 0.8))
     expected = DEFAULT_MAPPING[scope]
     assert calls == [expected]
     assert result.routing.mode == "predicted"
@@ -69,14 +71,14 @@ def test_each_scope_reaches_its_default_strategy(scope, strategies, calls):
 
 def test_custom_mapping(strategies, calls):
     config = RouterConfig(mapping={"simple": "rag", "multi_source": "agentic", "corpus_wide": "agentic"})
-    result = route_and_run("q?", strategies, router=FixedRouter("corpus_wide"), config=config)
+    result = route_and_run(Q, strategies, router=FixedRouter("corpus_wide"), config=config)
     assert calls == ["agentic"] and result.routing.chosen_strategy == "agentic"
 
 
 @pytest.mark.parametrize("force", ["rag", "agentic", "rlm"])
 def test_forced_strategy_skips_the_router(force, strategies, calls):
     router = FixedRouter("simple")
-    result = route_and_run("q?", strategies, router=router, force=force)
+    result = route_and_run(Q, strategies, router=router, force=force)
     assert router.calls == 0 and calls == [force]
     assert result.routing.mode == "oracle"
     assert result.routing.predicted_scope is None and result.routing.confidence is None
@@ -84,7 +86,7 @@ def test_forced_strategy_skips_the_router(force, strategies, calls):
 
 def test_low_confidence_falls_back_and_records_why(strategies, calls):
     config = RouterConfig(confidence_threshold=0.5, fallback_strategy="agentic")
-    result = route_and_run("q?", strategies, router=FixedRouter("simple", 0.4), config=config)
+    result = route_and_run(Q, strategies, router=FixedRouter("simple", 0.4), config=config)
     assert calls == ["agentic"]
     assert result.routing.predicted_scope == "simple"
     assert result.routing.chosen_strategy == "agentic"
@@ -94,13 +96,13 @@ def test_low_confidence_falls_back_and_records_why(strategies, calls):
 
 def test_confidence_at_threshold_does_not_fall_back(strategies, calls):
     config = RouterConfig(confidence_threshold=0.5)
-    route_and_run("q?", strategies, router=FixedRouter("simple", 0.5), config=config)
+    route_and_run(Q, strategies, router=FixedRouter("simple", 0.5), config=config)
     assert calls == ["rag"]
 
 
 def test_strategy_failure_is_an_explicit_error_by_default(strategies, calls):
     strategies["rlm"] = failing("rlm", calls)
-    result = route_and_run("q?", strategies, router=FixedRouter("corpus_wide"))
+    result = route_and_run(Q, strategies, router=FixedRouter("corpus_wide"))
     assert calls == ["rlm"]
     assert result.status == "error"
     assert "TimeoutError" in result.error
@@ -111,7 +113,7 @@ def test_strategy_failure_is_an_explicit_error_by_default(strategies, calls):
 def test_strategy_failure_with_fallback_is_recorded(strategies, calls):
     strategies["rlm"] = failing("rlm", calls)
     config = RouterConfig(fallback_on_error=True, fallback_strategy="agentic")
-    result = route_and_run("q?", strategies, router=FixedRouter("corpus_wide"), config=config)
+    result = route_and_run(Q, strategies, router=FixedRouter("corpus_wide"), config=config)
     assert calls == ["rlm", "agentic"]
     assert result.status == "success" and result.routing.chosen_strategy == "agentic"
     assert "strategy_error" in result.routing.fallback_reason and "rlm -> agentic" in result.routing.fallback_reason
@@ -119,26 +121,26 @@ def test_strategy_failure_with_fallback_is_recorded(strategies, calls):
 
 def test_unavailable_strategy_is_an_explicit_error(strategies, calls):
     del strategies["rlm"]
-    result = route_and_run("q?", strategies, router=FixedRouter("corpus_wide"))
+    result = route_and_run(Q, strategies, router=FixedRouter("corpus_wide"))
     assert result.status == "error" and "unavailable" in result.error and calls == []
 
 
 def test_fallback_failing_too_is_still_an_error(calls):
     strategies = {"rlm": failing("rlm", calls), "agentic": failing("agentic", calls)}
     config = RouterConfig(fallback_on_error=True)
-    result = route_and_run("q?", strategies, router=FixedRouter("corpus_wide"), config=config)
+    result = route_and_run(Q, strategies, router=FixedRouter("corpus_wide"), config=config)
     assert calls == ["rlm", "agentic"] and result.status == "error"
     assert "rlm -> agentic" in result.routing.fallback_reason
 
 
 def test_citations_and_source_urls_pass_through_unchanged(strategies):
-    result = route_and_run("q?", strategies, router=FixedRouter("simple"))
+    result = route_and_run(Q, strategies, router=FixedRouter("simple"))
     assert result.response.citations == [CHUNK]
     assert result.response.citations[0].source_url.startswith("https://www.sec.gov/")
 
 
 def test_metadata_records_timing_and_tokens(strategies):
-    meta = route_and_run("q?", strategies, router=FixedRouter("multi_source", 0.42)).metadata()
+    meta = route_and_run(Q, strategies, router=FixedRouter("multi_source", 0.42)).metadata()
     assert meta["predicted_scope"] == "multi_source" and meta["confidence"] == 0.42
     assert meta["chosen_strategy"] == "agentic" and meta["llm_calls"] == 1
     assert meta["input_tokens"] == 100 and meta["output_tokens"] == 20
@@ -161,9 +163,9 @@ def test_invalid_calls_are_rejected(strategies):
     with pytest.raises(ValueError):
         route_and_run("  ", strategies, router=FixedRouter("simple"))
     with pytest.raises(ValueError):
-        route_and_run("q?", strategies)                      # no router and nothing forced
+        route_and_run(Q, strategies)                      # no router and nothing forced
     with pytest.raises(ValueError):
-        route_and_run("q?", strategies, force="search")
+        route_and_run(Q, strategies, force="search")
 
 
 def test_default_router_reproduces_the_18_logreg_heldout_result():
@@ -186,13 +188,13 @@ def test_rlm_report_is_rebuilt_into_a_research_response(monkeypatch):
     report = {"answer": "RLM answer [chunk:c1]", "citation_ids": ["c1", "c1"], "provider_attempts": 7,
               "input_tokens": 5000, "output_tokens": 900, "approximate_cost_usd": 0.6,
               "verification_status": "not_checked", "incomplete": {"stopped_reason": None}}
-    out = s.rlm_output_from_report(report, "q?")
+    out = s.rlm_output_from_report(report, Q)
     assert out.response.strategy == "rlm" and out.response.citations == [CHUNK]
     assert out.status == "success" and out.llm_calls == 7 and out.cost_usd == 0.6
 
     report["citation_ids"] = ["missing"]
     with pytest.raises(RuntimeError, match="not in the corpus"):
-        s.rlm_output_from_report(report, "q?")
+        s.rlm_output_from_report(report, Q)
 
 
 @pytest.mark.skipif(os.environ.get("EVIDENCEROUTE_LIVE") != "1",
