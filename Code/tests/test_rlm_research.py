@@ -1109,7 +1109,17 @@ class Clock:
         return self.now
 
 
+def _require_canonical_corpus():
+    """Skip (as the other canonical-corpus tests do) when full-v1 is not on disk, e.g. in CI."""
+    from pathlib import Path
+
+    processed = Path(__file__).resolve().parents[2] / "data/processed/full-v1"
+    if not ((processed / "chunks.parquet").is_file() and (processed / "sections.parquet").is_file()):
+        pytest.skip("Canonical processed corpus unavailable")
+
+
 def test_all_canonical_filings_are_analyzed_before_optional_work():
+    _require_canonical_corpus()
     corpus = CorpusView.from_canonical()
     initial = _analysis([], [{"objective": "Investigate other evidence", "queries": ["other evidence"]}])
     transport = ScriptedTransport([_plan("operations", queries=["operations", "business", "operating income"]), *([initial] * 25)])
@@ -1375,6 +1385,7 @@ def test_estimate_mismatch_remains_accounting_and_does_not_mark_research_partial
 
 @pytest.fixture(scope="module")
 def gate2_corpus():
+    _require_canonical_corpus()
     return CorpusView.from_canonical()
 
 
