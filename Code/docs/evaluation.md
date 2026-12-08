@@ -227,7 +227,7 @@ RLM corpus-wide questions average 326 s on heldout. Bedrock spend for RLM genera
 
 #### Claim verification (#30)
 
-`scripts/verify_strategies.py` runs the claim verifier (`VERIFIER_VERSION` 0.2.0) on each answer, checking every claim against its cited chunks and the strategy's own retrieved evidence. Rates below are over cited claims the verifier checked.
+Per-citation support judging was skipped in these runs (`judge_strategies.py --no-citations`, except Standard RAG on dev), so citation validity is reported from the records and support comes from the claim verifier. `scripts/verify_strategies.py` runs the claim verifier (`VERIFIER_VERSION` 0.2.0) on each answer, checking every claim against its cited chunks and the strategy's own retrieved evidence. Rates below are over cited claims the verifier checked.
 
 | System | Heldout cited claims | Supported | Unsupported | Dev cited claims | Supported | Unsupported |
 |---|---|---|---|---|---|---|
@@ -258,6 +258,16 @@ One team member graded a stratified sample of 30 answers (24 heldout and 6 dev, 
 
 The three disagreements are one step apart in two cases (human correct vs judge partially correct; human partially correct vs judge incorrect) and one unanswerable question where the human marked an RLM answer incorrect for giving no clear top-line answer while the judge accepted it.
 
+#### Error examples
+
+Taken from the judge's rationales for answers it did not mark correct. Question IDs point to `data/benchmark/questions.csv`.
+
+- **Retrieval covers one company of two (Standard RAG, multi-source).** With top-5 passages, Standard RAG often retrieves evidence for only one of the companies and reports the other as not in the evidence: Meta's segments (q040) and AMD's segments (q030) on heldout, and Meta's headcount (q036) and Chevron's headcount (q048) on dev. Its full evidence coverage on dev multi-source questions is 0.067. Agentic RAG, which plans one search per company, fixes most of these.
+- **Enumeration over the whole corpus stops early (Standard and Agentic RAG, corpus-wide).** Answers list a subset and present it as complete. Agentic RAG named 2 of 6 companies above 300,000 employees (q057, dev) and called JPMorganChase the largest employer, missing Walmart and Amazon (q058, dev). Standard RAG named Bank of America for the same question.
+- **A fact stated in one filing year only.** Intel names TSMC as a manufacturer only in its FY2024 risk factors (q049) and describes its UMC collaboration only in FY2024 (q050). Agentic RAG missed Intel on q049 (Standard RAG found Intel but missed NVIDIA), and both missed Intel on q050. RLM read the Intel filings and still concluded that Intel does not use TSMC, so q049 is RLM's only incorrect heldout answer.
+- **RLM synthesis errors with good evidence.** The answer opens with "Four companies" and then lists three (q059, dev). It drops Intel from a range question (q060, dev). It keeps unrequested segments and companies: Caterpillar's Financial Products and All Other (q041), and Pfizer for the NIST framework (q055, dev). A run stopped by the operation limit mentioned NVIDIA's employees in Israel but never gave the count the question asks for (q062, dev).
+- **Question read differently from the reference.** For "where do most Costco employees work", Standard RAG and RLM answered "in the United States" while the reference expects "in warehouses and distribution centers" (q010, dev).
+
 #### Reading these results
 
 - Dev was used to make decisions, including the #37 RLM fixes, which were driven by dev failures (q010, q034, q059, q062, q063). Dev RLM numbers are therefore optimistic; heldout is the fair comparison.
@@ -273,7 +283,7 @@ R=heldout-v1; S=heldout; D=Code/results/strategy_eval/$R
 for s in rag agentic rlm; do
   python Code/scripts/run_strategy_eval.py --strategy $s --run-id $R --split $S --provider claude
 done
-python Code/scripts/judge_strategies.py --judge claude --records $D/{rag,agentic,rlm}.records.jsonl --cache $D/judgments.jsonl
+python Code/scripts/judge_strategies.py --judge claude --no-citations --records $D/{rag,agentic,rlm}.records.jsonl --cache $D/judgments.jsonl
 python Code/scripts/make_routed_records.py --run-dir $D --split $S --systems oracle predicted --judgments $D/judgments.jsonl
 python Code/scripts/verify_strategies.py --records $D/{rag,agentic,rlm}.records.jsonl --output $D/verification.jsonl --cost-cap-usd 10
 python Code/scripts/score_strategies.py --records $D/{rag,agentic,rlm,routed_oracle,routed_predicted}.records.jsonl \
