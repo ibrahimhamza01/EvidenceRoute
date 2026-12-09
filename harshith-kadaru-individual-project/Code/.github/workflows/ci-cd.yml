@@ -1,0 +1,234 @@
+# EvidenceRoute CI/CD (Issue #35)
+#
+#   offline tests ─┐
+#                  ├─> container smoke tests ─> publish to GHCR (trusted pushes to main only)
+#   docker builds ─┘
+#
+# Continuous Integration + Continuous Delivery. There is no Continuous Deployment:
+# nothing is deployed to a running environment. No job needs AWS credentials, paid Claude calls,
+# SEC downloads, the canonical corpus, full-corpus indexes or large model downloads.
+name: CI/CD
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-cd-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  PYTHON_VERSION: "3.12"
+  BACKEND_IMAGE: ghcr.io/ibrahimhamza01/evidenceroute-backend
+  FRONTEND_IMAGE: ghcr.io/ibrahimhamza01/evidenceroute-frontend
+
+jobs:
+  tests:
+    name: Offline tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PYTHONPATH: ${{ github.workspace }}/Code/src
+      HF_HUB_OFFLINE: "1"           # tests that need model weights skip instead of downloading
+      TRANSFORMERS_OFFLINE: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: Code/requirements.txt
+
+      - name: Install dependencies (CPU-only PyTorch)
+        run: |
+          python -m pip install --upgrade pip
+          pip install --index-url https://download.pytorch.org/whl/cpu torch
+          pip install -r Code/requirements.txt
+
+      - name: Run offline tests
+        run: |
+          python -m pytest Code/tests -rs -p no:cacheprovider \
+            --junitxml=test-results.xml 2>&1 | tee pytest.log
+          exit "${PIPESTATUS[0]}"
+
+      - name: Test summary
+        if: always()
+        run: |
+          {
+            echo "## Offline tests"
+            echo '```'
+            tail -n 1 pytest.log
+            echo '```'
+            echo "Skipped tests and reasons (canonical corpus, private RLM archives, model weights, live providers):"
+            echo '```'
+            grep '^SKIPPED' pytest.log || echo "none"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test-results
+          path: |
+            test-results.xml
+            pytest.log
+
+  build:
+    name: Docker builds
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate Dockerfiles and compose file
+        run: |
+          docker build --check -f docker/backend.Dockerfile .
+          docker build --check -f docker/frontend.Dockerfile .
+          docker compose config --quiet
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build backend image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/backend.Dockerfile
+          tags: evidenceroute-backend:ci
+          outputs: type=docker,dest=${{ runner.temp }}/backend.tar
+          cache-from: type=gha,scope=backend
+          cache-to: type=gha,scope=backend,mode=max
+
+      - name: Build frontend image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/frontend.Dockerfile
+          tags: evidenceroute-frontend:ci
+          outputs: type=docker,dest=${{ runner.temp }}/frontend.tar
+          cache-from: type=gha,scope=frontend
+          cache-to: type=gha,scope=frontend,mode=max
+
+      - name: Check that no corpus, index, model or secret files are in the backend image
+        run: |
+          docker load --input "${{ runner.temp }}/backend.tar"
+          docker run --rm --entrypoint sh evidenceroute-backend:ci -c '
+            fail() { echo "image check failed: $1"; exit 1; }
+            for f in Code/scripts/rlm.py Code/examples data/benchmark/questions.csv Code/tests/fixtures/research_chunks.jsonl; do
+              test -e "$f" || fail "missing $f"
+            done
+            bad=$(find /app \( -name "*.parquet" -o -name "*.pem" -o -name ".env" -o -name "*.safetensors" \) -print)
+            test -z "$bad" || fail "unexpected corpus, model or secret files: $bad"
+            extra=$(find data/processed/full-v1 data/indexes/full-v1 data/models .rlm-runs -mindepth 1 -print)
+            test -z "$extra" || fail "mount points are not empty: $extra"
+            test "$(id -u)" != 0 || fail "image runs as root"
+            echo "backend image contents OK"'
+
+      # Images do not persist between jobs: hand the exact validated images to the next jobs.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: images
+          path: |
+            ${{ runner.temp }}/backend.tar
+            ${{ runner.temp }}/frontend.tar
+          retention-days: 3
+          compression-level: 1
+
+  smoke:
+    name: Container smoke tests
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      ER_BACKEND_IMAGE: evidenceroute-backend:ci
+      ER_FRONTEND_IMAGE: evidenceroute-frontend:ci
+      ER_PROVIDER: mock
+      ER_CORPUS_MODE: fixture
+      ER_RETRIEVAL: bm25
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: images
+          path: ${{ runner.temp }}/images
+
+      - name: Load validated images
+        run: |
+          docker load --input "${{ runner.temp }}/images/backend.tar"
+          docker load --input "${{ runner.temp }}/images/frontend.tar"
+
+      - name: Start backend and frontend (fixture mode, mock LLMs, no credentials)
+        run: |
+          mkdir -p data/processed/full-v1 data/indexes/full-v1 data/models .rlm-runs
+          echo "ER_RETRIEVAL=bm25" > .env
+          docker compose up --detach --no-build --wait --wait-timeout 180
+
+      - name: Frontend reaches the backend over the Compose network
+        run: |
+          docker compose exec -T frontend python -c "import httpx; r = httpx.get('http://backend:8000/ready', timeout=10); print(r.text); assert r.status_code == 200"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Run smoke tests
+        env:
+          ER_SMOKE_API_URL: http://127.0.0.1:8000
+          ER_SMOKE_FRONTEND_URL: http://127.0.0.1:8501
+        run: |
+          pip install "pytest" "httpx>=0.27,<1"
+          python -m pytest Code/tests/container_smoke -v -p no:cacheprovider
+
+      - name: Container logs
+        if: failure()
+        run: docker compose logs --no-color
+
+      - name: Shut down cleanly
+        if: always()
+        run: docker compose down --volumes --timeout 30
+
+  publish:
+    name: Publish images to GHCR
+    needs: [tests, build, smoke]
+    # Only trusted pushes to main (never pull requests) can publish.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: images
+          path: ${{ runner.temp }}/images
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Tag and push the validated images
+        run: |
+          docker load --input "${{ runner.temp }}/images/backend.tar"
+          docker load --input "${{ runner.temp }}/images/frontend.tar"
+          for pair in "evidenceroute-backend:ci $BACKEND_IMAGE" "evidenceroute-frontend:ci $FRONTEND_IMAGE"; do
+            set -- $pair
+            for tag in "sha-${GITHUB_SHA::7}" latest; do
+              docker tag "$1" "$2:$tag"
+              docker push "$2:$tag"
+            done
+          done
+          {
+            echo "## Published images"
+            echo "- \`$BACKEND_IMAGE:sha-${GITHUB_SHA::7}\` and \`:latest\`"
+            echo "- \`$FRONTEND_IMAGE:sha-${GITHUB_SHA::7}\` and \`:latest\`"
+          } >> "$GITHUB_STEP_SUMMARY"
